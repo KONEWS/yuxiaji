@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { getDb } from "../../db";
 import { mcpOAuthClients, mcpOAuthCodes, mcpOAuthGrants, mcpOAuthTokens } from "../../db/schema";
@@ -60,15 +61,16 @@ async function digest(value: string) {
 function resource(request: Request) { return new URL(request.url).origin + "/mcp"; }
 function escape(value: string) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!)); }
 
-function html(title: string, body: string, status = 200) {
+function html(title: string, body: string, status = 200, callbackOrigin = "") {
   const responseHeaders = headers();
   // Chromium can send Origin: null for form POSTs under no-referrer. Keep
-  // same-origin form provenance while suppressing referrers to ChatGPT.
+  // same-origin form provenance without forwarding referrers to the client.
   responseHeaders.set("referrer-policy", "same-origin");
   responseHeaders.set("content-type", "text/html; charset=utf-8");
   responseHeaders.set("x-content-type-options", "nosniff");
-  responseHeaders.set("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; base-uri 'none'; frame-ancestors 'none'");
-  return new Response(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · 月下集</title><style>body{margin:0;background:#f5f7fb;color:#1f2937;font:16px/1.65 system-ui,sans-serif}main{max-width:640px;margin:8vh auto;padding:32px;background:white;border-radius:20px;box-shadow:0 8px 32px #16324f14}h1{font-size:26px}h2{font-size:18px}p{overflow-wrap:anywhere}small{color:#64748b}button,a{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:10px 18px;background:#376fa5;color:#fff}button.secondary{background:#e8edf4;color:#374151}form{margin:18px 0}.actions{display:flex;gap:12px}.grant{border-top:1px solid #e5e7eb;padding:18px 0}a{color:#376fa5}@media(max-width:680px){main{margin:24px 12px;padding:24px}}</style></head><body><main>${body}</main></body></html>`, { status, headers: responseHeaders });
+  const formAction = callbackOrigin ? "'self' " + callbackOrigin : "'self'";
+  responseHeaders.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`);
+  return new Response(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · 月下集</title><style>body{margin:0;background:#f5f7fb;color:#1f2937;font:16px/1.65 system-ui,sans-serif}main{max-width:640px;margin:8vh auto;padding:32px;background:white;border-radius:20px;box-shadow:0 8px 32px #16324f14}h1{font-size:26px}h2{font-size:18px}p{overflow-wrap:anywhere}small{color:#64748b}button,a{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:10px 18px;background:#376fa5;color:#fff}button.secondary{background:#e8edf4;color:#374151}form{margin:18px 0}.actions{display:flex;gap:12px;flex-wrap:wrap}.grant{border-top:1px solid #e5e7eb;padding:18px 0}a{color:#376fa5}@media(max-width:680px){main{margin:24px 12px;padding:24px}}</style></head><body><main>${body}</main></body></html>`, { status, headers: responseHeaders });
 }
 
 function redirect(url: URL) {
@@ -140,8 +142,17 @@ function allowedRedirect(value: string) {
   if (value.length > 2048) return false;
   try {
     const url = new URL(value);
-    return url.origin === "https://chatgpt.com" && !url.username && !url.password && !url.search && !url.hash && url.href === value &&
-      (url.pathname === "/connector_platform_oauth_redirect" || /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname));
+    if (url.href !== value || url.username || url.password || /[?#]/.test(value)) return false;
+    if (url.protocol === "http:") {
+      return (url.hostname === "localhost" || url.hostname === "127.0.0.1") && Number(url.port) >= 1024 &&
+        (url.pathname === "/callback" || url.pathname === "/oauth/callback");
+    }
+    if (value === "https://claude.ai/api/mcp/auth_callback") return true;
+    if (url.origin === "https://chatgpt.com" &&
+      (url.pathname === "/connector_platform_oauth_redirect" || /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname))) return true;
+    const extraCallbacks = (env as typeof env & { MCP_ALLOWED_REDIRECT_URIS?: string }).MCP_ALLOWED_REDIRECT_URIS;
+    return url.protocol === "https:" && /^[a-z0-9.-]+$/.test(url.hostname) && typeof extraCallbacks === "string" &&
+      extraCallbacks.split(/\s+/).includes(value);
   } catch { return false; }
 }
 
@@ -154,11 +165,11 @@ async function registerClient(request: Request) {
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new OAuthError("invalid_client_metadata", "Invalid client metadata");
   const client = value as Record<string, unknown>;
-  if (!Array.isArray(client.redirect_uris) || !client.redirect_uris.length || client.redirect_uris.length > 10 || !client.redirect_uris.every((uri) => typeof uri === "string" && allowedRedirect(uri))) throw new OAuthError("invalid_redirect_uri", "Only the supported ChatGPT HTTPS callbacks can be registered");
+  if (!Array.isArray(client.redirect_uris) || !client.redirect_uris.length || client.redirect_uris.length > 10 || !client.redirect_uris.every((uri) => typeof uri === "string" && allowedRedirect(uri))) throw new OAuthError("invalid_redirect_uri", "Use a configured HTTPS callback, a supported ChatGPT or Claude callback, or an HTTP localhost/127.0.0.1 callback on an unprivileged port (/callback or /oauth/callback)");
   if (client.token_endpoint_auth_method !== undefined && client.token_endpoint_auth_method !== "none") throw new OAuthError("invalid_client_metadata", "Only public clients with token_endpoint_auth_method=none are supported");
   if (client.grant_types !== undefined && (!Array.isArray(client.grant_types) || !client.grant_types.length || !client.grant_types.every((type) => type === "authorization_code" || type === "refresh_token"))) throw new OAuthError("invalid_client_metadata", "Unsupported grant_types");
   if (client.response_types !== undefined && (!Array.isArray(client.response_types) || client.response_types.length !== 1 || client.response_types[0] !== "code")) throw new OAuthError("invalid_client_metadata", "Only the code response type is supported");
-  const name = client.client_name === undefined ? "ChatGPT" : client.client_name;
+  const name = client.client_name === undefined ? "MCP 客户端" : client.client_name;
   if (typeof name !== "string" || !name.trim() || name.length > 120 || /[\x00-\x1f\x7f]/.test(name)) throw new OAuthError("invalid_client_metadata", "Invalid client_name");
   const redirectUris = [...new Set(client.redirect_uris as string[])];
   const clientId = opaque("yx_client_");
@@ -176,7 +187,17 @@ async function authorization(request: Request): Promise<Authorization> {
   const [client] = await getDb().select().from(mcpOAuthClients).where(eq(mcpOAuthClients.clientId, clientId)).limit(1);
   if (!client) throw new OAuthError("invalid_client", "Unknown client_id");
   const redirectUri = required(params, "redirect_uri");
-  if (!allowedRedirect(redirectUri) || !(JSON.parse(client.redirectUrisJson) as string[]).includes(redirectUri)) throw new OAuthError("invalid_request", "redirect_uri does not match the registered client");
+  const registeredUris: string[] = JSON.parse(client.redirectUrisJson);
+  // Native clients can choose a new listening port on each login (RFC 8252).
+  // The code itself is bound to the full redirect URI used for this request.
+  const matchesClient = allowedRedirect(redirectUri) && registeredUris.some((registered) => {
+    if (registered === redirectUri) return true;
+    if (!redirectUri.startsWith("http:") || !registered.startsWith("http:") || !allowedRedirect(registered)) return false;
+    const candidate = new URL(redirectUri);
+    candidate.port = new URL(registered).port;
+    return candidate.href === registered;
+  });
+  if (!matchesClient) throw new OAuthError("invalid_request", "redirect_uri does not match the registered client");
   const target = required(params, "resource");
   if (target !== resource(request)) throw new OAuthError("invalid_target", "resource must be this server's exact /mcp URL");
   if (required(params, "code_challenge_method", 16) !== "S256") throw new OAuthError("invalid_request", "S256 PKCE is required");
@@ -219,7 +240,7 @@ async function validCsrf(request: Request, current: BrowserSession, token: strin
 }
 
 function permissionList(scopes: string[]) {
-  return `<ul>${scopes.includes("content:read") ? "<li>查看收藏条目、详情和藏品内容。</li>" : ""}${scopes.includes("content:write") ? "<li>新增和编辑收藏条目、备注、评分、标签及藏品内容。</li>" : ""}${scopes.includes("content:delete") ? "<li><strong>永久删除</strong>指定媒体收藏、藏品或存储关联；可能同时删除关联的展示图片和记录，不能撤销。</li>" : ""}${scopes.includes("offline_access") ? "<li>保持连接，供后续 ChatGPT 会话继续使用；可随时撤销。</li>" : ""}</ul>`;
+  return `<ul>${scopes.includes("content:read") ? "<li>查看收藏条目、详情和藏品内容。</li>" : ""}${scopes.includes("content:write") ? "<li>新增和编辑收藏条目、备注、评分、标签及藏品内容。</li>" : ""}${scopes.includes("content:delete") ? "<li><strong>永久删除</strong>指定媒体收藏、藏品或存储关联；可能同时删除关联的展示图片和记录，不能撤销。</li>" : ""}${scopes.includes("offline_access") ? "<li>保持连接，供客户端在后续会话继续使用；可随时撤销。</li>" : ""}</ul>`;
 }
 
 async function consent(request: Request) {
@@ -232,12 +253,14 @@ async function consent(request: Request) {
   if (current instanceof Response) return current;
   if (request.method === "GET") {
     const csrf = await csrfToken(request, current);
-    return html("连接 ChatGPT", `<h1>将月下集连接到 ChatGPT</h1><p>应用 <strong>${escape(auth.clientName)}</strong> 请求访问你的月下集内容。</p>${permissionList(auth.scopes)}<p>此连接仅开放内容操作。源码、部署、账户安全设置、密码和集成凭据均不向连接开放。</p><p><small>授权后使用独立令牌，访问令牌有效期为 1 小时。${auth.scopes.includes("offline_access") ? "续期令牌有效期为 30 天，每次续期会更换。" : "本次授权不提供续期令牌。"}</small></p><form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><div class="actions"><button name="decision" value="allow" type="submit">同意连接</button><button name="decision" value="deny" class="secondary" type="submit">拒绝</button></div></form><p><a href="/connect/chatgpt/manage">管理已有连接</a></p>`);
+    const readOnlyButton = auth.scopes.some((scope) => scope === "content:write" || scope === "content:delete")
+      ? '<button name="decision" value="read_only" type="submit">仅允许读取</button>' : "";
+    return html("授权 MCP 连接", `<h1>授权 MCP 连接</h1><p>应用 <strong>${escape(auth.clientName)}</strong> 请求访问你的月下集内容。</p><p>授权结果将返回 <code>${escape(auth.redirectUri)}</code>。请核对这是你刚刚发起的连接。</p>${permissionList(auth.scopes)}<p>此连接仅开放内容操作。源码、部署、账户安全设置、密码和集成凭据均不向连接开放。</p><p><small>授权后使用独立令牌，访问令牌有效期为 1 小时。${auth.scopes.includes("offline_access") ? "续期令牌有效期为 30 天，每次续期会更换。" : "本次授权不提供续期令牌。"}</small></p><form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><div class="actions">${readOnlyButton}<button name="decision" value="allow" type="submit">同意所列权限</button><button name="decision" value="deny" class="secondary" type="submit">拒绝</button></div></form><p><a href="/connect/chatgpt/manage">管理已有连接</a></p>`, 200, new URL(auth.redirectUri).origin);
   }
   const params = await form(request);
   if (!await validCsrf(request, current, params.get("csrf_token"))) return html("授权失败", "<h1>授权失败</h1><p>页面已过期或 CSRF 校验失败，请刷新授权页面后重试。</p>", 403);
   const decision = required(params, "decision", 16);
-  if (decision !== "allow" && decision !== "deny") throw new OAuthError("invalid_request", "Choose allow or deny");
+  if (!["allow", "read_only", "deny"].includes(decision)) throw new OAuthError("invalid_request", "Choose an authorization option");
   const callback = new URL(auth.redirectUri);
   if (auth.state !== null) callback.searchParams.set("state", auth.state);
   callback.searchParams.set("iss", new URL(request.url).origin);
@@ -245,12 +268,13 @@ async function consent(request: Request) {
     callback.searchParams.set("error", "access_denied");
     return redirect(callback);
   }
+  const scopes = decision === "read_only" ? auth.scopes.filter((scope) => scope === "content:read" || scope === "offline_access") : auth.scopes;
   const code = opaque("yx_code_");
   const grantId = opaque("yx_grant_");
   const now = new Date();
   await getDb().batch([
-    getDb().insert(mcpOAuthGrants).values({ id: grantId, userKey: getCurrentUser(), clientId: auth.clientId, resource: auth.resource, scopesJson: JSON.stringify(auth.scopes), createdAt: now }),
-    getDb().insert(mcpOAuthCodes).values({ codeHash: (await digest(code)).hex, grantId, clientId: auth.clientId, redirectUri: auth.redirectUri, resource: auth.resource, codeChallenge: auth.challenge, scopesJson: JSON.stringify(auth.scopes), expiresAt: new Date(now.getTime() + CODE_SECONDS * 1000) }),
+    getDb().insert(mcpOAuthGrants).values({ id: grantId, userKey: getCurrentUser(), clientId: auth.clientId, resource: auth.resource, scopesJson: JSON.stringify(scopes), createdAt: now }),
+    getDb().insert(mcpOAuthCodes).values({ codeHash: (await digest(code)).hex, grantId, clientId: auth.clientId, redirectUri: auth.redirectUri, resource: auth.resource, codeChallenge: auth.challenge, scopesJson: JSON.stringify(scopes), expiresAt: new Date(now.getTime() + CODE_SECONDS * 1000) }),
   ]);
   callback.searchParams.set("code", code);
   return redirect(callback);
@@ -356,7 +380,15 @@ async function manage(request: Request) {
   const grants = await getDb().select({ grant: mcpOAuthGrants, clientName: mcpOAuthClients.clientName }).from(mcpOAuthGrants).innerJoin(mcpOAuthClients, eq(mcpOAuthGrants.clientId, mcpOAuthClients.clientId)).where(and(eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt))).orderBy(desc(mcpOAuthGrants.createdAt));
   const csrf = await csrfToken(request, current);
   const rows = grants.map(({ grant, clientName }) => `<section class="grant"><h2>${escape(clientName)}</h2><p><small>授权时间：${escape(grant.createdAt.toLocaleString("zh-CN", { timeZone: "Asia/Hong_Kong" }))}（香港时间）</small></p>${permissionList(storedScopes(grant.scopesJson))}<form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><input type="hidden" name="grant_id" value="${escape(grant.id)}"><button type="submit" name="action" value="revoke">撤销连接</button></form></section>`).join("");
-  return html("管理 ChatGPT 连接", `<h1>管理 ChatGPT 连接</h1><p>以下列出所有未撤销的连接。撤销后，该授权的访问令牌和续期令牌立即失效。后续使用需要重新登录并授权。</p>${rows || "<p>目前没有未撤销的连接。</p>"}<p><a href="/">返回月下集</a></p>`);
+  const endpoint = escape(resource(request));
+  return html("MCP 连接器", `<h1>MCP 连接器</h1>
+    <h2>连接 AI 客户端</h2><p>在客户端添加远程 MCP 服务器，传输方式选择 Streamable HTTP，认证选择 OAuth 自动注册（DCR）。</p>
+    <p>服务器地址<br><code>${endpoint}</code></p>
+    <p>在 Claude 的自定义连接器中填写上面的地址，选择「Register automatically」。</p>
+    <p>使用 Claude Code 时，在终端运行以下命令，再打开 <code>/mcp</code> 完成登录。</p>
+    <p><code>claude mcp add --transport http yuexiaji ${endpoint}</code></p>
+    <h2>已授权的连接</h2><p>撤销后，该连接的访问令牌和续期令牌立即失效。</p>
+    ${rows || "<p>目前没有未撤销的连接。</p>"}<p><a href="/">返回月下集</a></p>`);
 }
 
 /** Exact OAuth routes run before the browser guard; consent still requires it. */

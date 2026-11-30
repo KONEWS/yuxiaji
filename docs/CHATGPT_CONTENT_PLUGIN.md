@@ -1,8 +1,24 @@
 # 月下集内容插件
 
-这是面向普通 ChatGPT 会话的专用内容连接。安装后可以在新会话中选择或 `@月下集内容`，读取、添加、编辑月下集收藏；经额外授权后可以删除指定收藏、藏品和存储关联。它不提供源码、GitHub、Cloudflare 部署、账户管理或批量同步工具。
+月下集通过远程 MCP 向 ChatGPT、Claude 和兼容的桌面客户端开放收藏查询、添加与编辑。经额外授权后可以删除指定收藏、藏品和存储关联。它不提供源码、GitHub、Cloudflare 部署、账户管理或批量同步工具。
 
-## 一次性安装
+## Claude 和桌面 AI 客户端
+
+登录月下集，打开「账户安全 → MCP 连接器 → 配置与管理连接」。页面会显示当前站点的服务器地址和可直接复制的 Claude Code 命令。每个客户端分别完成月下集管理员授权，随后可在该页按连接撤销。
+
+- **Claude 网页版或桌面版的自定义连接器**：新建远程连接器，填入服务器地址，OAuth 客户端选 **Register automatically**，再登录月下集并核对请求的权限。[Claude 官方说明](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+- **Claude Code**：运行下面的命令，然后在会话中打开 `/mcp`，选择 `yuexiaji` 并完成浏览器授权。[Claude Code 官方说明](https://code.claude.com/docs/en/mcp)
+- **其他桌面客户端**：选择 Streamable HTTP、OAuth 动态注册（DCR）和 PKCE S256。使用 HTTP 本机回调的客户端可选 `localhost` 或 `127.0.0.1`、1024–65535 端口以及 `/callback` 或 `/oauth/callback` 路径。授权和换取令牌时的 `resource` 均为完整的本站 `/mcp` 地址。
+
+```sh
+claude mcp add --transport http yuexiaji https://yuexia.luo66ccff.cc.cd/mcp
+```
+
+其他由服务端调用 MCP 的云端客户端，可由部署者把提供商公布的完整 HTTPS 回调地址加入 Worker 变量 `MCP_ALLOWED_REDIRECT_URIS`。多个地址用空白分隔，每个地址精确匹配，不含查询参数或片段。客户端使用同样的 DCR 和 PKCE 流程。
+
+连接后可问「查一下我最近收藏了哪些音乐」，验证客户端能调用 `search_media`。如果客户端同时请求编辑或删除权限，授权时可选「仅允许读取」。客户端请求了 `offline_access` 时，只读连接也可以续期。音乐封面附图工具需要客户端提供兼容的 OpenAI 文件引用。
+
+## ChatGPT 一次性安装
 
 先确认此版本已部署，并应用新增的 OAuth 数据库迁移。插件服务器地址：
 

@@ -63,7 +63,7 @@ async function boundedBody(request: Request) {
 
 function originAllowed(request: Request) {
   const origin = request.headers.get("origin");
-  return !origin || [new URL(request.url).origin, "https://chatgpt.com", "https://chat.openai.com"].includes(origin);
+  return !origin || [new URL(request.url).origin, "https://chatgpt.com", "https://chat.openai.com", "https://claude.ai"].includes(origin);
 }
 
 /** Stateless MCP Streamable HTTP; authorization is distinct from browser/Agent auth. */
