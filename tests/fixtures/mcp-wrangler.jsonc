@@ -7,6 +7,7 @@
     "YUEXIAJI_NOVA_TOKEN": "test-nova-token",
     "YUEXIAJI_HIKARI_TOKEN": "test-hikari-token",
     "YUEXIAJI_CODEX_TOKEN": "test-codex-token",
+    "MCP_ALLOWED_REDIRECT_URIS": "https://assistant.example/oauth/return https://second.example/connect",
     "DEFAULT_USER_ID": "mcp-test-owner"
   },
   "d1_databases": [{ "binding": "DB", "database_name": "mcp-test", "database_id": "00000000-0000-0000-0000-000000000003" }],

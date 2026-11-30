@@ -40,7 +40,7 @@ async function register(redirectUri = CALLBACK) {
   const response = await jsonRequest("/api/mcp/oauth/register", {
     client_name: "Isolated MCP test", redirect_uris: [redirectUri], token_endpoint_auth_method: "none",
   });
-  assert.equal(response.status, 201, "a permitted ChatGPT client registers");
+  assert.equal(response.status, 201, "a permitted MCP client registers");
   const result = await response.json();
   assert.ok(typeof result.client_id === "string" && result.client_id.length > 10, "registration returns a client ID");
   return result.client_id;
@@ -425,9 +425,17 @@ test("MCP rejects anonymous, browser-session, and existing Agent credentials", a
   }
 });
 
-test("dynamic registration accepts only exact ChatGPT OAuth callback shapes", async () => {
+test("dynamic registration permits only supported hosted and loopback callbacks", async () => {
   await register("https://chatgpt.com/connector/oauth/test_123-Ab");
   for (const callback of [
+    "https://assistant.example/oauth/other", "http://assistant.example/oauth/return",
+    "https://assistant.example.evil.invalid/oauth/return",
+    "https://claude.ai/api/mcp/auth_callback?", "https://claude.ai/other",
+    "https://claude.ai.example/api/mcp/auth_callback", "https://example.com/callback",
+    "http://localhost:9000/other", "http://localhost:9000/callback#",
+    "http://127.0.0.1:9000/callback?next=/", "http://127.1:9000/callback",
+    "http://localhost.example:9000/callback", "http://192.168.0.1:9000/callback",
+    "http://localhost:22/callback", "http://localhost/callback", "http://user@localhost:9000/callback",
     "http://chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com.evil.invalid/connector_platform_oauth_redirect",
     "https://chatgpt.com/connector_platform_oauth_redirect?next=https://evil.invalid",
@@ -438,6 +446,50 @@ test("dynamic registration accepts only exact ChatGPT OAuth callback shapes", as
   ]) {
     const response = await jsonRequest("/api/mcp/oauth/register", { redirect_uris: [callback] });
     assert.equal(response.status, 400, callback);
+  }
+});
+
+test("hosted and desktop MCP clients authorize, exchange PKCE codes and read content", async () => {
+  for (const [registered, redirectUri] of [
+    ["https://assistant.example/oauth/return", "https://assistant.example/oauth/return"],
+    ["https://claude.ai/api/mcp/auth_callback", "https://claude.ai/api/mcp/auth_callback"],
+    ["http://localhost:41000/callback", "http://localhost:52000/callback"],
+    ["http://127.0.0.1:41000/oauth/callback", "http://127.0.0.1:41000/oauth/callback"],
+  ]) {
+    const clientId = await register(registered);
+    const proof = pkce();
+    const path = authorizeUrl(clientId, proof.challenge, "content:read content:write content:delete", { redirect_uri: redirectUri });
+    const page = await consentPage(path);
+    assert.equal(page.response.status, 200);
+    assert.ok(page.html.includes(redirectUri));
+    assert.ok(page.response.headers.get("content-security-policy").includes(`form-action 'self' ${new URL(redirectUri).origin};`));
+    assert.ok(page.html.includes('value="read_only"'));
+    const approved = await consent(path, page.csrf, { decision: "read_only" });
+    assert.equal(approved.status, 302);
+    const callback = new URL(approved.headers.get("location"));
+    assert.equal(callback.origin + callback.pathname, redirectUri);
+    const flow = { clientId, verifier: proof.verifier, code: callback.searchParams.get("code") };
+    assert.equal((await exchange(flow, { redirect_uri: CALLBACK })).status, 400);
+    if (registered !== redirectUri) assert.equal((await exchange(flow, { redirect_uri: registered })).status, 400);
+    const exchanged = await exchange(flow, { redirect_uri: redirectUri });
+    assert.equal(exchanged.status, 200);
+    const credentials = await exchanged.json();
+    assert.equal(credentials.scope, "content:read");
+    const headers = new URL(registered).origin === "https://claude.ai" ? { origin: "https://claude.ai" } : {};
+    const initialized = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "External AI", version: "1" } }, credentials, headers);
+    assert.equal(initialized.body.result.serverInfo.name, "yuexiaji-content");
+    const listed = await rpc("tools/list", {}, credentials, headers);
+    assert.ok(listed.body.result.tools.some((tool) => tool.name === "search_media"));
+    successful(await call("search_media", { limit: 1 }, credentials));
+    toolDenied(await call("create_media", { type: "music", title: "Read-only", idempotencyKey: "readonly-third-party" }, credentials));
+  }
+});
+
+test("loopback authorization binds the registered hostname and path", async () => {
+  const clientId = await register("http://localhost:42000/callback");
+  for (const redirect_uri of ["http://127.0.0.1:42000/callback", "http://localhost:42000/oauth/callback", CALLBACK]) {
+    const path = authorizeUrl(clientId, pkce().challenge, "content:read", { redirect_uri });
+    assert.equal((await consentPage(path)).response.status, 400);
   }
 });
 
@@ -831,6 +883,7 @@ test("token revocation immediately disables the entire authorization and browser
   const page = await consentPage("/connect/chatgpt/manage");
   assert.equal(page.response.status, 200);
   assert.ok(page.csrf, "management page requires CSRF");
+  assert.ok(page.html.includes(`claude mcp add --transport http yuexiaji ${resource}`));
   assert.ok(!page.html.includes(browserManaged.access_token) && !page.html.includes(browserManaged.refresh_token), "management displays no bearer credentials");
   const managedRevoke = await fetchLocal("/connect/chatgpt/manage", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: adminCookie, origin },

@@ -74,6 +74,7 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
   const [username, setUsername] = useState("");
   const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [setupCode, setSetupCode] = useState("");
+  const [mcpCopyMessage, setMcpCopyMessage] = useState("");
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [bangumi, setBangumi] = useState<BangumiBinding | null>(null);
   const [bangumiToken, setBangumiToken] = useState("");
@@ -284,6 +285,22 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
           {data.account.twoFactorEnabled && <label>TOTP 验证码<input value={passwords.totpCode} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })} inputMode="numeric" required /></label>}
           <button className="auth-primary" disabled={!ready || busy}>修改密码</button>
         </form>
+      </section>
+
+      <section className="security-card integration-card">
+        <div className="security-card-title"><div><h2>MCP 连接器</h2><p>获取 AI 客户端接入地址、查看权限或撤销连接</p></div></div>
+        <div className="security-inline-actions">
+          <button className="auth-link" type="button" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(new URL("/mcp", window.location.origin).href);
+              setMcpCopyMessage("已复制服务器地址");
+            } catch {
+              setMcpCopyMessage("请打开「配置与管理连接」手动复制服务器地址。");
+            }
+          }}>复制服务器地址</button>
+          <a className="auth-link" href="/connect/chatgpt/manage">配置与管理连接 →</a>
+        </div>
+        <small role="status" className="security-hint">{mcpCopyMessage}</small>
       </section>
 
       <section className="security-card integration-card bangumi-card">
