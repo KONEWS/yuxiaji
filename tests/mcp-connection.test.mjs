@@ -425,8 +425,9 @@ test("MCP rejects anonymous, browser-session, and existing Agent credentials", a
   }
 });
 
-test("dynamic registration accepts only exact ChatGPT OAuth callback shapes", async () => {
+test("dynamic registration accepts only exact ChatGPT or Muse OAuth callback shapes", async () => {
   await register("https://chatgpt.com/connector/oauth/test_123-Ab");
+  await register("https://agent.meta.ai/api/hatch/oauth/callback");
   for (const callback of [
     "http://chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com.evil.invalid/connector_platform_oauth_redirect",
@@ -435,6 +436,9 @@ test("dynamic registration accepts only exact ChatGPT OAuth callback shapes", as
     "https://user@chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com:444/connector_platform_oauth_redirect",
     "https://chatgpt.com/anywhere", "https://chatgpt.com/connector/oauth/../elsewhere",
+    "https://agent.meta.ai/api/hatch/oauth/callback?next=https://evil.invalid",
+    "https://agent.meta.ai.evil.invalid/api/hatch/oauth/callback",
+    "https://agent.meta.ai/api/hatch/oauth/other", "http://agent.meta.ai/api/hatch/oauth/callback",
   ]) {
     const response = await jsonRequest("/api/mcp/oauth/register", { redirect_uris: [callback] });
     assert.equal(response.status, 400, callback);
