@@ -100,9 +100,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
           if (url.pathname.startsWith("/api/")) return Response.json({ error: "需要管理员登录" }, { status: 401, headers: { "cache-control": "no-store" } });
           return Response.redirect(new URL(`/login?next=${encodeURIComponent(url.pathname + url.search)}`, request.url), 302);
         }
-        if (current.account.mustChangePassword === true && url.pathname !== "/settings/security" && !url.pathname.startsWith("/api/auth/")) {
+        if (current.account.mustChangePassword === true && !(url.pathname === "/" && url.searchParams.get("security") === "1") && !url.pathname.startsWith("/api/auth/")) {
           if (url.pathname.startsWith("/api/")) return Response.json({ error: "请先修改临时密码", code: "PASSWORD_CHANGE_REQUIRED" }, { status: 403 });
-          return Response.redirect(new URL("/settings/security?force=1", request.url), 302);
+          return Response.redirect(new URL("/?security=1&force=1", request.url), 302);
         }
       } catch {
         if (url.pathname.startsWith("/api/")) return Response.json({ error: "认证服务不可用" }, { status: 503, headers: { "cache-control": "no-store" } });
@@ -111,7 +111,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     } else if (isLoginPage && request.method === "GET") {
       try {
         const current = await getAdminSession(request);
-        if (current) return Response.redirect(new URL(current.account.mustChangePassword ? "/settings/security?force=1" : "/", request.url), 302);
+        if (current) return Response.redirect(new URL(current.account.mustChangePassword ? "/?security=1&force=1" : "/", request.url), 302);
       } catch {
         // The login page remains available so a missing migration can be diagnosed.
       }
