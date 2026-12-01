@@ -218,7 +218,17 @@ export default function Home() {
   const [modal, setModal] = useState<Modal>(null);
   const [securityAutoOpen, setSecurityAutoOpen] = useState(false);
   const [forcePasswordChange, setForcePasswordChange] = useState(false);
-  useEffect(() => { const params = new URLSearchParams(window.location.search); if (params.get("security") === "1" || params.has("baidu")) { setSecurityAutoOpen(true); setForcePasswordChange(params.get("force") === "1"); setModal("settings"); } }, []);
+    useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("security") !== "1" && !params.has("baidu")) return;
+    const forced = params.get("force") === "1";
+    const timer = window.setTimeout(() => {
+      setSecurityAutoOpen(true);
+      setForcePasswordChange(forced);
+      setModal("settings");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [closingModal, setClosingModal] = useState<NonNullable<Modal> | null>(null);
   const [calendarDay, setCalendarDay] = useState<CalendarDay>("五");
   const [activeStatus, setActiveStatus] = useState<Status | "all">("watching");
