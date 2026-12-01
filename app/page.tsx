@@ -217,14 +217,11 @@ export default function Home() {
   const [anime, setAnime] = useState<Anime[]>([]);
   const [modal, setModal] = useState<Modal>(null);
   const [securityAutoOpen, setSecurityAutoOpen] = useState(false);
-  const [forcePasswordChange, setForcePasswordChange] = useState(false);
-    useEffect(() => {
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("security") !== "1" && !params.has("baidu")) return;
-    const forced = params.get("force") === "1";
     const timer = window.setTimeout(() => {
       setSecurityAutoOpen(true);
-      setForcePasswordChange(forced);
       setModal("settings");
     }, 0);
     return () => window.clearTimeout(timer);
@@ -1243,7 +1240,15 @@ export default function Home() {
     {modal === "add" && <AddModal query={query} setQuery={(value) => { setQuery(value); setSearchError(""); setSearchAttempted(false); setSearchResults([]); setSearching(false); }} search={triggerSearch} searching={searching} searchError={searchError} searchAttempted={searchAttempted} results={searchResults} choose={chooseSearch} form={addForm} setForm={setAddForm} collections={collections} close={() => closeSecondary()} submit={() => addAnime(Date.now())} uploadImage={uploadImageAsset} thumbnailUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} openVisualSubtypeManager={(returnTo) => openVisualSubtypeManager(returnTo || "add")} videoSubtypeLabels={videoSubtypeLabels} openVideoSubtypeManager={(returnTo) => openVideoSubtypeManager(returnTo || "add")} />}
     {modal === "collection" && <CollectionModal name={collectionName} setName={setCollectionName} close={() => closeSecondary()} submit={createCollection} />}
     {modal === "collection_manager" && <CollectionManagerModal collections={collections} close={() => closeSecondary()} save={(next) => { const removed = new Set(collections.filter((name) => !next.includes(name))); setCollections(next); if (removed.size) { const affected = anime.filter((item) => item.collection && removed.has(item.collection)); setAnime((items) => items.map((item) => item.collection && removed.has(item.collection) ? { ...item, collection: "", updatedAt: Date.now() } : item)); affected.forEach((item) => { saveInBackground({ ...item, collection: "", updatedAt: Date.now() }); }); } if (activeCollection !== "all" && !next.includes(activeCollection)) setActiveCollection("all"); closeSecondary(); setToast("合集顺序已保存"); }} />}
-    {modal === "settings" && <SettingsModal initialSecurityOpen={securityAutoOpen} forcePasswordChange={forcePasswordChange} onSecurityClosed={() => { setSecurityAutoOpen(false); setForcePasswordChange(false); const url = new URL(window.location.href); if (url.searchParams.has("security") || url.searchParams.has("force")) { url.searchParams.delete("security"); url.searchParams.delete("force"); window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`); } }}
+    {modal === "settings" && <SettingsModal initialSecurityOpen={securityAutoOpen} onSecurityClosed={() => {
+      setSecurityAutoOpen(false);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("security");
+      url.searchParams.delete("force");
+      url.searchParams.delete("baidu");
+      if (url.hash === "#backup-cloud") url.hash = "";
+      window.history.replaceState(window.history.state, "", url);
+    }}
       font={font} setFont={setFont}
       avatarUrl={avatarUrl} chooseAvatar={chooseAvatar} resetAvatar={resetAvatar}
       primaryColor={primaryColor} setPrimaryColor={setPrimaryColor}

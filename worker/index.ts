@@ -68,6 +68,12 @@ function withSecurityHeaders(response: Response, request: Request) {
 async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
+    if ((request.method === "GET" || request.method === "HEAD") && /^\/settings\/(security|bangumi)\/?$/.test(url.pathname)) {
+      url.pathname = "/";
+      url.searchParams.set("security", "1");
+      return Response.redirect(url, 302);
+    }
+
     // The content connector owns its OAuth checks. Browser sessions and Agent
     // tokens do not authorize MCP calls; all other routes keep their guards.
     if (url.pathname === "/mcp") return handleMcpRequest(request);

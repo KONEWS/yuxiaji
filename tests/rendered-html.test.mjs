@@ -114,6 +114,17 @@ test("responses carry baseline security headers", async () => {
   assert.equal(api.headers.get("x-frame-options"), "DENY");
 });
 
+test("legacy settings bookmarks open the security modal and preserve callback parameters", async () => {
+  for (const path of ["/settings/security", "/settings/bangumi/"]) {
+    const response = await fetchLocal(path + "?baidu=cancelled", { redirect: "manual" });
+    assert.equal(response.status, 302);
+    const target = new URL(response.headers.get("location"));
+    assert.equal(target.pathname, "/");
+    assert.equal(target.searchParams.get("security"), "1");
+    assert.equal(target.searchParams.get("baidu"), "cancelled");
+  }
+});
+
 test("redirects an unauthenticated home request to login", async () => {
   const response = await fetchLocal("/", {
     headers: { accept: "text/html" },

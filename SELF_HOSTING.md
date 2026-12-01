@@ -36,7 +36,7 @@
 - `GET /api/media/storage?mediaId=`：读取媒体的全部存储位置。
 - `POST/PATCH/DELETE /api/media/storage`：管理媒体存储位置；可保存多个 provider、分享 URL、路径、验证状态和清单摘要。
 
-浏览器端的调用集中在 `app/lib/client-api.ts`，Bangumi 账户相关调用另见 `app/components/security-panel.tsx` 与 `app/settings/bangumi/page.tsx`。本节列出迁移时必须保持契约的核心接口；完整接口以 `app/api/` 路由为准。迁移时应保持这些接口的输入输出不变。
+浏览器端的调用集中在 `app/lib/client-api.ts`，Bangumi 账户相关调用另见 `app/components/security-panel.tsx`。本节列出迁移时必须保持契约的核心接口；完整接口以 `app/api/` 路由为准。迁移时应保持这些接口的输入输出不变。
 
 Bangumi Access Token 由管理员绑定接口接收，并使用 Worker 加密密钥加密后保存在 D1；明文不会返回浏览器或写入日志。
 

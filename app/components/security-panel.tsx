@@ -64,14 +64,13 @@ async function apiRequest(path: string, init?: RequestInit) {
   return payload;
 }
 
-export function SecurityPanel({ onClose, forcePasswordChange = false }: { onClose?: () => void; forcePasswordChange?: boolean }) {
+export function SecurityPanel({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const [data, setData] = useState<Security>(initialSecurity);
   const [ready, setReady] = useState(false);
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
   const [busy, setBusy] = useState(false);
-  const [passwordUpdated, setPasswordUpdated] = useState(false);
 
   const [username, setUsername] = useState("");
   const [usernameConfirmOpen, setUsernameConfirmOpen] = useState(false);
@@ -144,7 +143,7 @@ export function SecurityPanel({ onClose, forcePasswordChange = false }: { onClos
     setSessionNameDrafts(Object.fromEntries(next.sessions.map((session) => [session.id, session.deviceName || ""])));
   }
 
-  async function action(body: Record<string, unknown>, successText = "设置已保存") {
+  async function action(body: Record<string, unknown>, successText = "设置已保存", destination?: "/" | "/login") {
     setBusy(true);
     setMessage("");
     try {
@@ -153,6 +152,10 @@ export function SecurityPanel({ onClose, forcePasswordChange = false }: { onClos
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (destination) {
+        window.location.replace(destination);
+        return payload;
+      }
       if (Array.isArray(payload.backupCodes)) setBackupCodes(payload.backupCodes.map(String));
       setMessageTone("success");
       setMessage(successText);
@@ -181,10 +184,9 @@ export function SecurityPanel({ onClose, forcePasswordChange = false }: { onClos
 
   async function passwordSubmit(event: FormEvent) {
     event.preventDefault();
-    const payload = await action({ action: "password", ...passwords, revokeOtherSessions: false }, "登录密码已更新");
+    const payload = await action({ action: "password", ...passwords, revokeOtherSessions: false }, "登录密码已更新", data.account.mustChangePassword ? "/" : undefined);
     if (payload) {
       setPasswords({ currentPassword: "", newPassword: "", totpCode: "" });
-      setPasswordUpdated(true);
     }
   }
 
@@ -321,24 +323,31 @@ export function SecurityPanel({ onClose, forcePasswordChange = false }: { onClos
     }
   }
 
-  const mustChange = !passwordUpdated && Boolean(forcePasswordChange || data.account.mustChangePassword);
-  const handleClose = () => {
-    if (mustChange) return;
-    onClose?.();
-  };
+  const mustChange = data.account.mustChangePassword;
+  const canClose = ready && !mustChange && !busy;
   const logout = async () => {
     setBusy(true);
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.replace("/login");
+    setMessage("");
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST" });
+      window.location.replace("/login");
+    } catch (error) {
+      setMessageTone("error");
+      setMessage(error instanceof TypeError ? "退出登录失败，请检查网络后重试。" : error instanceof Error ? error.message : "退出登录失败，请重试。");
+      setBusy(false);
+    }
   };
 
-  return <section className="security-panel embedded" aria-busy={!ready}>
+  return <div className="overlay security-overlay" onPointerDown={(event) => {
+    if (canClose && event.target === event.currentTarget) onClose();
+  }}><div className="security-modal" role="dialog" aria-modal="true" aria-label="账号与安全">
+    <section className="security-panel embedded" aria-busy={!ready}>
     <header className="security-panel-header">
-      <button type="button" className="security-back" onClick={handleClose} disabled={mustChange}>← 返回设置</button>
+      <button type="button" className="security-back" onClick={onClose} disabled={!canClose}>← 返回设置</button>
       <div><p>管理员设置</p><h1>账号与安全</h1></div>
       <div className="security-header-actions">
         <button type="button" className="security-logout" onClick={logout} disabled={busy}>退出登录</button>
-        <button type="button" className="security-close" onClick={handleClose} disabled={mustChange} aria-label="关闭账号与安全">×</button>
+        <button type="button" className="security-close" onClick={onClose} disabled={!canClose} aria-label="关闭账号与安全">×</button>
       </div>
     </header>
     <div className={`security-panel-progress ${ready ? "ready" : ""}`} aria-hidden="true" />
@@ -473,9 +482,9 @@ export function SecurityPanel({ onClose, forcePasswordChange = false }: { onClos
 
       <section className="security-card security-sessions-card">
         <div className="security-card-title"><div><h2>登录设备与会话</h2><p>管理登录有效期与已登录终端</p></div><span>{data.sessions.length} 台</span></div>
-        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button type="button" className="auth-link danger-link" disabled={!ready || busy} onClick={() => { if (window.confirm("确认退出除当前操作外的所有登录设备吗？")) action({ action: "session-delete-all" }, "已注销所有登录设备"); }}>全部退出</button></div>
-        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button type="button" className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</button><button type="button" className="auth-link danger-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话")}>移除设备</button></div></div>; })}</div>
+        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button type="button" className="auth-link danger-link" disabled={!ready || busy} onClick={() => { if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) action({ action: "session-delete-all" }, "已注销所有登录设备", "/login"); }}>全部退出</button></div>
+        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button type="button" className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</button><button type="button" className="auth-link danger-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</button></div></div>; })}</div>
       </section>
     </div>
-  </section>;
+  </section></div></div>;
 }
