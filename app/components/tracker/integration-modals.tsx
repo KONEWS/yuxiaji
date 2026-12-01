@@ -43,10 +43,14 @@ function SettingsModal(props: {
   uploadBackground: (file?: File) => void;
   syncSettings: SyncSettings; toggleSyncSetting: (provider: SyncProvider, field: SyncField) => void;
   close: () => void;
+  initialSecurityOpen?: boolean;
+  forcePasswordChange?: boolean;
+  onSecurityClosed?: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
-  const [securityOpen, setSecurityOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(Boolean(props.initialSecurityOpen));
+  const closeSecurity = () => { setSecurityOpen(false); props.onSecurityClosed?.(); };
   const syncSources: Array<[SyncProvider, string, string]> = [["bangumi", "Bangumi", "公共目录资料"], ["vndb", "VNDB", "视觉小说资料"]];
   const syncFields: Array<[SyncField, string]> = [["cover", "封面"], ["title", "标题"], ["overview", "简介"], ["score", "评分"]];
   return <><div className="overlay sheet-overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) props.close(); }}><section className="settings-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -64,8 +68,8 @@ function SettingsModal(props: {
     ]} /></section>
     <section className="settings-section"><div className="settings-label"><b>背景图片</b></div><div className="background-control"><div><span>自定义背景会自动淡化</span></div><input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => props.uploadBackground(event.target.files?.[0])} /><button onClick={() => fileInput.current?.click()}>选择图片</button><label>淡化 {props.softness}%<input type="range" min="35" max="94" value={props.softness} onChange={(event) => props.setSoftness(Number(event.target.value))} /></label></div></section>
     <section className="settings-section sync-settings"><div className="settings-label"><b>来源同步设置</b><span>选择允许自动更新的字段</span></div><p>修改来源 ID 或执行资料刷新时，仅更新已勾选的字段；进度、收藏状态和标签不会改变。</p><div className="source-sync-grid">{syncSources.map(([provider, label, description]) => <section className="source-sync-card" key={provider}><div className="source-sync-heading"><b>{label}</b><small>{description}</small></div><div className="source-sync-options">{syncFields.map(([field, fieldLabel]) => <label key={field} className="source-sync-toggle"><input type="checkbox" checked={props.syncSettings[provider][field]} onChange={() => props.toggleSyncSetting(provider, field)} /><span>{fieldLabel}</span></label>)}</div></section>)}</div></section>
-    <section className="settings-section"><div className="settings-label"><b>账户安全</b><span>管理员登录、2FA、Bangumi 与设备 Session</span></div><button className="account-row" onClick={() => setSecurityOpen(true)}><i>锁</i><span><b>打开账户安全</b><small>修改密码、绑定 Bangumi、管理验证器和注销设备</small></span><em>→</em></button></section>
-  </section></div>{securityOpen && <div className="overlay security-overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) setSecurityOpen(false); }}><div className="security-modal" role="dialog" aria-modal="true" aria-label="账户安全"><SecurityPanel embedded onClose={() => setSecurityOpen(false)} /></div></div>}</>;
+        <section className="settings-section"><div className="settings-label"><b>账号与安全</b><span>登录密码、两步验证、外部同步与登录设备</span></div><button className="account-row" onClick={() => setSecurityOpen(true)}><i>锁</i><span><b>打开账号与安全</b><small>修改密码、配置两步验证、管理同步与备份</small></span><em>→</em></button></section>
+      </section></div>{securityOpen && <div className="overlay security-overlay" onPointerDown={(event) => { if (event.target === event.currentTarget && !props.forcePasswordChange) closeSecurity(); }}><div className="security-modal" role="dialog" aria-modal="true" aria-label="账号与安全"><SecurityPanel onClose={closeSecurity} forcePasswordChange={props.forcePasswordChange} /></div></div>}</>;
 }
 
 function ConnectivityModal({ close }: { close: () => void }) {
