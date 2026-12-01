@@ -26,7 +26,7 @@ export default function LoginPage() {
         if (!active) return;
         if (nextStatus.authenticated) {
           const destination = safeLoginNext(search.get("next"));
-          router.replace(nextStatus.account?.mustChangePassword ? "/settings/security?force=1" : destination);
+          router.replace(nextStatus.account?.mustChangePassword ? "/?security=1&force=1" : destination);
           return;
         }
         setStatus(nextStatus);
@@ -44,7 +44,7 @@ export default function LoginPage() {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || "登录失败");
       if (payload.requires2fa) { setStage("2fa"); setCode(""); return; }
-      router.replace(payload.account?.mustChangePassword ? "/settings/security?force=1" : safeLoginNext(search.get("next")));
+      router.replace(payload.account?.mustChangePassword ? "/?security=1&force=1" : safeLoginNext(search.get("next")));
     } catch (error) { setMessage(error instanceof Error ? error.message : "登录失败"); }
     finally { setBusy(false); }
   }
