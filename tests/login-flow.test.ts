@@ -8,7 +8,7 @@ test("login returns to same-origin paths while rejecting external and browser-no
     assert.equal(safeLoginNext(value), "/", String(value));
   }
   assert.equal(safeLoginNext("/connect/chatgpt?client_id=test#confirm"), "/connect/chatgpt?client_id=test#confirm");
-  assert.equal(safeLoginNext("/settings/security?force=1"), "/settings/security?force=1");
+  assert.equal(safeLoginNext("/?security=1&force=1"), "/?security=1&force=1");
 });
 
 test("login status rejects service failures and malformed payloads instead of offering account initialization", async () => {
