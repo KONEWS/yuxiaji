@@ -103,3 +103,36 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
 @media print {
   .anime-grid > *, .device-grid > * { content-visibility: visible; }
 }
+
+.theme-yuehua .security-modal { width: min(840px, 100%); }
+.security-heading { padding: 20px 24px 10px; }
+.security-heading h2 { margin: 0; font-size: 23px; }
+.security-navigation, .security-footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 24px 14px; }
+.security-navigation .yuehua-segments button { padding: 8px 14px; font: inherit; font-size: 13px; }
+.security-navigation .mcp-entry, .security-footer button { font-size: 13px; }
+.security-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 24px 24px; }
+.security-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+.security-group[hidden] { display: none; }
+.security-group > .security-card { grid-area: auto; }
+.security-group :is(.security-sessions-card, .anilist-card, .backup-panel) { grid-column: 1 / -1; }
+.security-footer { justify-content: flex-end; padding: 10px 24px; border-top: 1px solid var(--control-border); }
+.mcp-dialog-overlay { z-index: 145; }
+.theme-yuehua .mcp-dialog { width: min(560px,100%); max-height: min(82dvh,740px); overflow-y: auto; overscroll-behavior: contain; }
+.mcp-dialog-body { display: grid; gap: 12px; }
+.mcp-dialog-body h3 { margin: 14px 0 0; font-size: 15px; }
+.mcp-dialog-body p, .mcp-dialog-body small { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.mcp-dialog-body summary { cursor: pointer; font-size: 13px; }
+.mcp-dialog-body details[open] > * + * { margin-top: 8px; }
+.mcp-copy-row, .mcp-dialog-body li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--control-border); border-radius: 14px; background: var(--control-surface); }
+.mcp-copy-row code, .mcp-dialog-body li > div { min-width: 0; overflow-wrap: anywhere; }
+.mcp-dialog-body button { flex-shrink: 0; font-size: 12px; }
+.mcp-dialog-body ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+@media (max-width: 680px) {
+  .theme-yuehua .security-modal { width: 100%; }
+  .security-heading { padding: 16px 16px 8px; }
+  .security-navigation { flex-wrap: wrap; padding: 6px 14px 12px; }
+  .security-navigation .yuehua-segments button { padding: 8px 9px; }
+  .security-content { padding: 4px 14px 18px; }
+  .security-group { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .security-footer { padding: 8px 14px max(10px,env(safe-area-inset-bottom)); }
+}

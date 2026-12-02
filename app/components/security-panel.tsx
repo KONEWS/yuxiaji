@@ -2,6 +2,9 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ClientApiError } from "../lib/client-api";
+import { ActionButton, DialogHeading, SegmentedControl } from "./tracker/ui";
+import { useDialogBehavior } from "./tracker/use-dialog-behavior";
+import { McpManagementDialog } from "./mcp-management-dialog";
 import { BackupPanel } from "./backup-panel";
 
 type Security = {
@@ -86,7 +89,16 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
   const [twoFactorAuth, setTwoFactorAuth] = useState({ currentPassword: "", totpCode: "" });
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
 
-  const [mcpCopyMessage, setMcpCopyMessage] = useState("");
+  type SettingsTab = "account" | "integrations" | "backup";
+  const [tab, setTab] = useState<SettingsTab>(() => new URLSearchParams(window.location.search).has("baidu") || window.location.hash === "#backup-cloud" ? "backup" : "account");
+  const [backupVisited, setBackupVisited] = useState(tab === "backup");
+  const [integrationsVisited, setIntegrationsVisited] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(() => new URLSearchParams(window.location.search).get("mcp") === "1");
+  const selectTab = (next: SettingsTab) => {
+    setTab(next);
+    if (next === "backup") setBackupVisited(true);
+    if (next === "integrations") setIntegrationsVisited(true);
+  };
   const [bangumi, setBangumi] = useState<BangumiBinding | null>(null);
   const [bangumiToken, setBangumiToken] = useState("");
   const [bangumiValidityDays, setBangumiValidityDays] = useState(7);
@@ -117,9 +129,24 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let active = true;
-    apiRequest("/api/auth/security", { cache: "no-store" }).then(async (security) => {
+    apiRequest("/api/auth/security", { cache: "no-store" }).then((security) => {
       if (!active) return;
       receiveSecurity(security);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      if (error instanceof ClientApiError && error.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      setLoadError("暂时无法读取账号状态，请稍后重试。");
+    });
+    return () => { active = false; };
+  }, [loadAttempt, receiveSecurity]);
+
+  useEffect(() => {
+    if (!integrationsVisited || !ready) return;
+    let active = true;
+    async function loadIntegrations() {
       const [bangumiResult, animeScheduleResult, aniListResult] = await Promise.allSettled([
         apiRequest("/api/bangumi/account", { cache: "no-store" }),
         apiRequest("/api/integrations/animeschedule", { cache: "no-store" }),
@@ -135,16 +162,10 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         const service = services.find((item) => item.id === "anilist");
         setAniListStatus(service ? { ok: Boolean(service.ok), status: service.status, latency: service.latency, checkedAt: String((aniListResult.value as { checkedAt?: unknown }).checkedAt || "") } : null);
       }
-    }).catch((error: unknown) => {
-      if (!active) return;
-      if (error instanceof ClientApiError && error.status === 401) {
-        window.location.replace("/login");
-        return;
-      }
-      setLoadError("暂时无法读取账号状态，请稍后重试。");
-    });
+    }
+    void loadIntegrations();
     return () => { active = false; };
-  }, [loadAttempt, receiveSecurity]);
+  }, [integrationsVisited, ready]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -351,18 +372,25 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
-  return <div className="overlay security-overlay" onPointerDown={(event) => {
-    if (canClose && event.target === event.currentTarget) onClose();
-  }}><div className="security-modal" role="dialog" aria-modal="true" aria-label="账号与安全">
+  const { dialogRef, requestClose } = useDialogBehavior<HTMLDivElement>({ close: onClose, busy: !canClose });
+  function closeMcp() {
+    setMcpOpen(false);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("mcp")) return;
+    url.searchParams.delete("mcp");
+    window.history.replaceState(window.history.state, "", url);
+  }
+
+  return <><div className="overlay security-overlay" inert={mcpOpen} onPointerDown={(event) => {
+    if (event.target === event.currentTarget) requestClose();
+  }}><div ref={dialogRef} tabIndex={-1} className="security-modal" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
     <section className="security-panel embedded" aria-busy={!ready && !loadError}>
-    <header className="security-panel-header">
-      <button type="button" className="security-back" onClick={onClose} disabled={!canClose}>← 返回设置</button>
-      <div><p>管理员设置</p><h1>账号与安全</h1></div>
-      <div className="security-header-actions">
-        <button type="button" className="security-logout" onClick={logout} disabled={busy}>退出登录</button>
-        <button type="button" className="security-close" onClick={onClose} disabled={!canClose} aria-label="关闭账号与安全">×</button>
-      </div>
-    </header>
+    <DialogHeading title="账号与安全" id="account-dialog-title" className="security-heading" onClose={requestClose} disabled={!canClose} closeLabel="关闭账号与安全" />
+    <div className="security-navigation">
+      <SegmentedControl<SettingsTab> label="设置分组" value={mustChange ? "account" : tab} onChange={selectTab} disabled={busy || mustChange}
+        options={[{ value: "account", label: "账号安全" }, { value: "integrations", label: "数据源" }, { value: "backup", label: "备份" }]} />
+      <ActionButton className="mcp-entry" disabled={busy || mustChange} onClick={() => setMcpOpen(true)}>MCP 连接器 ›</ActionButton>
+    </div>
     <div className={`security-panel-progress ${ready || loadError ? "ready" : ""}`} aria-hidden="true" />
     {mustChange && <div className="security-force-banner" role="alert">当前正在使用一次性临时密码，请先在「账号与密码」中更新密码后再关闭此窗口。</div>}
     {message && <div className="security-toast" data-tone={messageTone} role="status" aria-live="polite"><span>{message}</span><button type="button" onClick={() => setMessage("")} aria-label="关闭提示">×</button></div>}
@@ -371,7 +399,8 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
       <span>{loadError}</span>
       <button type="button" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新读取</button>
     </div>}
-    <div className="security-grid">
+    <div className="security-content">
+    <div className="security-group account-group" hidden={!mustChange && tab !== "account"}>
       <section className="security-card account-security-card">
         <div className="security-card-title"><div><h2>账号与密码</h2><p>管理管理员登录凭据</p></div><span>管理员</span></div>
         <div className="security-subblock">
@@ -448,6 +477,13 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         {backupCodes.length > 0 && <div className="backup-codes"><b>备用恢复码（仅显示本次，请立即妥善保存）</b><code>{backupCodes.join("\n")}</code></div>}
       </section>
 
+      <section className="security-card security-sessions-card">
+        <div className="security-card-title"><div><h2>登录设备与会话</h2><p>管理登录有效期与已登录终端</p></div><span>{data.sessions.length} 台</span></div>
+        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button type="button" className="auth-link danger-link" disabled={!ready || busy} onClick={() => { if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) action({ action: "session-delete-all" }, "已注销所有登录设备", "/login"); }}>全部退出</button></div>
+        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button type="button" className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</button><button type="button" className="auth-link danger-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</button></div></div>; })}</div>
+      </section>
+    </div>
+    <div className="security-group sources-group" hidden={mustChange || tab !== "integrations"}>
       <section className="security-card integration-card bangumi-card">
         <div className="security-card-title"><div><h2>Bangumi 同步</h2><p>双向同步收藏状态、评分与进度</p></div><span className={bangumi ? "enabled" : ""}>{bangumi ? "已绑定" : "未绑定"}</span></div>
         <p>Access Token 仅在服务端加密存储。<a href="https://next.bgm.tv/demo/access-token" target="_blank" rel="noreferrer">前往创建令牌 ↗</a></p>
@@ -470,23 +506,6 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与安全设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <button type="button" className="auth-link" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</button>}</div>}
       </section>
 
-      <section className="security-card integration-card mcp-card">
-        <div className="security-card-title"><div><h2>MCP 连接器</h2><p>为 AI 客户端提供接入地址与授权管理</p></div></div>
-        <p>支持将月下集作为 MCP 服务接入兼容的 AI 客户端，按需授予读写权限或随时撤销授权。</p>
-        <div className="security-inline-actions">
-          <button className="auth-link" type="button" onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(new URL("/mcp", window.location.origin).href);
-              setMcpCopyMessage("已复制 MCP 接入地址");
-            } catch {
-              setMcpCopyMessage("复制失败，请前往「管理客户端连接」手动复制。");
-            }
-          }}>复制接入地址</button>
-          <a className="auth-link" href="/connect/chatgpt/manage">管理客户端连接 →</a>
-        </div>
-        {mcpCopyMessage && <small role="status" className="security-hint">{mcpCopyMessage}</small>}
-      </section>
-
       <section className="security-card integration-card anilist-card">
         <div className="security-card-title"><div><h2>AniList 状态</h2><p>公共接口补充放送时间与封面</p></div><span className={aniListStatus?.ok ? "enabled" : ""}>{aniListStatus ? (aniListStatus.ok ? "正常" : aniListStatus.status || "异常") : "检测中"}</span></div>
         <p>使用 AniList 公共 GraphQL 接口，无需额外配置令牌；仅用于补充下一集时间、集数与封面，不会修改你的收藏。</p>
@@ -494,14 +513,9 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         <div className="anilist-card-actions"><a className="auth-link" href="https://docs.anilist.co/" target="_blank" rel="noreferrer">查看接口文档 ↗</a></div>
       </section>
 
-      {/* 备份组件挂载点（可拆）：删掉下面这一行与 backup-panel.tsx，核心不受影响。*/}
-      <BackupPanel />
-
-      <section className="security-card security-sessions-card">
-        <div className="security-card-title"><div><h2>登录设备与会话</h2><p>管理登录有效期与已登录终端</p></div><span>{data.sessions.length} 台</span></div>
-        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button type="button" className="auth-link danger-link" disabled={!ready || busy} onClick={() => { if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) action({ action: "session-delete-all" }, "已注销所有登录设备", "/login"); }}>全部退出</button></div>
-        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button type="button" className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</button><button type="button" className="auth-link danger-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</button></div></div>; })}</div>
-      </section>
     </div>
-  </section></div></div>;
+    <div className="security-group backup-group" hidden={mustChange || tab !== "backup"}>{backupVisited && <BackupPanel />}</div>
+    </div>
+    <footer className="security-footer"><ActionButton onClick={logout} disabled={busy}>退出登录</ActionButton></footer>
+  </section></div></div>{mcpOpen && <McpManagementDialog close={closeMcp} />}</>;
 }

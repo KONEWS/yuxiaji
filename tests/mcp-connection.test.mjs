@@ -880,16 +880,21 @@ test("token revocation immediately disables the entire authorization and browser
 
   const browserManaged = await connection();
   const [grant] = await query("SELECT id FROM mcp_oauth_grants WHERE client_id=?", [browserManaged.clientId]);
-  const page = await consentPage("/connect/chatgpt/manage");
-  assert.equal(page.response.status, 200);
-  assert.ok(page.csrf, "management page requires CSRF");
-  assert.ok(page.html.includes(`claude mcp add --transport http yuexiaji ${resource}`));
-  assert.ok(!page.html.includes(browserManaged.access_token) && !page.html.includes(browserManaged.refresh_token), "management displays no bearer credentials");
-  const managedRevoke = await fetchLocal("/connect/chatgpt/manage", {
-    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: adminCookie, origin },
-    body: new URLSearchParams({ csrf_token: page.csrf, grant_id: grant.id, action: "revoke" }).toString(),
+  const path = "/connect/chatgpt/manage";
+  const bookmark = await fetchLocal(path, { headers: { cookie: adminCookie } });
+  assert.equal(bookmark.status, 302);
+  assert.equal(new URL(bookmark.headers.get("location")).search, "?security=1&mcp=1");
+  const headers = { accept: "application/json", cookie: adminCookie, origin };
+  assert.equal((await fetchLocal(path, { headers: { accept: "application/json" } })).status, 401);
+  const response = await fetchLocal(path, { headers });
+  const list = await response.json();
+  assert.deepEqual(Object.keys(list.grants.find(item => item.id === grant.id)).sort(), ["clientName", "createdAt", "id", "scopes"]);
+  const revokeFromDialog = (csrf) => fetchLocal(path, {
+    method: "POST", headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ csrf_token: csrf, grant_id: grant.id, action: "revoke" }).toString(),
   });
-  assert.equal(managedRevoke.status, 302);
+  assert.equal((await revokeFromDialog("invalid")).status, 403);
+  assert.equal((await revokeFromDialog(list.csrf)).status, 200);
   assert.equal((await rpc("ping", {}, browserManaged)).response.status, 401);
   assert.equal((await refresh(browserManaged)).status, 400);
 });
