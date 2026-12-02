@@ -432,6 +432,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         </form>
       </section>
 
+      <div className="account-security-options">
       <section className="security-card twofa-card compact-security-card">
         <div className="security-card-title"><div><h2>两步验证（2FA）</h2><p>验证器动态口令与备用恢复码</p></div><span className={data.account.twoFactorEnabled ? "enabled" : ""}>{data.account.twoFactorEnabled ? "已开启" : "未开启"}</span></div>
         {!data.account.twoFactorEnabled ? (
@@ -457,8 +458,8 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
             <p>两步验证保护中。更换设备或丢失恢复码时，可在此重新生成备用恢复码或关闭验证。</p>
             {!twoFactorAction ? (
               <div className="security-inline-actions">
-                <button type="button" className="auth-link" disabled={busy} onClick={() => setTwoFactorAction("regenerate")}>重新生成恢复码</button>
-                <button type="button" className="auth-link danger-link" disabled={busy} onClick={() => setTwoFactorAction("disable")}>关闭两步验证</button>
+                <ActionButton disabled={busy} onClick={() => setTwoFactorAction("regenerate")}>重新生成恢复码</ActionButton>
+                <ActionButton variant="danger" disabled={busy} onClick={() => setTwoFactorAction("disable")}>关闭两步验证</ActionButton>
               </div>
             ) : (
               <form className="security-inline-confirm" onSubmit={submitTwoFactorAction}>
@@ -476,11 +477,42 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         {backupCodes.length > 0 && <div className="backup-codes"><b>备用恢复码（仅显示本次，请立即妥善保存）</b><code>{backupCodes.join("\n")}</code></div>}
       </section>
 
-      <section className="security-card security-sessions-card">
-        <div className="security-card-title"><div><h2>登录设备与会话</h2><p>管理登录有效期与已登录终端</p></div><span>{data.sessions.length} 台</span></div>
-        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button type="button" className="auth-link danger-link" disabled={!ready || busy} onClick={() => { if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) action({ action: "session-delete-all" }, "已注销所有登录设备", "/login"); }}>全部退出</button></div>
-        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button type="button" className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</button><button type="button" className="auth-link danger-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</button></div></div>; })}</div>
-      </section>
+      <details className="security-card security-sessions-card">
+        <summary className="security-card-title session-summary">
+          <strong>登录设备与会话<small>管理登录有效期与已登录终端</small></strong>
+          {ready && <span>{data.sessions.length} 台</span>}
+        </summary>
+        <div className="session-details-body">
+          <div className="session-duration-row">
+            <label>登录保持时间
+              <select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>
+                {data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}
+              </select>
+            </label>
+            <ActionButton variant="danger" disabled={!ready || busy} onClick={() => {
+              if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) {
+                action({ action: "session-delete-all" }, "已注销所有登录设备", "/login");
+              }
+            }}>全部退出</ActionButton>
+          </div>
+          <div className="session-list">
+            {data.sessions.map((session) => {
+              const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? "";
+              return <div className="session-row" key={session.id}>
+                <b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b>
+                <span>{session.userAgent || "未知浏览器"}</span>
+                <small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small>
+                <div className="session-row-actions">
+                  <input value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} />
+                  <ActionButton disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</ActionButton>
+                  <ActionButton variant="danger" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</ActionButton>
+                </div>
+              </div>;
+            })}
+          </div>
+        </div>
+      </details>
+      </div>
     </div>
     <div className="security-group sources-group" hidden={mustChange || tab !== "integrations"}>
       <section className="security-card integration-card bangumi-card">
@@ -502,7 +534,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         <label>Application Token<input type="password" value={animeScheduleToken} onChange={(event) => setAnimeScheduleToken(event.target.value)} placeholder="粘贴 AnimeSchedule Application Token" autoComplete="off" /></label>
         <ActionButton variant="primary" disabled={busy || !animeScheduleToken.trim()} onClick={bindAnimeSchedule}>{busy ? "处理中…" : animeSchedule?.configured ? "更新令牌" : "保存并连接"}</ActionButton>
         {animeScheduleMessage && <p className={`bangumi-binding-message ${animeScheduleError ? "error" : "success"}`} role="status" aria-live="polite">{animeScheduleMessage}</p>}
-        {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与安全设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <button type="button" className="auth-link" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</button>}</div>}
+        {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与安全设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <ActionButton variant="danger" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</ActionButton>}</div>}
       </section>
 
       <section className="security-card integration-card anilist-card">
