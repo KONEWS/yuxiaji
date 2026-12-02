@@ -27,6 +27,7 @@
   border-color: var(--primary-border);
   background: var(--primary-surface); color: var(--primary-ink);
   box-shadow: var(--primary-shadow);
+  min-height: 38px; padding: 0 16px; font-size: 12px; font-weight: 700;
 }
 .theme-yuehua .yuehua-button:is([data-variant="danger"], .manager-delete-button) {
   border-color: var(--danger-border); background: var(--danger-surface); color: var(--danger-ink);
@@ -115,6 +116,7 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
 .security-group[hidden] { display: none; }
 .security-group > .security-card { grid-area: auto; }
 .security-group :is(.security-sessions-card, .anilist-card, .backup-panel) { grid-column: 1 / -1; }
+.security-group .yuehua-button[data-variant="primary"] { justify-self: start; }
 .security-footer { justify-content: flex-end; padding: 10px 24px; border-top: 1px solid var(--control-border); }
 .mcp-dialog-overlay { z-index: 145; }
 .theme-yuehua .mcp-dialog { width: min(560px,100%); max-height: min(82dvh,740px); overflow-y: auto; overscroll-behavior: contain; }

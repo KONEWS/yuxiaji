@@ -6,6 +6,7 @@ import {
   type ArchiveSettings, type ArchiveSummary, type BackupCounts,
 } from "../lib/backup-client";
 import { inspectBackupZip, readBackupZipEntry } from "../lib/backup-zip";
+import { ActionButton } from "./tracker/ui";
 
 type ProviderStatus = { id: string; label: string; configured: boolean; ready: boolean; backupStatus?: string; callbackUrl?: string; authorizationExpired?: boolean };
 type ImportPlan = { create: number; update: number; total: number };
@@ -439,7 +440,7 @@ export function BackupPanel() {
         <div className="backup-section-heading"><h3>完整备份</h3><span className="backup-label">数据与本站图片</span></div>
         <p>包含收藏、藏品、偏好设置、日历和本站保存的图片。外部图片和网盘内容保留地址，文件仍由原服务保存。</p>
         <div className="backup-actions">
-          <button type="button" className="auth-primary" disabled={busy || !settings} onClick={createArchive}>创建完整备份</button>
+          <ActionButton variant="primary" disabled={busy || !settings} onClick={createArchive}>创建完整备份</ActionButton>
           <button type="button" className="backup-secondary" disabled={busy || !settings} onClick={() => zipInput.current?.click()}>上传 ZIP 备份</button>
           <button type="button" className="auth-link" disabled={busy} onClick={refreshHistory}>刷新记录</button>
           <input ref={zipInput} type="file" accept="application/zip,.zip" multiple hidden disabled={busy} aria-label="选择完整备份的全部 ZIP 文件"
@@ -514,7 +515,7 @@ export function BackupPanel() {
           <span>我确认替换当前数据，并删除备份中不存在的记录。</span>
         </label>
         <div className="backup-actions">
-          <button type="button" className="auth-primary backup-restore-button" disabled={busy || !restoreConfirmed} onClick={restoreArchive}>确认恢复</button>
+          <ActionButton variant="danger" disabled={busy || !restoreConfirmed} onClick={restoreArchive}>确认恢复</ActionButton>
           <button type="button" className="backup-secondary" disabled={busy} onClick={() => { setRestorePreview(null); setRestoreConfirmed(false); }}>取消</button>
         </div>
       </div>}
@@ -538,7 +539,7 @@ export function BackupPanel() {
               onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) previewImport(file); }} />
           </div>
           {plan && <div className="backup-recovery-note"><p>将新增 {plan.create} 条、更新 {plan.update} 条，共 {plan.total} 条收藏。</p>
-            <button type="button" className="auth-primary" disabled={busy} onClick={importCollection}>确认合并导入</button>
+            <ActionButton variant="primary" disabled={busy} onClick={importCollection}>确认合并导入</ActionButton>
           </div>}
         </div>
       </details>
@@ -563,12 +564,12 @@ export function BackupPanel() {
             {provider.id === "baidu" && provider.callbackUrl && <>
               <p>首次连接请在 <a className="auth-link" href="https://pan.baidu.com/union" target="_blank" rel="noopener noreferrer">百度网盘开放平台</a> 创建应用，将下方地址填入应用的 OAuth 回调地址。</p>
               <label>OAuth 回调地址<input readOnly value={provider.callbackUrl} onFocus={(event) => event.target.select()} /></label>
-              {provider.configured && <div className="backup-actions"><button type="button" className="backup-secondary" disabled={busy || !settings?.enabled} onClick={advanceNetdisk}>执行到期网盘备份</button><button type="button" className="auth-primary" disabled={busy} onClick={() => authorizeBaidu(true)}>重新授权</button></div>}
+              {provider.configured && <div className="backup-actions"><button type="button" className="backup-secondary" disabled={busy || !settings?.enabled} onClick={advanceNetdisk}>执行到期网盘备份</button><ActionButton variant="primary" disabled={busy} onClick={() => authorizeBaidu(true)}>重新授权</ActionButton></div>}
               <div className="security-form-row">
                 <label>AppKey<input value={baiduAppKey} maxLength={256} autoComplete="off" placeholder="百度应用 AppKey" disabled={busy} onChange={(event) => setBaiduAppKey(event.target.value)} /></label>
                 <label>SecretKey<input type="password" value={baiduSecretKey} maxLength={256} autoComplete="off" placeholder="百度应用 SecretKey" disabled={busy} onChange={(event) => setBaiduSecretKey(event.target.value)} /></label>
               </div>
-              <div className="backup-actions"><button type="button" className="auth-primary" disabled={busy || !baiduAppKey.trim() || !baiduSecretKey.trim()} onClick={() => authorizeBaidu(false)}>{provider.configured ? "更换应用并授权" : "授权百度网盘"}</button></div>
+              <div className="backup-actions"><ActionButton variant="primary" disabled={busy || !baiduAppKey.trim() || !baiduSecretKey.trim()} onClick={() => authorizeBaidu(false)}>{provider.configured ? "更换应用并授权" : "授权百度网盘"}</ActionButton></div>
               <p className="backup-small-note">在百度官方页面完成登录和授权后自动返回。开启自动备份后，每 5 天保存一份完整 ZIP 到百度网盘应用目录下的「月下集备份」文件夹。</p>
             </>}
           </div>)}
