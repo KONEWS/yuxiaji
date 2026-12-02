@@ -6,6 +6,8 @@
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { clampCoverPosition, clampCoverZoom, clampCoverOffset } from "./cover-framing.ts";
 
+export const DEFAULT_AVATAR_INITIAL = "H";
+
 /** 媒体分类（与 db/schema.ts user_subjects.type 一一对应） */
 export const MEDIA_CATEGORIES = [
   { id: "anime", label: "动画", icon: "动" },
