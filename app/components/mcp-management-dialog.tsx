@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ActionButton, DialogHeading } from "./tracker/ui";
 import { useDialogBehavior } from "./tracker/use-dialog-behavior";
 
-type Grant = { id: string; clientName: string; createdAt: string; scopes: string[] };
+type Grant = { id: string; clientName: string; createdAt: string; scopes: string[]; status: "completed" | "pending" };
 type Connections = { csrf: string; grants: Grant[] };
 const path = "/connect/chatgpt/manage";
 const scopeLabels: Record<string, string> = { "content:read": "读取", "content:write": "编辑", "content:delete": "删除", offline_access: "持续访问" };
@@ -60,10 +60,10 @@ export function McpManagementDialog({ close }: { close: () => void }) {
           <div className="mcp-copy-row"><code>claude mcp add --transport http yuexiaji {endpoint}</code><ActionButton onClick={() => copy(`claude mcp add --transport http yuexiaji ${endpoint}`, "命令")}>复制命令</ActionButton></div>
         </details>
         {copyStatus && <p role="status">{copyStatus}</p>}
-        <h3>已授权的客户端</h3>
+        <h3>客户端授权</h3>
         {error ? <div role="alert">{error} <ActionButton onClick={() => { setError(""); setList(null); setAttempt(i => i + 1); }}>重新读取</ActionButton></div>
-          : !list ? <p role="status">正在读取授权…</p> : !list.grants.length ? <p>暂无已授权的客户端。</p>
-          : <ul>{list.grants.map(grant => <li key={grant.id}><div><strong>{grant.clientName}</strong><p>{grant.scopes.map(scope => scopeLabels[scope] || scope).join(" · ")}</p><small>{new Date(grant.createdAt).toLocaleString("zh-CN")}</small></div>
+          : !list ? <p role="status">正在读取授权…</p> : !list.grants.length ? <p>暂无客户端授权。</p>
+          : <ul>{list.grants.map(grant => <li key={grant.id}><div><strong>{grant.clientName}</strong><p>{grant.scopes.map(scope => scopeLabels[scope] || scope).join(" · ")}</p><small>{grant.status === "pending" ? "尚未换取令牌" : "已完成授权"} · {new Date(grant.createdAt).toLocaleString("zh-CN")}</small></div>
             <ActionButton variant="danger" disabled={revoking} onClick={() => revoke(grant)}>撤销授权</ActionButton></li>)}</ul>}
       </div>
     </section>
