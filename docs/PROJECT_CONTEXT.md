@@ -82,7 +82,7 @@ Schema：`db/schema.ts`；SQL 迁移：`drizzle/0000` 至 `0027`。
 - `/api/media/storage`：GET/POST/PATCH/DELETE 存储关联，主要实现是 `media-storage-link-store.ts` 与 `media-storage-links.ts`。
 - `/api/gallery/images`：画廊图片读取/修改/删除；`gallery-images.ts` 管理多图和无引用 R2 资源清理。
 - `/api/devices`、`/api/device-assets`：藏品和图片。
-- `/api/state`、`/api/avatar`、`/api/background`：偏好与个人外观资源。
+- `/api/state`、`/api/avatar`、`/api/background`：偏好与个人外观资源。未设置自定义头像时，页眉和设置预览都显示字母 `H`。
 - `/api/search`、`/api/subject`：搜索/详情；来源分派位于 `media-provider.ts`。
 - `/api/bangumi/sync`：公开目录刷新/相关导入逻辑；`/api/bangumi/account` 和 `/api/bangumi/account/sync` 是绑定账户与收藏拉取/推送的不同路径。
 - `/api/anime/airing`、`/sync`、`/custom`：放送计划；同步支持 SSE 进度。
