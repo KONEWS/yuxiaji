@@ -785,7 +785,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .security-subblock { display: grid; gap: 10px; }
 .security-card form.security-inline-confirm, .security-card form.totp-setup { border: 1px solid var(--glass-border, var(--line, #dfe5ec)); border-radius: 12px; background: var(--control-surface, rgba(255,255,255,.52)); padding: 12px; }
 .security-inline-confirm > small { color: var(--muted, #718096); font-size: 11px; line-height: 1.45; }
-.security-panel .auth-primary { min-height: 38px; }
 .security-card-title { min-height: 34px; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .security-card-title > div { display: grid; gap: 3px; }
 .security-card-title > span { flex: 0 0 auto; border: 1px solid var(--glass-border, var(--line, #dfe5ec)); border-radius: 999px; background: var(--control-surface, rgba(255,255,255,.58)); color: var(--muted, #718096); padding: 4px 9px; font-size: 10px; font-weight: 700; }
@@ -909,7 +908,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-panel .backup-comparison tr:last-child th, .backup-panel .backup-comparison tr:last-child td { border-bottom: 0; }
 .security-card.backup-panel .backup-confirm { display: flex; align-items: flex-start; gap: 9px; color: var(--ink); font-size: 11px; line-height: 1.7; font-weight: 500; }
 .security-card.backup-panel .backup-confirm input { flex: 0 0 auto; width: 17px; min-height: 17px; height: 17px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); }
-.backup-panel .backup-restore-button.auth-primary { color: #fff; border-color: transparent; background: #8e5266; }
 .backup-panel .backup-details { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); padding-top: 14px; }
 .backup-panel .backup-details > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; color: var(--ink); font-size: 12px; font-weight: 650; cursor: pointer; list-style: none; }
 .backup-panel .backup-details > summary::-webkit-details-marker { display: none; }
@@ -937,7 +935,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (max-width: 420px) {
   .backup-panel .backup-heading { align-items: flex-start; flex-wrap: wrap; }
   .backup-panel .backup-primary-section, .backup-panel .backup-restore-preview { padding: 12px; }
-  .backup-panel .backup-actions > .auth-primary, .backup-panel .backup-actions > .backup-secondary { flex: 1 1 125px; }
+  .backup-panel .backup-actions > .yuehua-button, .backup-panel .backup-actions > .backup-secondary { flex: 1 1 125px; }
   .backup-panel .backup-details > summary small { font-size: 9px; }
 }
 @media (prefers-reduced-motion: reduce) {

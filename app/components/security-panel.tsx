@@ -406,19 +406,18 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         <div className="security-subblock">
           <label>管理员用户名<input value={username} disabled={!ready || busy} onChange={(event) => setUsername(event.target.value)} /></label>
           {!usernameConfirmOpen ? (
-            <button
-              type="button"
-              className="auth-primary"
+            <ActionButton
+              variant="primary"
               disabled={!ready || busy || !username.trim() || username.trim() === data.account.username}
               onClick={() => setUsernameConfirmOpen(true)}
-            >保存用户名</button>
+            >保存用户名</ActionButton>
           ) : (
             <form className="security-inline-confirm" onSubmit={submitUsername}>
               <small>修改用户名需要验证当前身份</small>
               <label>当前密码<input type="password" value={usernameAuth.currentPassword} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, currentPassword: event.target.value })} required /></label>
               {data.account.twoFactorEnabled && <label>两步验证码<input value={usernameAuth.totpCode} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
               <div className="security-inline-actions">
-                <button type="submit" className="auth-primary" disabled={busy}>确认保存</button>
+                <ActionButton variant="primary" type="submit" disabled={busy}>确认保存</ActionButton>
                 <button type="button" className="auth-link" disabled={busy} onClick={() => { setUsernameConfirmOpen(false); setUsernameAuth({ currentPassword: "", totpCode: "" }); }}>取消</button>
               </div>
             </form>
@@ -429,7 +428,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
           <label>当前密码<input type="password" value={passwords.currentPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, currentPassword: event.target.value })} required /></label>
           <label>新密码（至少 12 位）<input type="password" value={passwords.newPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, newPassword: event.target.value })} required /></label>
           {data.account.twoFactorEnabled && <label>两步验证码<input value={passwords.totpCode} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
-          <button type="submit" className="auth-primary" disabled={!ready || busy}>更新密码</button>
+          <ActionButton variant="primary" type="submit" disabled={!ready || busy}>更新密码</ActionButton>
         </form>
       </section>
 
@@ -439,7 +438,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
           !setup ? (
             <>
               <p>开启后，每次新设备登录除密码外还需输入验证器 6 位动态口令，系统同时生成一次性备用恢复码。</p>
-              <button type="button" className="auth-primary" disabled={!ready || busy} onClick={async () => { const payload = await action({ action: "2fa-start" }, "已生成验证器密钥，请完成绑定"); if (payload) setSetup({ secret: String(payload.secret), otpauthUri: String(payload.otpauthUri) }); }}>开启两步验证</button>
+              <ActionButton variant="primary" disabled={!ready || busy} onClick={async () => { const payload = await action({ action: "2fa-start" }, "已生成验证器密钥，请完成绑定"); if (payload) setSetup({ secret: String(payload.secret), otpauthUri: String(payload.otpauthUri) }); }}>开启两步验证</ActionButton>
             </>
           ) : (
             <form className="totp-setup" onSubmit={enableTwoFactor}>
@@ -448,7 +447,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
               <label>6 位验证码<input inputMode="numeric" placeholder="输入验证器 6 位数字" value={setupCode} onChange={(event) => setSetupCode(event.target.value)} required /></label>
               <label>当前密码<input type="password" placeholder="验证管理员身份" value={setupPassword} onChange={(event) => setSetupPassword(event.target.value)} required /></label>
               <div className="security-inline-actions">
-                <button type="submit" className="auth-primary" disabled={busy}>确认开启</button>
+                <ActionButton variant="primary" type="submit" disabled={busy}>确认开启</ActionButton>
                 <button type="button" className="auth-link" disabled={busy} onClick={() => { setSetup(null); setSetupCode(""); setSetupPassword(""); }}>取消</button>
               </div>
             </form>
@@ -467,7 +466,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
                 <label>当前密码<input type="password" value={twoFactorAuth.currentPassword} disabled={busy} onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, currentPassword: event.target.value })} required /></label>
                 <label>两步验证码<input inputMode="numeric" placeholder="6 位动态口令" value={twoFactorAuth.totpCode} disabled={busy} onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, totpCode: event.target.value })} required /></label>
                 <div className="security-inline-actions">
-                  <button type="submit" className="auth-primary" disabled={busy}>{twoFactorAction === "disable" ? "确认关闭" : "确认生成"}</button>
+                  <ActionButton variant="primary" type="submit" disabled={busy}>{twoFactorAction === "disable" ? "确认关闭" : "确认生成"}</ActionButton>
                   <button type="button" className="auth-link" disabled={busy} onClick={() => { setTwoFactorAction(null); setTwoFactorAuth({ currentPassword: "", totpCode: "" }); }}>取消</button>
                 </div>
               </form>
@@ -492,16 +491,16 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
           <label>令牌有效期<select value={bangumiValidityDays} onChange={(event) => setBangumiValidityDays(Number(event.target.value))}>{tokenValidityOptions.map((days) => <option key={days} value={days}>{days} 天</option>)}</select></label>
         </div>
         <small className="security-hint">有效期请与在 Bangumi 创建令牌时选择的时长一致</small>
-        <button type="button" className="auth-primary" disabled={busy || !bangumiToken.trim()} onClick={bindBangumi}>{busy ? "处理中…" : bangumi ? "更新令牌" : "保存并绑定"}</button>
+        <ActionButton variant="primary" disabled={busy || !bangumiToken.trim()} onClick={bindBangumi}>{busy ? "处理中…" : bangumi ? "更新令牌" : "保存并绑定"}</ActionButton>
         {bangumiMessage && <p className={`bangumi-binding-message ${bangumiError ? "error" : "success"}`} role="status" aria-live="polite">{bangumiMessage}</p>}
-        {bangumi ? <div className="bangumi-binding-status"><b>{bangumi.username}</b><span>用户 ID：{bangumi.bangumiUserId}</span><strong className={bangumi.tokenExpiresAt && new Date(bangumi.tokenExpiresAt).getTime() <= now ? "expired" : ""}>{expiryCountdown(bangumi.tokenExpiresAt, now)}</strong><span>上次同步：{bangumi.lastSyncAt ? new Date(bangumi.lastSyncAt).toLocaleString("zh-CN") : "尚未同步"}</span><div className="bangumi-sync-direction" role="group" aria-label="Bangumi 同步方向"><button type="button" className={bangumiSyncDirection === "pull" ? "active" : ""} onClick={() => setBangumiSyncDirection("pull")}>↓ 从 Bangumi 导入</button><button type="button" className={bangumiSyncDirection === "push" ? "active" : ""} onClick={() => setBangumiSyncDirection("push")}>↑ 同步到 Bangumi</button></div><button type="button" className="auth-primary" disabled={busy} onClick={syncBangumiAccount}>{busy ? "同步中…" : bangumiSyncDirection === "pull" ? "立即导入收藏" : "立即同步到 Bangumi"}</button><button type="button" className="auth-link" disabled={busy} onClick={unbindBangumi}>解除绑定（保留本地媒体）</button></div> : null}
+        {bangumi ? <div className="bangumi-binding-status"><b>{bangumi.username}</b><span>用户 ID：{bangumi.bangumiUserId}</span><strong className={bangumi.tokenExpiresAt && new Date(bangumi.tokenExpiresAt).getTime() <= now ? "expired" : ""}>{expiryCountdown(bangumi.tokenExpiresAt, now)}</strong><span>上次同步：{bangumi.lastSyncAt ? new Date(bangumi.lastSyncAt).toLocaleString("zh-CN") : "尚未同步"}</span><div className="bangumi-sync-direction" role="group" aria-label="Bangumi 同步方向"><button type="button" className={bangumiSyncDirection === "pull" ? "active" : ""} onClick={() => setBangumiSyncDirection("pull")}>↓ 从 Bangumi 导入</button><button type="button" className={bangumiSyncDirection === "push" ? "active" : ""} onClick={() => setBangumiSyncDirection("push")}>↑ 同步到 Bangumi</button></div><ActionButton variant="primary" disabled={busy} onClick={syncBangumiAccount}>{busy ? "同步中…" : bangumiSyncDirection === "pull" ? "立即导入收藏" : "立即同步到 Bangumi"}</ActionButton><button type="button" className="auth-link" disabled={busy} onClick={unbindBangumi}>解除绑定（保留本地媒体）</button></div> : null}
       </section>
 
       <section className="security-card integration-card anime-schedule-card">
         <div className="security-card-title"><div><h2>AnimeSchedule</h2><p>补充精确放送时间</p></div><span className={animeSchedule?.configured ? "enabled" : ""}>{animeSchedule?.configured ? "已连接" : "未配置"}</span></div>
         <p>通过官方 v3 接口获取更准确的剧集放送时间。<a href="https://animeschedule.net/" target="_blank" rel="noreferrer">前往获取令牌 ↗</a></p>
         <label>Application Token<input type="password" value={animeScheduleToken} onChange={(event) => setAnimeScheduleToken(event.target.value)} placeholder="粘贴 AnimeSchedule Application Token" autoComplete="off" /></label>
-        <button type="button" className="auth-primary" disabled={busy || !animeScheduleToken.trim()} onClick={bindAnimeSchedule}>{busy ? "处理中…" : animeSchedule?.configured ? "更新令牌" : "保存并连接"}</button>
+        <ActionButton variant="primary" disabled={busy || !animeScheduleToken.trim()} onClick={bindAnimeSchedule}>{busy ? "处理中…" : animeSchedule?.configured ? "更新令牌" : "保存并连接"}</ActionButton>
         {animeScheduleMessage && <p className={`bangumi-binding-message ${animeScheduleError ? "error" : "success"}`} role="status" aria-live="polite">{animeScheduleMessage}</p>}
         {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与安全设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <button type="button" className="auth-link" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</button>}</div>}
       </section>
