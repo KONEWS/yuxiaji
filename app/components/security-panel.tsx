@@ -1,7 +1,6 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { ClientApiError } from "../lib/client-api";
 import { BackupPanel } from "./backup-panel";
 
@@ -66,7 +65,6 @@ async function apiRequest(path: string, init?: RequestInit) {
 }
 
 export function SecurityPanel({ onClose }: { onClose: () => void }) {
-  const router = useRouter();
   const [data, setData] = useState<Security>(initialSecurity);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -140,13 +138,13 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
     }).catch((error: unknown) => {
       if (!active) return;
       if (error instanceof ClientApiError && error.status === 401) {
-        router.replace("/login");
+        window.location.replace("/login");
         return;
       }
       setLoadError("暂时无法读取账号状态，请稍后重试。");
     });
     return () => { active = false; };
-  }, [router, loadAttempt, receiveSecurity]);
+  }, [loadAttempt, receiveSecurity]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
