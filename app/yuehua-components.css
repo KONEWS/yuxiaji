@@ -114,9 +114,8 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
 .security-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 24px 24px; }
 .security-group { --security-card-gap: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--security-card-gap); }
 .security-group[hidden] { display: none; }
-.account-security-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--security-card-gap); }
+.account-security-options { display: grid; grid-template: auto 1fr / minmax(0, 1fr); align-self: stretch; gap: var(--security-card-gap); }
 .security-group > .security-card, .account-security-options > .security-card { grid-area: auto; }
-.account-group > .account-security-card { align-self: start; }
 .security-group :is(.anilist-card, .backup-panel) { grid-column: 1 / -1; }
 .security-group .yuehua-button[data-variant="primary"] { justify-self: start; }
 .security-footer { justify-content: flex-end; padding: 10px 24px; border-top: 1px solid var(--control-border); }

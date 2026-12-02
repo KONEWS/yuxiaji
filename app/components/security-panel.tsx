@@ -37,6 +37,7 @@ type AniListStatus = {
 };
 
 const durationLabels: Record<number, string> = { 86400: "1 天", 604800: "7 天", 1296000: "15 天", 2592000: "30 天", 31536000: "1 年" };
+const sessionPreviewLimit = 3;
 const tokenValidityOptions = [7, 14, 30, 90, 180, 365];
 const initialSecurity: Security = {
   account: { username: "", twoFactorEnabled: false, mustChangePassword: false, sessionDuration: 2592000 },
@@ -113,6 +114,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
 
   const [aniListStatus, setAniListStatus] = useState<AniListStatus | null>(null);
   const [sessionNameDrafts, setSessionNameDrafts] = useState<Record<number, string>>({});
+  const [sessionsExpanded, setSessionsExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const receiveSecurity = useCallback((security: Record<string, unknown>) => {
@@ -477,41 +479,54 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         {backupCodes.length > 0 && <div className="backup-codes"><b>备用恢复码（仅显示本次，请立即妥善保存）</b><code>{backupCodes.join("\n")}</code></div>}
       </section>
 
-      <details className="security-card security-sessions-card">
-        <summary className="security-card-title session-summary">
+      <section className="security-card security-sessions-card">
+        <button type="button" className="security-card-title session-summary" aria-expanded={sessionsExpanded} aria-controls="security-session-content" onClick={() => setSessionsExpanded((expanded) => !expanded)}>
           <strong>登录设备与会话<small>管理登录有效期与已登录终端</small></strong>
           {ready && <span>{data.sessions.length} 台</span>}
-        </summary>
-        <div className="session-details-body">
-          <div className="session-duration-row">
-            <label>登录保持时间
-              <select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>
-                {data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}
-              </select>
-            </label>
-            <ActionButton variant="danger" disabled={!ready || busy} onClick={() => {
-              if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) {
-                action({ action: "session-delete-all" }, "已注销所有登录设备", "/login");
-              }
-            }}>全部退出</ActionButton>
-          </div>
-          <div className="session-list">
-            {data.sessions.map((session) => {
-              const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? "";
-              return <div className="session-row" key={session.id}>
-                <b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b>
-                <span>{session.userAgent || "未知浏览器"}</span>
-                <small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small>
-                <div className="session-row-actions">
-                  <input value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} />
-                  <ActionButton disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</ActionButton>
-                  <ActionButton variant="danger" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</ActionButton>
-                </div>
-              </div>;
-            })}
-          </div>
+        </button>
+        <div id="security-session-content" className="session-viewport" tabIndex={sessionsExpanded ? 0 : undefined} role={sessionsExpanded ? "region" : undefined} aria-label={sessionsExpanded ? "登录会话管理" : undefined}>
+          {sessionsExpanded ? (
+            <div className="session-details-body">
+              <div className="session-duration-row">
+                <label>登录保持时间
+                  <select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>
+                    {data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}
+                  </select>
+                </label>
+                <ActionButton variant="danger" disabled={!ready || busy} onClick={() => {
+                  if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) {
+                    action({ action: "session-delete-all" }, "已注销所有登录设备", "/login");
+                  }
+                }}>全部退出</ActionButton>
+              </div>
+              <div className="session-list">
+                {data.sessions.map((session) => {
+                  const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? "";
+                  return <div className="session-row" key={session.id}>
+                    <b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b>
+                    <span>{session.userAgent || "未知浏览器"}</span>
+                    <small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small>
+                    <div className="session-row-actions">
+                      <input value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} />
+                      <ActionButton disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</ActionButton>
+                      <ActionButton variant="danger" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</ActionButton>
+                    </div>
+                  </div>;
+                })}
+              </div>
+            </div>
+          ) : data.sessions.length > 0 ? (
+            <ul className="session-preview" aria-label="最近登录设备">
+              {data.sessions.slice(0, sessionPreviewLimit).map((session) => (
+                <li key={session.id}>
+                  <b>{session.deviceName || "已登录设备"}</b>
+                  <small>{session.current ? "当前设备" : session.ip || "未知 IP"}</small>
+                </li>
+              ))}
+            </ul>
+          ) : ready && <p>暂无登录设备</p>}
         </div>
-      </details>
+      </section>
       </div>
     </div>
     <div className="security-group sources-group" hidden={mustChange || tab !== "integrations"}>

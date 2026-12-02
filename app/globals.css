@@ -803,15 +803,21 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .totp-setup { display: grid; gap: 9px; }
 .security-form-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(110px, 1fr); gap: 9px; }
 .security-hint { color: var(--soft, #94a3b8); font-size: 10px; line-height: 1.45; }
-.security-sessions-card { display: block; }
-.session-summary { align-items: center; justify-content: flex-start; gap: 10px; list-style: none; cursor: pointer; }
-.session-summary::-webkit-details-marker { display: none; }
+.security-sessions-card { grid-template-rows: auto minmax(10rem, 1fr); }
+.session-summary { align-items: center; justify-content: flex-start; gap: 10px; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .session-summary > strong { display: grid; gap: 3px; margin-inline-end: auto; font-size: 15px; }
 .session-summary small { color: var(--muted, #718096); font-size: 11px; font-weight: 400; }
 .session-summary::after { content: ""; flex: 0 0 auto; width: 7px; height: 7px; margin: -3px 2px 0; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); }
-.security-sessions-card[open] > .session-summary::after { margin-top: 3px; transform: rotate(225deg); }
-.session-summary:focus-visible { outline: 2px solid var(--control-focus, currentColor); outline-offset: 4px; border-radius: 4px; }
-.session-details-body { display: grid; gap: 12px; padding-top: 12px; }
+.session-summary[aria-expanded="true"]::after { margin-top: 3px; transform: rotate(225deg); }
+.session-summary:focus-visible, .session-viewport:focus-visible { outline: 2px solid var(--control-focus, currentColor); border-radius: 4px; }
+.session-summary:focus-visible { outline-offset: 4px; }
+/* Reserve the same space for the preview and the full list. */
+.session-viewport { contain: size; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; }
+.session-preview { list-style: none; margin: 0; padding: 0; }
+.session-preview li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 0; border-top: 1px solid var(--glass-border, var(--line, #dfe5ec)); font-size: 12px; }
+.session-preview b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-preview small { flex: 0 0 auto; color: var(--muted, #718096); font-size: 10px; }
+.session-details-body { display: grid; gap: 12px; padding: 2px 4px 2px 2px; }
 .session-duration-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .session-duration-row > button { min-height: 42px; }
 .danger-link { color: var(--danger-ink, #a33f4c); }
@@ -838,6 +844,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .security-force-banner, .security-toast { margin: 10px 14px 0; }
   .security-grid { padding: 14px 14px 40px; }
   .security-card { padding: 15px; }
+  .security-sessions-card { grid-template-rows: auto clamp(10rem, 27dvh, 15rem); }
   .security-form-row { grid-template-columns: 1fr; }
   .security-inline-actions { grid-template-columns: 1fr; }
 }

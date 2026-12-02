@@ -38,7 +38,7 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 媒体添加、详情、画廊、存储关联、日历 | `app/components/tracker/media-modals.tsx` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/integration-modals.tsx` |
-| 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（登录设备与会话位于两步验证下方，默认折叠） |
+| 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方默认预览最近三台登录设备，展开后在卡片内滚动） |
 | Bangumi 账户设置 | 首页「账号与安全」弹窗中的 `app/components/security-panel.tsx` |
 | 前端类型、枚举和规范化 | `app/lib/tracker-types.ts`、`constants.ts`、`tracker-data.ts` |
 | ChatGPT、Claude 及桌面 MCP 内容连接、OAuth 与撤销 | `app/lib/mcp-server.ts`、`mcp-content-tools.ts`、`mcp-oauth.ts`、`docs/CHATGPT_CONTENT_PLUGIN.md` |
