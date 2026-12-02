@@ -62,11 +62,11 @@ async function consentPage(path, cookie = adminCookie) {
   const html = await response.text();
   return { response, html, csrf: html.match(/name="csrf_token"\s+value="([^"]+)"/)?.[1] ?? html.match(/value="([^"]+)"\s+name="csrf_token"/)?.[1] };
 }
-async function consent(path, csrf, { cookie = adminCookie, decision = "allow", headers = {} } = {}) {
+async function consent(path, csrf, { cookie = adminCookie, decision = "allow", headers = {}, allowDelete = false } = {}) {
   return fetchLocal(path, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie, origin, ...headers },
-    body: new URLSearchParams({ decision, ...(csrf ? { csrf_token: csrf } : {}) }).toString(),
+    body: new URLSearchParams({ decision, ...(csrf ? { csrf_token: csrf } : {}), ...(allowDelete ? { allow_delete: "yes" } : {}) }).toString(),
   });
 }
 async function issueCode(scope = FULL_SCOPE, clientId) {
@@ -497,6 +497,41 @@ test("hosted and desktop MCP clients authorize, exchange PKCE codes and read con
     const search = await rpc("tools/call", { name: "search_media", arguments: { limit: 1 } }, credentials, headers);
     successful(search.body);
     toolDenied(await call("create_media", { type: "music", title: "Read-only", idempotencyKey: "readonly-third-party" }, credentials));
+  }
+});
+
+test("Muse grants optional deletion only after the administrator selects it", async () => {
+  const cases = [
+    { callback: MUSE_CALLBACK, choice: true },
+    { callback: MUSE_CALLBACK, choice: true, allowDelete: true, expected: FULL_SCOPE + " content:delete" },
+    { callback: MUSE_CALLBACK, choice: true, allowDelete: true, decision: "read_only", expected: "content:read offline_access" },
+    { callback: MUSE_CALLBACK, requestScope: "content:read", allowDelete: true, expected: "content:read" },
+    { callback: CALLBACK, allowDelete: true },
+  ];
+  for (const { callback, choice = false, allowDelete, decision, requestScope = FULL_SCOPE, expected = FULL_SCOPE } of cases) {
+    const clientId = await register(callback);
+    const proof = pkce();
+    const path = authorizeUrl(clientId, proof.challenge, requestScope, { redirect_uri: callback });
+    const page = await consentPage(path);
+    assert.equal(page.response.status, 200);
+    const checkbox = page.html.match(/<input type="checkbox" name="allow_delete"[^>]*>/)?.[0];
+    assert.equal(Boolean(checkbox), choice);
+    if (checkbox) assert.doesNotMatch(checkbox, /\bchecked\b/);
+    const approval = await consent(path, page.csrf, { decision, allowDelete });
+    assert.equal(approval.status, 302);
+    const code = new URL(approval.headers.get("location")).searchParams.get("code");
+    const response = await exchange({ clientId, code, verifier: proof.verifier }, { redirect_uri: callback });
+    assert.equal(response.status, 200);
+    const credentials = { ...await response.json(), clientId };
+    assert.equal(credentials.scope, expected);
+    const info = successful(await call("connection_info", {}, credentials));
+    assert.equal(info.capabilities.deleteContent, expected.includes("content:delete"));
+    assert.equal(info.capabilities.offlineAccess, expected.includes("offline_access"));
+    if (info.capabilities.deleteContent) {
+      const renewed = await refresh(credentials);
+      assert.equal(renewed.status, 200);
+      assert.equal((await renewed.json()).scope, expected);
+    }
   }
 });
 
