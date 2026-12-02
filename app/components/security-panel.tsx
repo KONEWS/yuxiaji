@@ -1,7 +1,8 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ClientApiError } from "../lib/client-api";
 import { BackupPanel } from "./backup-panel";
 
 type Security = {
@@ -59,7 +60,7 @@ async function apiRequest(path: string, init?: RequestInit) {
   if (!response.ok) {
     const error = typeof payload.error === "string" ? payload.error : "请求失败";
     const details = typeof payload.details === "string" ? payload.details : "";
-    throw new Error([error, details].filter(Boolean).join("："));
+    throw new ClientApiError([error, details].filter(Boolean).join("："), response.status);
   }
   return payload;
 }
@@ -68,6 +69,8 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const [data, setData] = useState<Security>(initialSecurity);
   const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
   const [busy, setBusy] = useState(false);
@@ -102,15 +105,23 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
   const [sessionNameDrafts, setSessionNameDrafts] = useState<Record<number, string>>({});
   const [now, setNow] = useState(() => Date.now());
 
+  const receiveSecurity = useCallback((security: Record<string, unknown>) => {
+    const next = security as unknown as Security;
+    if (typeof next.account?.mustChangePassword !== "boolean" || !Array.isArray(next.sessions) || !Array.isArray(next.durations)) {
+      throw new Error("账号状态响应无效");
+    }
+    setData(next);
+    setUsername(next.account.username);
+    setSessionNameDrafts(Object.fromEntries(next.sessions.map((session) => [session.id, session.deviceName || ""])));
+    setReady(true);
+    setLoadError("");
+  }, []);
+
   useEffect(() => {
     let active = true;
     apiRequest("/api/auth/security", { cache: "no-store" }).then(async (security) => {
       if (!active) return;
-      const nextSecurity = security as unknown as Security;
-      setData(nextSecurity);
-      setUsername(nextSecurity.account.username);
-      setSessionNameDrafts(Object.fromEntries(nextSecurity.sessions.map((session) => [session.id, session.deviceName || ""])));
-      setReady(true);
+      receiveSecurity(security);
       const [bangumiResult, animeScheduleResult, aniListResult] = await Promise.allSettled([
         apiRequest("/api/bangumi/account", { cache: "no-store" }),
         apiRequest("/api/integrations/animeschedule", { cache: "no-store" }),
@@ -126,22 +137,21 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         const service = services.find((item) => item.id === "anilist");
         setAniListStatus(service ? { ok: Boolean(service.ok), status: service.status, latency: service.latency, checkedAt: String((aniListResult.value as { checkedAt?: unknown }).checkedAt || "") } : null);
       }
-    }).catch(() => router.replace("/login"));
+    }).catch((error: unknown) => {
+      if (!active) return;
+      if (error instanceof ClientApiError && error.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      setLoadError("暂时无法读取账号状态，请稍后重试。");
+    });
     return () => { active = false; };
-  }, [router]);
+  }, [router, loadAttempt, receiveSecurity]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-
-  async function refreshSecurity() {
-    const refreshed = await apiRequest("/api/auth/security", { cache: "no-store" });
-    const next = refreshed as unknown as Security;
-    setData(next);
-    setUsername(next.account.username);
-    setSessionNameDrafts(Object.fromEntries(next.sessions.map((session) => [session.id, session.deviceName || ""])));
-  }
 
   async function action(body: Record<string, unknown>, successText = "设置已保存", destination?: "/" | "/login") {
     setBusy(true);
@@ -159,7 +169,12 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
       if (Array.isArray(payload.backupCodes)) setBackupCodes(payload.backupCodes.map(String));
       setMessageTone("success");
       setMessage(successText);
-      await refreshSecurity();
+      try {
+        receiveSecurity(await apiRequest("/api/auth/security", { cache: "no-store" }));
+      } catch {
+        setReady(false);
+        setLoadError("账号状态刷新失败，请重新读取。");
+      }
       return payload;
     } catch (error) {
       setMessageTone("error");
@@ -341,7 +356,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
   return <div className="overlay security-overlay" onPointerDown={(event) => {
     if (canClose && event.target === event.currentTarget) onClose();
   }}><div className="security-modal" role="dialog" aria-modal="true" aria-label="账号与安全">
-    <section className="security-panel embedded" aria-busy={!ready}>
+    <section className="security-panel embedded" aria-busy={!ready && !loadError}>
     <header className="security-panel-header">
       <button type="button" className="security-back" onClick={onClose} disabled={!canClose}>← 返回设置</button>
       <div><p>管理员设置</p><h1>账号与安全</h1></div>
@@ -350,10 +365,14 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         <button type="button" className="security-close" onClick={onClose} disabled={!canClose} aria-label="关闭账号与安全">×</button>
       </div>
     </header>
-    <div className={`security-panel-progress ${ready ? "ready" : ""}`} aria-hidden="true" />
+    <div className={`security-panel-progress ${ready || loadError ? "ready" : ""}`} aria-hidden="true" />
     {mustChange && <div className="security-force-banner" role="alert">当前正在使用一次性临时密码，请先在「账号与密码」中更新密码后再关闭此窗口。</div>}
     {message && <div className="security-toast" data-tone={messageTone} role="status" aria-live="polite"><span>{message}</span><button type="button" onClick={() => setMessage("")} aria-label="关闭提示">×</button></div>}
 
+    {loadError && <div className="security-toast" data-tone="error" role="alert">
+      <span>{loadError}</span>
+      <button type="button" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新读取</button>
+    </div>}
     <div className="security-grid">
       <section className="security-card account-security-card">
         <div className="security-card-title"><div><h2>账号与密码</h2><p>管理管理员登录凭据</p></div><span>管理员</span></div>
