@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import * as media from "../api/agent/media/route";
 import * as devices from "../api/agent/devices/route";
 import * as storage from "../api/agent/storage/route";
@@ -61,23 +62,38 @@ async function boundedBody(request: Request) {
   return new TextDecoder().decode(bytes);
 }
 
-function originAllowed(request: Request) {
-  const origin = request.headers.get("origin");
-  return !origin || [new URL(request.url).origin, "https://chatgpt.com", "https://chat.openai.com", "https://claude.ai"].includes(origin);
+function originAllowed(origin: string, request: Request) {
+  if ([new URL(request.url).origin, "https://chatgpt.com", "https://chat.openai.com", "https://claude.ai"].includes(origin)) return true;
+  const configured = (env as typeof env & { MCP_ALLOWED_BROWSER_ORIGINS?: string }).MCP_ALLOWED_BROWSER_ORIGINS;
+  const parsed = URL.parse(origin);
+  return parsed?.protocol === "https:" && parsed.origin === origin && typeof configured === "string" && configured.split(/\s+/).includes(origin);
 }
 
 /** Stateless MCP Streamable HTTP; authorization is distinct from browser/Agent auth. */
 export async function handleMcpRequest(request: Request, options?: { musicCoverUploader?: Handler }): Promise<Response> {
-  if (!originAllowed(request)) return rpcError(null, -32600, "不允许此请求来源", 403);
+  const origin = request.headers.get("origin");
+  if (origin !== null && !originAllowed(origin, request)) {
+    const response = rpcError(null, -32600, "不允许此请求来源", 403);
+    response.headers.set("vary", "Origin");
+    return response;
+  }
+  const response = await handleMcpTransport(request, options);
+  response.headers.set("vary", "Origin");
+  response.headers.delete("access-control-allow-origin");
+  if (origin !== null) {
+    response.headers.set("access-control-allow-origin", origin);
+    response.headers.set("access-control-expose-headers", "WWW-Authenticate");
+  }
+  return response;
+}
+
+async function handleMcpTransport(request: Request, options?: { musicCoverUploader?: Handler }): Promise<Response> {
   if (request.method === "OPTIONS") {
-    const headers: Record<string, string> = {
-      allow: "POST, OPTIONS", "access-control-allow-methods": "POST, OPTIONS",
+    return new Response(null, { status: 204, headers: {
+      allow: "POST, OPTIONS", "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
       "access-control-allow-headers": "Authorization, Content-Type, Accept, MCP-Protocol-Version",
-      "cache-control": "no-store", vary: "Origin",
-    };
-    const origin = request.headers.get("origin");
-    if (origin) headers["access-control-allow-origin"] = origin;
-    return new Response(null, { status: 204, headers });
+      "cache-control": "no-store",
+    } });
   }
   try {
     const authorization = await authenticateMcpRequest(request);
@@ -135,10 +151,7 @@ export async function handleMcpRequest(request: Request, options?: { musicCoverU
     }
     const encoded = JSON.stringify({ jsonrpc: "2.0", id: body.id, result });
     if (new TextEncoder().encode(encoded).byteLength > MAX_RESPONSE_BYTES) return rpcError(body.id, -32603, "返回内容过大，请缩小查询范围");
-    const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", vary: "Origin" };
-    const origin = request.headers.get("origin");
-    if (origin) headers["access-control-allow-origin"] = origin;
-    return new Response(encoded, { headers });
+    return new Response(encoded, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   } catch {
     return rpcError(null, -32603, "内容连接暂不可用，请稍后重试", 503);
   }

@@ -1,20 +1,31 @@
 # 月下集内容插件
 
-月下集通过远程 MCP 向 ChatGPT、Claude 和兼容的桌面客户端开放收藏查询、添加与编辑。经额外授权后可以删除指定收藏、藏品和存储关联。它不提供源码、GitHub、Cloudflare 部署、账户管理或批量同步工具。
+月下集通过远程 MCP 向 ChatGPT、Claude、Muse 和其他兼容客户端开放收藏查询、添加与编辑。经额外授权后可以删除指定收藏、藏品和存储关联。它不提供源码、GitHub、Cloudflare 部署、账户管理或批量同步工具。
 
-## Claude 和桌面 AI 客户端
+## Claude、Muse 和其他 AI 客户端
 
 登录月下集，打开「账号与安全 → MCP 连接器」。弹窗会显示当前站点的服务器地址和可直接复制的 Claude Code 命令。每个客户端分别完成月下集管理员授权，随后可在弹窗中逐条撤销授权。
 
 - **Claude 网页版或桌面版的自定义连接器**：新建远程连接器，填入服务器地址，OAuth 客户端选 **Register automatically**，再登录月下集并核对请求的权限。[Claude 官方说明](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 - **Claude Code**：运行下面的命令，然后在会话中打开 `/mcp`，选择 `yuexiaji` 并完成浏览器授权。[Claude Code 官方说明](https://code.claude.com/docs/en/mcp)
-- **其他桌面客户端**：选择 Streamable HTTP、OAuth 动态注册（DCR）和 PKCE S256。使用 HTTP 本机回调的客户端可选 `localhost` 或 `127.0.0.1`、1024–65535 端口以及 `/callback` 或 `/oauth/callback` 路径。授权和换取令牌时的 `resource` 均为完整的本站 `/mcp` 地址。
+- **Muse**：添加使用 OAuth 的远程自定义连接器，填入月下集的 `/mcp` 地址，然后登录并核对权限。月下集已配置 Muse 的 `https://agent.meta.ai/api/hatch/oauth/callback`。如果客户端要求手动填写 Client ID，可以按下文注册后填入 `client_id`。
+- **其他桌面客户端**：选择 Streamable HTTP、OAuth 授权码流程和 PKCE S256。使用 HTTP 本机回调的客户端可选 `localhost` 或 `127.0.0.1`、1024–65535 端口以及 `/callback` 或 `/oauth/callback` 路径。
 
 ```sh
 claude mcp add --transport http yuexiaji https://yuexia.luo66ccff.cc.cd/mcp
 ```
 
-其他由服务端调用 MCP 的云端客户端，可由部署者把提供商公布的完整 HTTPS 回调地址加入 Worker 变量 `MCP_ALLOWED_REDIRECT_URIS`。多个地址用空白分隔，每个地址精确匹配，不含查询参数或片段。客户端使用同样的 DCR 和 PKCE 流程。
+其他云端客户端需要先将提供商公布的完整 HTTPS 回调地址追加到 `wrangler.jsonc` 的 `vars.MCP_ALLOWED_REDIRECT_URIS`。如果客户端从浏览器直接调用 `/mcp`，还需把该网页的 HTTPS 来源追加到 `vars.MCP_ALLOWED_BROWSER_ORIGINS`。用空白分隔多个值，回调以完整地址精确匹配且不含查询参数或片段，浏览器来源只填写协议、主机与非默认端口。部署后客户端即可发起授权。
+
+支持动态注册的客户端会从 OAuth 元数据发现注册端点。若客户端要求预先提供 Client ID，可向同一端点提交其登记名称和已放行的回调，填写返回的 `client_id`，Client Secret 留空。注册只取得客户端标识，仍由月下集管理员登录并批准权限。以下以 Muse 为例。
+
+```sh
+curl -fsS https://yuexia.luo66ccff.cc.cd/api/mcp/oauth/register \
+  -H 'Content-Type: application/json' \
+  --data '{"client_name":"Muse","redirect_uris":["https://agent.meta.ai/api/hatch/oauth/callback"],"token_endpoint_auth_method":"none"}'
+```
+
+客户端提供 `resource` 时必须填完整的本站 `/mcp` 地址。未提供时，授权码和令牌仍绑定当前站点的 `/mcp`。客户端需要支持远程 Streamable HTTP、OAuth 授权码和 PKCE S256。
 
 连接后可问「查一下我最近收藏了哪些音乐」，验证客户端能调用 `search_media`。如果客户端同时请求编辑或删除权限，授权时可选「仅允许读取」。客户端请求了 `offline_access` 时，只读连接也可以续期。音乐封面附图工具需要客户端提供兼容的 OpenAI 文件引用。
 
@@ -78,6 +89,6 @@ ZIP 压缩包不能直接作为封面。批量回填应先解包并根据清单�
 
 核心文件：`app/lib/mcp-server.ts`、`app/lib/mcp-content-tools.ts`、`app/lib/mcp-file-image.ts`、`app/lib/mcp-music-cover.ts`、`app/lib/mcp-oauth.ts`、`app/lib/agent-auth.ts`、`worker/index.ts`。隔离 Worker 回归测试：`tests/mcp-connection.test.mjs`。
 
-生产发布先按项目既有顺序应用迁移、查询表名及部署 Worker，再运行 `npm run verify:content-connector`，验证四个 OAuth 表的实际字段和公开 discovery、匿名拒绝、连接管理登录边界。该检查不签发授权，不读取或修改用户收藏。
+生产发布先按项目既有顺序应用迁移、查询表名及部署 Worker，再运行 `npm run verify:content-connector`，验证四个 OAuth 表的实际字段和公开 discovery、Muse 回调与浏览器授权提示、匿名拒绝、连接管理登录边界。该检查不签发授权，不读取或修改用户收藏。
 
 实际账户中的 ChatGPT 工具扫描和第一次授权，仍需安装者在 ChatGPT 完成；本地协议和权限验收不能代替该账户安装检查。

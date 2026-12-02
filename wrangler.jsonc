@@ -12,6 +12,9 @@
     }
   ],
   "no_bundle": true,
+  "vars": {
+    "MCP_ALLOWED_BROWSER_ORIGINS": "https://muse.ai https://agent.meta.ai"
+  },
   "triggers": {
     "crons": ["*/5 * * * *"]
   },

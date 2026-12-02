@@ -67,6 +67,22 @@ await verify("/mcp", {
   assert.equal(response.status, 401, "Anonymous requests cannot read MCP tools/content");
   assert.ok(response.headers.get("www-authenticate")?.includes(base + "/.well-known/oauth-protected-resource/mcp"));
 });
+const museCallback = "https://agent.meta.ai/api/hatch/oauth/callback";
+await verify("/api/mcp/oauth/register", {
+  method: "POST", headers: { "content-type": "application/json" },
+  // The callback is checked first. This unsupported method stops before a client is created.
+  body: JSON.stringify({ redirect_uris: [museCallback], token_endpoint_auth_method: "client_secret_basic" }),
+}, async (response) => {
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "invalid_client_metadata", "Production accepts the exact Muse callback");
+});
+for (const origin of ["https://muse.ai", new URL(museCallback).origin]) {
+  await verify("/mcp", { headers: { origin } }, async (response) => {
+    assert.equal(response.status, 401, "Muse browser origins must authenticate before using MCP");
+    assert.equal(response.headers.get("access-control-allow-origin"), origin);
+    assert.equal(response.headers.get("access-control-expose-headers"), "WWW-Authenticate");
+  });
+}
 await verify("/connect/chatgpt/manage", {}, async (response) => {
   assert.equal(response.status, 302, "OAuth connection management requires the administrator login");
   const location = new URL(response.headers.get("location"), base);
@@ -74,4 +90,4 @@ await verify("/connect/chatgpt/manage", {}, async (response) => {
   assert.equal(location.pathname, "/login");
   assert.equal(location.searchParams.get("next"), "/connect/chatgpt/manage");
 });
-console.log("Verified live MCP/OAuth discovery, anonymous denial and management login boundary");
+console.log("Verified live MCP/OAuth discovery, Muse callback and browser challenge, anonymous denial and management login boundary");
