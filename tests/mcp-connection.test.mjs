@@ -6,6 +6,7 @@ import wrangler from "wrangler";
 
 const { unstable_splitSqlQuery: splitSqlQuery, unstable_dev } = wrangler;
 const CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect";
+const MUSE_CALLBACK = "https://agent.meta.ai/api/hatch/oauth/callback";
 const FULL_SCOPE = "content:read content:write offline_access";
 let worker;
 let origin;
@@ -45,8 +46,11 @@ async function register(redirectUri = CALLBACK) {
   assert.ok(typeof result.client_id === "string" && result.client_id.length > 10, "registration returns a client ID");
   return result.client_id;
 }
+function oauthParams(values) {
+  return new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined));
+}
 function authorizeUrl(clientId, challenge, scope = FULL_SCOPE, extra = {}) {
-  const params = new URLSearchParams({
+  const params = oauthParams({
     response_type: "code", client_id: clientId, redirect_uri: CALLBACK,
     code_challenge: challenge, code_challenge_method: "S256", resource,
     scope, state: "fixture-state", ...extra,
@@ -84,7 +88,7 @@ async function issueCode(scope = FULL_SCOPE, clientId) {
 async function tokenRequest(params) {
   return fetchLocal("/api/mcp/oauth/token", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(params).toString(),
+    body: oauthParams(params).toString(),
   });
 }
 async function exchange(flow, overrides = {}) {
@@ -430,6 +434,9 @@ test("dynamic registration permits only supported hosted and loopback callbacks"
   for (const callback of [
     "https://assistant.example/oauth/other", "http://assistant.example/oauth/return",
     "https://assistant.example.evil.invalid/oauth/return",
+    "https://agent.meta.ai/api/hatch/oauth/other", "http://agent.meta.ai/api/hatch/oauth/callback",
+    `${MUSE_CALLBACK}?query=1`, `${MUSE_CALLBACK}#fragment`,
+    "https://agent.meta.ai.example/api/hatch/oauth/callback",
     "https://claude.ai/api/mcp/auth_callback?", "https://claude.ai/other",
     "https://claude.ai.example/api/mcp/auth_callback", "https://example.com/callback",
     "http://localhost:9000/other", "http://localhost:9000/callback#",
@@ -450,15 +457,16 @@ test("dynamic registration permits only supported hosted and loopback callbacks"
 });
 
 test("hosted and desktop MCP clients authorize, exchange PKCE codes and read content", async () => {
-  for (const [registered, redirectUri] of [
-    ["https://assistant.example/oauth/return", "https://assistant.example/oauth/return"],
-    ["https://claude.ai/api/mcp/auth_callback", "https://claude.ai/api/mcp/auth_callback"],
-    ["http://localhost:41000/callback", "http://localhost:52000/callback"],
-    ["http://127.0.0.1:41000/oauth/callback", "http://127.0.0.1:41000/oauth/callback"],
+  for (const { registered, redirectUri = registered, browserOrigin, resourceParams = {} } of [
+    { registered: "https://assistant.example/oauth/return", browserOrigin: "https://assistant-ui.example" },
+    { registered: "https://claude.ai/api/mcp/auth_callback", browserOrigin: "https://claude.ai" },
+    { registered: MUSE_CALLBACK, browserOrigin: "https://muse.ai", resourceParams: { resource: undefined } },
+    { registered: "http://localhost:41000/callback", redirectUri: "http://localhost:52000/callback" },
+    { registered: "http://127.0.0.1:41000/oauth/callback" },
   ]) {
     const clientId = await register(registered);
     const proof = pkce();
-    const path = authorizeUrl(clientId, proof.challenge, "content:read content:write content:delete", { redirect_uri: redirectUri });
+    const path = authorizeUrl(clientId, proof.challenge, "content:read content:write content:delete", { redirect_uri: redirectUri, ...resourceParams });
     const page = await consentPage(path);
     assert.equal(page.response.status, 200);
     assert.ok(page.html.includes(redirectUri));
@@ -469,18 +477,20 @@ test("hosted and desktop MCP clients authorize, exchange PKCE codes and read con
     const callback = new URL(approved.headers.get("location"));
     assert.equal(callback.origin + callback.pathname, redirectUri);
     const flow = { clientId, verifier: proof.verifier, code: callback.searchParams.get("code") };
-    assert.equal((await exchange(flow, { redirect_uri: CALLBACK })).status, 400);
+    assert.equal((await exchange(flow, { ...resourceParams, redirect_uri: CALLBACK })).status, 400);
     if (registered !== redirectUri) assert.equal((await exchange(flow, { redirect_uri: registered })).status, 400);
-    const exchanged = await exchange(flow, { redirect_uri: redirectUri });
+    const exchanged = await exchange(flow, { ...resourceParams, redirect_uri: redirectUri });
     assert.equal(exchanged.status, 200);
     const credentials = await exchanged.json();
     assert.equal(credentials.scope, "content:read");
-    const headers = new URL(registered).origin === "https://claude.ai" ? { origin: "https://claude.ai" } : {};
+    const headers = browserOrigin ? { origin: browserOrigin } : {};
     const initialized = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "External AI", version: "1" } }, credentials, headers);
     assert.equal(initialized.body.result.serverInfo.name, "yuexiaji-content");
     const listed = await rpc("tools/list", {}, credentials, headers);
     assert.ok(listed.body.result.tools.some((tool) => tool.name === "search_media"));
-    successful(await call("search_media", { limit: 1 }, credentials));
+    assert.equal(listed.response.headers.get("access-control-allow-origin"), browserOrigin ?? null);
+    const search = await rpc("tools/call", { name: "search_media", arguments: { limit: 1 } }, credentials, headers);
+    successful(search.body);
     toolDenied(await call("create_media", { type: "music", title: "Read-only", idempotencyKey: "readonly-third-party" }, credentials));
   }
 });
@@ -530,7 +540,7 @@ test("authorization rejects unsupported scopes, weak PKCE, and mismatched resour
   const client = await register();
   for (const params of [
     { code_challenge_method: "plain" }, { code_challenge: "short" },
-    { scope: "content:read admin:write" }, { resource: "https://evil.invalid/mcp" },
+    { scope: "content:read admin:write" }, { resource: "https://evil.invalid/mcp" }, { resource: "" },
     { redirect_uri: "https://evil.invalid/callback" },
   ]) {
     const response = await fetchLocal(authorizeUrl(client, pkce().challenge, FULL_SCOPE, params), { headers: { cookie: adminCookie } });
@@ -542,7 +552,7 @@ test("authorization-code exchange binds PKCE, redirect URI, client, and resource
   const wrongClient = await register();
   for (const overrides of [
     { code_verifier: "x".repeat(43) }, { redirect_uri: "https://chatgpt.com/connector/oauth/wrong" },
-    { client_id: wrongClient }, { resource: `${origin}/different` },
+    { client_id: wrongClient }, { resource: `${origin}/different` }, { resource: "" },
   ]) {
     const flow = await issueCode();
     const denied = await exchange(flow, overrides);
@@ -614,6 +624,20 @@ test("transport rejects unsupported methods, origins, media types, versions, and
   const preflight = await fetchLocal("/mcp", { method: "OPTIONS", headers: { origin: "https://chatgpt.com" } });
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("access-control-allow-origin"), "https://chatgpt.com");
+  const browserOrigin = "https://assistant-ui.example";
+  const configured = await fetchLocal("/mcp", { method: "OPTIONS", headers: { origin: browserOrigin } });
+  assert.equal(configured.status, 204);
+  assert.equal(configured.headers.get("access-control-allow-origin"), browserOrigin);
+  const challenge = await fetchLocal("/mcp", { headers: { origin: browserOrigin } });
+  assert.equal(challenge.status, 401);
+  assert.equal(challenge.headers.get("access-control-allow-origin"), browserOrigin);
+  assert.equal(challenge.headers.get("access-control-expose-headers"), "WWW-Authenticate");
+  assert.ok(challenge.headers.get("www-authenticate")?.includes("resource_metadata="));
+  for (const unlisted of ["https://assistant.example", `${browserOrigin}.invalid`, "null"]) {
+    const refused = await fetchLocal("/mcp", { method: "OPTIONS", headers: { origin: unlisted } });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers.get("access-control-allow-origin"), null);
+  }
 });
 
 test("read-only OAuth connections can read content but cannot write it", async () => {
@@ -759,7 +783,7 @@ test("refresh tokens require the original client and resource and rotate on use"
   assert.ok(typeof credentials.refresh_token === "string", "offline access grants a refresh token");
   assert.equal((await refresh(credentials, { client_id: await register() })).status, 400);
   assert.equal((await refresh(credentials, { resource: `${origin}/different` })).status, 400);
-  const response = await refresh(credentials);
+  const response = await refresh(credentials, { resource: undefined });
   assert.equal(response.status, 200);
   const next = await response.json();
   assert.ok(next.access_token !== credentials.access_token, "refresh rotates access token");

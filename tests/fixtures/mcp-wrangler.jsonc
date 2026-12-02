@@ -8,6 +8,7 @@
     "YUEXIAJI_HIKARI_TOKEN": "test-hikari-token",
     "YUEXIAJI_CODEX_TOKEN": "test-codex-token",
     "MCP_ALLOWED_REDIRECT_URIS": "https://assistant.example/oauth/return https://second.example/connect",
+    "MCP_ALLOWED_BROWSER_ORIGINS": "https://assistant-ui.example https://muse.ai https://agent.meta.ai",
     "DEFAULT_USER_ID": "mcp-test-owner"
   },
   "d1_databases": [{ "binding": "DB", "database_name": "mcp-test", "database_id": "00000000-0000-0000-0000-000000000003" }],

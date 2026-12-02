@@ -123,6 +123,14 @@ function required(params: URLSearchParams, name: string, max = 2048) {
   return value;
 }
 
+function requestedResource(request: Request, params: URLSearchParams) {
+  const target = resource(request);
+  // This issuer serves a single MCP resource. Keep the same binding for clients that omit it.
+  const requested = params.get("resource");
+  if (requested !== null && requested !== target) throw new OAuthError("invalid_target", "resource must be this server's exact /mcp URL");
+  return target;
+}
+
 function parseScopes(input: string | null, fallback: string[] = ["content:read"]) {
   if (input === null) return [...fallback];
   if (input.length > 256) throw new OAuthError("invalid_scope", "Scope is too long");
@@ -147,7 +155,7 @@ function allowedRedirect(value: string) {
       return (url.hostname === "localhost" || url.hostname === "127.0.0.1") && Number(url.port) >= 1024 &&
         (url.pathname === "/callback" || url.pathname === "/oauth/callback");
     }
-    if (value === "https://claude.ai/api/mcp/auth_callback") return true;
+    if (value === "https://claude.ai/api/mcp/auth_callback" || value === "https://agent.meta.ai/api/hatch/oauth/callback") return true;
     if (url.origin === "https://chatgpt.com" &&
       (url.pathname === "/connector_platform_oauth_redirect" || /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname))) return true;
     const extraCallbacks = (env as typeof env & { MCP_ALLOWED_REDIRECT_URIS?: string }).MCP_ALLOWED_REDIRECT_URIS;
@@ -165,7 +173,7 @@ async function registerClient(request: Request) {
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new OAuthError("invalid_client_metadata", "Invalid client metadata");
   const client = value as Record<string, unknown>;
-  if (!Array.isArray(client.redirect_uris) || !client.redirect_uris.length || client.redirect_uris.length > 10 || !client.redirect_uris.every((uri) => typeof uri === "string" && allowedRedirect(uri))) throw new OAuthError("invalid_redirect_uri", "Use a configured HTTPS callback, a supported ChatGPT or Claude callback, or an HTTP localhost/127.0.0.1 callback on an unprivileged port (/callback or /oauth/callback)");
+  if (!Array.isArray(client.redirect_uris) || !client.redirect_uris.length || client.redirect_uris.length > 10 || !client.redirect_uris.every((uri) => typeof uri === "string" && allowedRedirect(uri))) throw new OAuthError("invalid_redirect_uri", "Use a configured HTTPS callback or an HTTP localhost/127.0.0.1 callback on an unprivileged port (/callback or /oauth/callback)");
   if (client.token_endpoint_auth_method !== undefined && client.token_endpoint_auth_method !== "none") throw new OAuthError("invalid_client_metadata", "Only public clients with token_endpoint_auth_method=none are supported");
   if (client.grant_types !== undefined && (!Array.isArray(client.grant_types) || !client.grant_types.length || !client.grant_types.every((type) => type === "authorization_code" || type === "refresh_token"))) throw new OAuthError("invalid_client_metadata", "Unsupported grant_types");
   if (client.response_types !== undefined && (!Array.isArray(client.response_types) || client.response_types.length !== 1 || client.response_types[0] !== "code")) throw new OAuthError("invalid_client_metadata", "Only the code response type is supported");
@@ -198,8 +206,7 @@ async function authorization(request: Request): Promise<Authorization> {
     return candidate.href === registered;
   });
   if (!matchesClient) throw new OAuthError("invalid_request", "redirect_uri does not match the registered client");
-  const target = required(params, "resource");
-  if (target !== resource(request)) throw new OAuthError("invalid_target", "resource must be this server's exact /mcp URL");
+  const target = requestedResource(request, params);
   if (required(params, "code_challenge_method", 16) !== "S256") throw new OAuthError("invalid_request", "S256 PKCE is required");
   const challenge = required(params, "code_challenge", 43);
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) throw new OAuthError("invalid_request", "Invalid S256 code_challenge");
@@ -307,8 +314,7 @@ async function exchangeToken(request: Request) {
   const params = await form(request);
   if (request.headers.has("authorization") || params.has("client_secret")) throw new OAuthError("invalid_client", "Only unauthenticated public clients with PKCE are supported", 401);
   const clientId = required(params, "client_id", 160);
-  const target = required(params, "resource");
-  if (target !== resource(request)) throw new OAuthError("invalid_target", "resource must be this server's exact /mcp URL");
+  const target = requestedResource(request, params);
   const type = required(params, "grant_type", 32);
   if (type === "authorization_code") {
     const code = required(params, "code", 160);
@@ -355,8 +361,8 @@ async function revokeToken(request: Request) {
   const params = await form(request);
   const clientId = required(params, "client_id", 160);
   const token = required(params, "token", 160);
-  if (params.has("resource") && params.get("resource") !== resource(request)) throw new OAuthError("invalid_target", "Incorrect resource");
-  const [row] = await getDb().select().from(mcpOAuthTokens).where(and(eq(mcpOAuthTokens.tokenHash, (await digest(token)).hex), eq(mcpOAuthTokens.clientId, clientId), eq(mcpOAuthTokens.resource, resource(request)))).limit(1);
+  const target = requestedResource(request, params);
+  const [row] = await getDb().select().from(mcpOAuthTokens).where(and(eq(mcpOAuthTokens.tokenHash, (await digest(token)).hex), eq(mcpOAuthTokens.clientId, clientId), eq(mcpOAuthTokens.resource, target))).limit(1);
   if (row) await revokeGrant(row.grantId);
   return new Response(null, { status: 200, headers: headers(true) });
 }
