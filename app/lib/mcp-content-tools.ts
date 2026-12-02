@@ -427,7 +427,13 @@ export async function executeContentTool(
     const input = validateObject(args, tool.inputSchema);
     if (name === "connection_info") {
       return success({ name: "月下集", connected: true, scopes: context.scopes.filter((item) => item === READ_SCOPE || item === WRITE_SCOPE || item === DELETE_SCOPE),
-        capabilities: { readContent: context.scopes.includes(READ_SCOPE), createAndEditContent: context.scopes.includes(WRITE_SCOPE), deleteContent: context.scopes.includes(DELETE_SCOPE), uploadMusicCover: context.scopes.includes(WRITE_SCOPE) },
+        capabilities: {
+          readContent: context.scopes.includes(READ_SCOPE),
+          createAndEditContent: context.scopes.includes(WRITE_SCOPE),
+          deleteContent: context.scopes.includes(DELETE_SCOPE),
+          uploadMusicCover: context.scopes.includes(WRITE_SCOPE),
+          offlineAccess: context.scopes.includes("offline_access"),
+        },
         limits: { maxPageSize: 50, maxDetailBytes: MAX_RESULT_BYTES },
         excludedCapabilities: ["replace_gallery_images", "arbitrary_file_uploads", "archive_import", "code_changes", "deployments", "credentials", "external_url_fetch"],
       });

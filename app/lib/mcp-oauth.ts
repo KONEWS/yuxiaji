@@ -251,6 +251,10 @@ function permissionList(scopes: string[]) {
   return `<ul>${scopes.includes("content:read") ? "<li>查看收藏条目、详情和藏品内容。</li>" : ""}${scopes.includes("content:write") ? "<li>新增和编辑收藏条目、备注、评分、标签及藏品内容。</li>" : ""}${scopes.includes("content:delete") ? "<li><strong>永久删除</strong>指定媒体收藏、藏品或存储关联；可能同时删除关联的展示图片和记录，不能撤销。</li>" : ""}${scopes.includes("offline_access") ? "<li>保持连接，供客户端在后续会话继续使用；可随时撤销。</li>" : ""}</ul>`;
 }
 
+function offersMuseDelete(auth: Authorization) {
+  return auth.redirectUri === MUSE_CALLBACK && auth.scopes.includes("content:write") && !auth.scopes.includes("content:delete");
+}
+
 async function consent(request: Request) {
   const auth = await authorization(request);
   if (request.method === "POST") {
@@ -266,7 +270,10 @@ async function consent(request: Request) {
     if (auth.redirectUri === MUSE_CALLBACK) callbackOrigins.push("https://muse.ai");
     const readOnlyButton = auth.scopes.some((scope) => scope === "content:write" || scope === "content:delete")
       ? '<button name="decision" value="read_only" type="submit">仅允许读取</button>' : "";
-    return html("授权 MCP 连接", `<h1>授权 MCP 连接</h1><p>应用 <strong>${escape(auth.clientName)}</strong> 请求访问你的月下集内容。</p><p>授权结果将返回 <code>${escape(auth.redirectUri)}</code>。请核对这是你刚刚发起的连接。</p>${permissionList(auth.scopes)}<p>此连接仅开放内容操作。源码、部署、账户安全设置、密码和集成凭据均不向连接开放。</p><p><small>授权后使用独立令牌，访问令牌有效期为 1 小时。${auth.scopes.includes("offline_access") ? "续期令牌有效期为 30 天，每次续期会更换。" : "本次授权不提供续期令牌。"}</small></p><form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><div class="actions">${readOnlyButton}<button name="decision" value="allow" type="submit">同意所列权限</button><button name="decision" value="deny" class="secondary" type="submit">拒绝</button></div></form><p><a href="/connect/chatgpt/manage">管理已有连接</a></p>`, 200, callbackOrigins);
+    const optionalDelete = offersMuseDelete(auth)
+      ? '<p><label><input type="checkbox" name="allow_delete" value="yes"> 另行授予 Muse 删除权限</label><br><small>允许永久删除指定收藏、藏品或存储关联。删除收藏也可能清除关联的展示图片，每次删除仍需你确认。</small></p>'
+      : "";
+    return html("授权 MCP 连接", `<h1>授权 MCP 连接</h1><p>应用 <strong>${escape(auth.clientName)}</strong> 请求访问你的月下集内容。</p><p>授权结果将返回 <code>${escape(auth.redirectUri)}</code>。请核对这是你刚刚发起的连接。</p>${permissionList(auth.scopes)}<p>此连接仅开放内容操作。源码、部署、账户安全设置、密码和集成凭据均不向连接开放。</p><p><small>授权后使用独立令牌，访问令牌有效期为 1 小时。${auth.scopes.includes("offline_access") ? "续期令牌有效期为 30 天，每次续期会更换。" : "本次授权不提供续期令牌。"}</small></p><form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}">${optionalDelete}<div class="actions">${readOnlyButton}<button name="decision" value="allow" type="submit">${optionalDelete ? "同意所选权限" : "同意所列权限"}</button><button name="decision" value="deny" class="secondary" type="submit">拒绝</button></div></form><p><a href="/connect/chatgpt/manage">管理已有连接</a></p>`, 200, callbackOrigins);
   }
   const params = await form(request);
   if (!await validCsrf(request, current, params.get("csrf_token"))) return html("授权失败", "<h1>授权失败</h1><p>页面已过期或 CSRF 校验失败，请刷新授权页面后重试。</p>", 403);
@@ -279,7 +286,8 @@ async function consent(request: Request) {
     callback.searchParams.set("error", "access_denied");
     return redirect(callback);
   }
-  const scopes = decision === "read_only" ? auth.scopes.filter((scope) => scope === "content:read" || scope === "offline_access") : auth.scopes;
+  const scopes = decision === "read_only" ? auth.scopes.filter((scope) => scope === "content:read" || scope === "offline_access") : [...auth.scopes];
+  if (decision === "allow" && params.get("allow_delete") === "yes" && offersMuseDelete(auth)) scopes.push("content:delete");
   const code = opaque("yx_code_");
   const grantId = opaque("yx_grant_");
   const now = new Date();

@@ -8,7 +8,7 @@
 
 - **Claude 网页版或桌面版的自定义连接器**：新建远程连接器，填入服务器地址，OAuth 客户端选 **Register automatically**，再登录月下集并核对请求的权限。[Claude 官方说明](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 - **Claude Code**：运行下面的命令，然后在会话中打开 `/mcp`，选择 `yuexiaji` 并完成浏览器授权。[Claude Code 官方说明](https://code.claude.com/docs/en/mcp)
-- **Muse**：添加使用 OAuth 的远程自定义连接器，填入月下集的 `/mcp` 地址，然后登录并核对权限。月下集已配置 Muse 的 `https://agent.meta.ai/api/hatch/oauth/callback`。如果客户端要求手动填写 Client ID，可以按下文注册后填入 `client_id`。
+- **Muse**：添加使用 OAuth 的远程自定义连接器，填入月下集的 `/mcp` 地址，然后登录并核对权限。月下集已配置 Muse 的 `https://agent.meta.ai/api/hatch/oauth/callback`。如果客户端要求手动填写 Client ID，可以按下文注册后填入 `client_id`。Muse 请求编辑权限时，可在重新授权时单独勾选「另行授予 Muse 删除权限」。每次删除仍需核对条目并取得明确确认。
 - **其他桌面客户端**：选择 Streamable HTTP、OAuth 授权码流程和 PKCE S256。使用 HTTP 本机回调的客户端可选 `localhost` 或 `127.0.0.1`、1024–65535 端口以及 `/callback` 或 `/oauth/callback` 路径。
 
 ```sh
@@ -27,7 +27,7 @@ curl -fsS https://yuexia.luo66ccff.cc.cd/api/mcp/oauth/register \
 
 客户端提供 `resource` 时必须填完整的本站 `/mcp` 地址。未提供时，授权码和令牌仍绑定当前站点的 `/mcp`。客户端需要支持远程 Streamable HTTP、OAuth 授权码和 PKCE S256。
 
-连接后可问「查一下我最近收藏了哪些音乐」，验证客户端能调用 `search_media`。如果客户端同时请求编辑或删除权限，授权时可选「仅允许读取」。客户端请求了 `offline_access` 时，只读连接也可以续期。音乐封面附图工具需要客户端提供兼容的 OpenAI 文件引用。
+连接后可问「查一下我最近收藏了哪些音乐」，验证客户端能调用 `search_media`。也可调用 `connection_info` 查看当前内容权限及是否已获持续访问权限。如果客户端同时请求编辑或删除权限，授权时可选「仅允许读取」。客户端请求了 `offline_access` 时，只读连接也可以续期。音乐封面附图工具需要客户端提供兼容的 OpenAI 文件引用。
 
 ## ChatGPT 一次性安装
 
