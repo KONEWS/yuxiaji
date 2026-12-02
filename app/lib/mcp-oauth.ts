@@ -362,33 +362,34 @@ async function revokeToken(request: Request) {
 }
 
 async function manage(request: Request) {
+  const wantsJson = request.headers.get("accept")?.includes("application/json") === true;
+  const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: headers() });
+  const modalUrl = new URL("/?security=1&mcp=1", request.url);
   if (request.method === "POST") {
     const failure = csrfFailure(request);
     if (failure) return failure;
   }
   const current = await admin(request);
-  if (current instanceof Response) return current;
+  if (current instanceof Response) {
+    if (!wantsJson) return current;
+    const loginRequired = new URL(current.headers.get("location")!).pathname === "/login";
+    return reply({ error: loginRequired ? "请重新登录" : "请先修改临时密码" }, loginRequired ? 401 : 403);
+  }
+  if (!wantsJson && request.method === "GET") return redirect(modalUrl);
   const owner = getCurrentUser();
   if (request.method === "POST") {
     const params = await form(request);
-    if (!await validCsrf(request, current, params.get("csrf_token"))) return html("管理连接", "<h1>撤销失败</h1><p>页面已过期或 CSRF 校验失败，请刷新后重试。</p>", 403);
+    if (!await validCsrf(request, current, params.get("csrf_token"))) return reply({ error: "授权列表已过期，请重新读取后再撤销。" }, 403);
     const grantId = required(params, "grant_id", 160);
     if (required(params, "action", 16) !== "revoke") throw new OAuthError("invalid_request", "Unsupported action");
     await getDb().update(mcpOAuthGrants).set({ revokedAt: new Date() }).where(and(eq(mcpOAuthGrants.id, grantId), eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt)));
-    return redirect(new URL("/connect/chatgpt/manage", request.url));
+    return wantsJson ? reply({ ok: true }) : redirect(modalUrl);
   }
-  const grants = await getDb().select({ grant: mcpOAuthGrants, clientName: mcpOAuthClients.clientName }).from(mcpOAuthGrants).innerJoin(mcpOAuthClients, eq(mcpOAuthGrants.clientId, mcpOAuthClients.clientId)).where(and(eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt))).orderBy(desc(mcpOAuthGrants.createdAt));
+  const grants = await getDb().select({ id: mcpOAuthGrants.id, scopes: mcpOAuthGrants.scopesJson, createdAt: mcpOAuthGrants.createdAt, clientName: mcpOAuthClients.clientName }).from(mcpOAuthGrants).innerJoin(mcpOAuthClients, eq(mcpOAuthGrants.clientId, mcpOAuthClients.clientId)).where(and(eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt))).orderBy(desc(mcpOAuthGrants.createdAt));
   const csrf = await csrfToken(request, current);
-  const rows = grants.map(({ grant, clientName }) => `<section class="grant"><h2>${escape(clientName)}</h2><p><small>授权时间：${escape(grant.createdAt.toLocaleString("zh-CN", { timeZone: "Asia/Hong_Kong" }))}（香港时间）</small></p>${permissionList(storedScopes(grant.scopesJson))}<form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><input type="hidden" name="grant_id" value="${escape(grant.id)}"><button type="submit" name="action" value="revoke">撤销连接</button></form></section>`).join("");
-  const endpoint = escape(resource(request));
-  return html("MCP 连接器", `<h1>MCP 连接器</h1>
-    <h2>连接 AI 客户端</h2><p>在客户端添加远程 MCP 服务器，传输方式选择 Streamable HTTP，认证选择 OAuth 自动注册（DCR）。</p>
-    <p>服务器地址<br><code>${endpoint}</code></p>
-    <p>在 Claude 的自定义连接器中填写上面的地址，选择「Register automatically」。</p>
-    <p>使用 Claude Code 时，在终端运行以下命令，再打开 <code>/mcp</code> 完成登录。</p>
-    <p><code>claude mcp add --transport http yuexiaji ${endpoint}</code></p>
-    <h2>已授权的连接</h2><p>撤销后，该连接的访问令牌和续期令牌立即失效。</p>
-    ${rows || "<p>目前没有未撤销的连接。</p>"}<p><a href="/">返回月下集</a></p>`);
+  return reply({ csrf, grants: grants.map(grant => ({
+    ...grant, createdAt: grant.createdAt.toISOString(), scopes: storedScopes(grant.scopes),
+  })) });
 }
 
 /** Exact OAuth routes run before the browser guard; consent still requires it. */
