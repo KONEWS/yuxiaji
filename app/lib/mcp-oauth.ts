@@ -10,6 +10,7 @@ const ACCESS_SECONDS = 3600;
 const REFRESH_SECONDS = 30 * 86400;
 const CODE_SECONDS = 300;
 const MAX_BODY_BYTES = 16 * 1024;
+const MUSE_CALLBACK = "https://agent.meta.ai/api/hatch/oauth/callback";
 const OAUTH_PATHS = new Set([
   "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
   "/.well-known/oauth-authorization-server", "/api/mcp/oauth/register",
@@ -61,14 +62,14 @@ async function digest(value: string) {
 function resource(request: Request) { return new URL(request.url).origin + "/mcp"; }
 function escape(value: string) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!)); }
 
-function html(title: string, body: string, status = 200, callbackOrigin = "") {
+function html(title: string, body: string, status = 200, callbackOrigins: string[] = []) {
   const responseHeaders = headers();
   // Chromium can send Origin: null for form POSTs under no-referrer. Keep
   // same-origin form provenance without forwarding referrers to the client.
   responseHeaders.set("referrer-policy", "same-origin");
   responseHeaders.set("content-type", "text/html; charset=utf-8");
   responseHeaders.set("x-content-type-options", "nosniff");
-  const formAction = callbackOrigin ? "'self' " + callbackOrigin : "'self'";
+  const formAction = ["'self'", ...callbackOrigins].join(" ");
   responseHeaders.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`);
   return new Response(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · 月下集</title><style>body{margin:0;background:#f5f7fb;color:#1f2937;font:16px/1.65 system-ui,sans-serif}main{max-width:640px;margin:8vh auto;padding:32px;background:white;border-radius:20px;box-shadow:0 8px 32px #16324f14}h1{font-size:26px}h2{font-size:18px}p{overflow-wrap:anywhere}small{color:#64748b}button,a{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:10px 18px;background:#376fa5;color:#fff}button.secondary{background:#e8edf4;color:#374151}form{margin:18px 0}.actions{display:flex;gap:12px;flex-wrap:wrap}.grant{border-top:1px solid #e5e7eb;padding:18px 0}a{color:#376fa5}@media(max-width:680px){main{margin:24px 12px;padding:24px}}</style></head><body><main>${body}</main></body></html>`, { status, headers: responseHeaders });
 }
@@ -155,7 +156,7 @@ function allowedRedirect(value: string) {
       return (url.hostname === "localhost" || url.hostname === "127.0.0.1") && Number(url.port) >= 1024 &&
         (url.pathname === "/callback" || url.pathname === "/oauth/callback");
     }
-    if (value === "https://claude.ai/api/mcp/auth_callback" || value === "https://agent.meta.ai/api/hatch/oauth/callback") return true;
+    if (value === "https://claude.ai/api/mcp/auth_callback" || value === MUSE_CALLBACK) return true;
     if (url.origin === "https://chatgpt.com" &&
       (url.pathname === "/connector_platform_oauth_redirect" || /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname))) return true;
     const extraCallbacks = (env as typeof env & { MCP_ALLOWED_REDIRECT_URIS?: string }).MCP_ALLOWED_REDIRECT_URIS;
@@ -260,9 +261,12 @@ async function consent(request: Request) {
   if (current instanceof Response) return current;
   if (request.method === "GET") {
     const csrf = await csrfToken(request, current);
+    const callbackOrigins = [new URL(auth.redirectUri).origin];
+    // Muse forwards its registered callback to its canonical domain. Chromium checks both hops.
+    if (auth.redirectUri === MUSE_CALLBACK) callbackOrigins.push("https://muse.ai");
     const readOnlyButton = auth.scopes.some((scope) => scope === "content:write" || scope === "content:delete")
       ? '<button name="decision" value="read_only" type="submit">仅允许读取</button>' : "";
-    return html("授权 MCP 连接", `<h1>授权 MCP 连接</h1><p>应用 <strong>${escape(auth.clientName)}</strong> 请求访问你的月下集内容。</p><p>授权结果将返回 <code>${escape(auth.redirectUri)}</code>。请核对这是你刚刚发起的连接。</p>${permissionList(auth.scopes)}<p>此连接仅开放内容操作。源码、部署、账户安全设置、密码和集成凭据均不向连接开放。</p><p><small>授权后使用独立令牌，访问令牌有效期为 1 小时。${auth.scopes.includes("offline_access") ? "续期令牌有效期为 30 天，每次续期会更换。" : "本次授权不提供续期令牌。"}</small></p><form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><div class="actions">${readOnlyButton}<button name="decision" value="allow" type="submit">同意所列权限</button><button name="decision" value="deny" class="secondary" type="submit">拒绝</button></div></form><p><a href="/connect/chatgpt/manage">管理已有连接</a></p>`, 200, new URL(auth.redirectUri).origin);
+    return html("授权 MCP 连接", `<h1>授权 MCP 连接</h1><p>应用 <strong>${escape(auth.clientName)}</strong> 请求访问你的月下集内容。</p><p>授权结果将返回 <code>${escape(auth.redirectUri)}</code>。请核对这是你刚刚发起的连接。</p>${permissionList(auth.scopes)}<p>此连接仅开放内容操作。源码、部署、账户安全设置、密码和集成凭据均不向连接开放。</p><p><small>授权后使用独立令牌，访问令牌有效期为 1 小时。${auth.scopes.includes("offline_access") ? "续期令牌有效期为 30 天，每次续期会更换。" : "本次授权不提供续期令牌。"}</small></p><form method="post"><input type="hidden" name="csrf_token" value="${escape(csrf)}"><div class="actions">${readOnlyButton}<button name="decision" value="allow" type="submit">同意所列权限</button><button name="decision" value="deny" class="secondary" type="submit">拒绝</button></div></form><p><a href="/connect/chatgpt/manage">管理已有连接</a></p>`, 200, callbackOrigins);
   }
   const params = await form(request);
   if (!await validCsrf(request, current, params.get("csrf_token"))) return html("授权失败", "<h1>授权失败</h1><p>页面已过期或 CSRF 校验失败，请刷新授权页面后重试。</p>", 403);
@@ -391,10 +395,11 @@ async function manage(request: Request) {
     await getDb().update(mcpOAuthGrants).set({ revokedAt: new Date() }).where(and(eq(mcpOAuthGrants.id, grantId), eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt)));
     return wantsJson ? reply({ ok: true }) : redirect(modalUrl);
   }
-  const grants = await getDb().select({ id: mcpOAuthGrants.id, scopes: mcpOAuthGrants.scopesJson, createdAt: mcpOAuthGrants.createdAt, clientName: mcpOAuthClients.clientName }).from(mcpOAuthGrants).innerJoin(mcpOAuthClients, eq(mcpOAuthGrants.clientId, mcpOAuthClients.clientId)).where(and(eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt))).orderBy(desc(mcpOAuthGrants.createdAt));
+  const grants = await getDb().select({ id: mcpOAuthGrants.id, scopes: mcpOAuthGrants.scopesJson, createdAt: mcpOAuthGrants.createdAt, lastUsedAt: mcpOAuthGrants.lastUsedAt, clientName: mcpOAuthClients.clientName }).from(mcpOAuthGrants).innerJoin(mcpOAuthClients, eq(mcpOAuthGrants.clientId, mcpOAuthClients.clientId)).where(and(eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt))).orderBy(desc(mcpOAuthGrants.createdAt));
   const csrf = await csrfToken(request, current);
-  return reply({ csrf, grants: grants.map(grant => ({
+  return reply({ csrf, grants: grants.map(({ lastUsedAt, ...grant }) => ({
     ...grant, createdAt: grant.createdAt.toISOString(), scopes: storedScopes(grant.scopes),
+    status: lastUsedAt ? "completed" : "pending",
   })) });
 }
 

@@ -470,12 +470,17 @@ test("hosted and desktop MCP clients authorize, exchange PKCE codes and read con
     const page = await consentPage(path);
     assert.equal(page.response.status, 200);
     assert.ok(page.html.includes(redirectUri));
-    assert.ok(page.response.headers.get("content-security-policy").includes(`form-action 'self' ${new URL(redirectUri).origin};`));
+    const formAction = page.response.headers.get("content-security-policy").split(";").map(value => value.trim()).find(value => value.startsWith("form-action "));
+    const expectedSources = ["'self'", new URL(redirectUri).origin];
+    if (redirectUri === MUSE_CALLBACK) expectedSources.push("https://muse.ai");
+    assert.equal(formAction, `form-action ${expectedSources.join(" ")}`);
     assert.ok(page.html.includes('value="read_only"'));
     const approved = await consent(path, page.csrf, { decision: "read_only" });
     assert.equal(approved.status, 302);
     const callback = new URL(approved.headers.get("location"));
     assert.equal(callback.origin + callback.pathname, redirectUri);
+    assert.equal(callback.searchParams.get("state"), "fixture-state");
+    assert.equal(callback.searchParams.get("iss"), origin);
     const flow = { clientId, verifier: proof.verifier, code: callback.searchParams.get("code") };
     assert.equal((await exchange(flow, { ...resourceParams, redirect_uri: CALLBACK })).status, 400);
     if (registered !== redirectUri) assert.equal((await exchange(flow, { redirect_uri: registered })).status, 400);
@@ -902,17 +907,23 @@ test("token revocation immediately disables the entire authorization and browser
   assert.equal((await rpc("ping", {}, credentials)).response.status, 401);
   assert.equal((await refresh(credentials)).status, 400);
 
-  const browserManaged = await connection();
-  const [grant] = await query("SELECT id FROM mcp_oauth_grants WHERE client_id=?", [browserManaged.clientId]);
+  const pending = await issueCode();
+  const [grant] = await query("SELECT id FROM mcp_oauth_grants WHERE client_id=?", [pending.clientId]);
   const path = "/connect/chatgpt/manage";
   const bookmark = await fetchLocal(path, { headers: { cookie: adminCookie } });
   assert.equal(bookmark.status, 302);
   assert.equal(new URL(bookmark.headers.get("location")).search, "?security=1&mcp=1");
   const headers = { accept: "application/json", cookie: adminCookie, origin };
   assert.equal((await fetchLocal(path, { headers: { accept: "application/json" } })).status, 401);
-  const response = await fetchLocal(path, { headers });
-  const list = await response.json();
-  assert.deepEqual(Object.keys(list.grants.find(item => item.id === grant.id)).sort(), ["clientName", "createdAt", "id", "scopes"]);
+  const pendingList = await (await fetchLocal(path, { headers })).json();
+  assert.equal(pendingList.grants.find(item => item.id === grant.id)?.status, "pending");
+  const exchanged = await exchange(pending);
+  assert.equal(exchanged.status, 200);
+  const browserManaged = { ...await exchanged.json(), clientId: pending.clientId };
+  const list = await (await fetchLocal(path, { headers })).json();
+  const completed = list.grants.find(item => item.id === grant.id);
+  assert.deepEqual(Object.keys(completed).sort(), ["clientName", "createdAt", "id", "scopes", "status"]);
+  assert.equal(completed.status, "completed");
   const revokeFromDialog = (csrf) => fetchLocal(path, {
     method: "POST", headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ csrf_token: csrf, grant_id: grant.id, action: "revoke" }).toString(),
