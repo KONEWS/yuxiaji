@@ -112,10 +112,12 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
 .security-navigation .yuehua-segments button { padding: 8px 14px; font: inherit; font-size: 13px; }
 .security-navigation .mcp-entry, .security-footer button { font-size: 13px; }
 .security-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 24px 24px; }
-.security-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+.security-group { --security-card-gap: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--security-card-gap); }
 .security-group[hidden] { display: none; }
-.security-group > .security-card { grid-area: auto; }
-.security-group :is(.security-sessions-card, .anilist-card, .backup-panel) { grid-column: 1 / -1; }
+.account-security-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--security-card-gap); }
+.security-group > .security-card, .account-security-options > .security-card { grid-area: auto; }
+.account-group > .account-security-card { align-self: start; }
+.security-group :is(.anilist-card, .backup-panel) { grid-column: 1 / -1; }
 .security-group .yuehua-button[data-variant="primary"] { justify-self: start; }
 .security-footer { justify-content: flex-end; padding: 10px 24px; border-top: 1px solid var(--control-border); }
 .mcp-dialog-overlay { z-index: 145; }
@@ -135,6 +137,6 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
   .security-navigation { flex-wrap: wrap; padding: 6px 14px 12px; }
   .security-navigation .yuehua-segments button { padding: 8px 9px; }
   .security-content { padding: 4px 14px 18px; }
-  .security-group { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .security-group { --security-card-gap: 10px; grid-template-columns: minmax(0,1fr); }
   .security-footer { padding: 8px 14px max(10px,env(safe-area-inset-bottom)); }
 }
