@@ -5,10 +5,9 @@
   --glass-field: #ffffffe6;
   --glass-border: #ffffffdb;
 }
-.theme-yuehua :is(.auth-page, .security-route, .security-page, .security-panel.standalone) {
+.theme-yuehua .auth-page {
   background: radial-gradient(ellipse at 0 0, #dbf3ff, transparent 55%), radial-gradient(ellipse at 100% 30%, #e8defa, transparent 60%), #f3f4fc;
 }
-.theme-yuehua .security-page { min-height: 100vh; padding: 26px max(18px, calc((100vw - 1080px) / 2)) 60px; }
 .theme-yuehua :is(.overlay, .settings-secondary-overlay, .security-overlay, .calendar-overlay, .detail-overlay) {
   background: #38324d42; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
 }
@@ -89,8 +88,7 @@
   border-color: var(--danger-border); background: var(--danger-surface); color: var(--danger-ink);
 }
 .theme-yuehua :is(.danger-link, .danger-text, .auth-link.danger-link) { color: var(--danger-ink); }
-.theme-yuehua :is(.detail-save-error, .security-message, .auth-message) { color: var(--danger-ink); }
-.theme-yuehua .security-panel .security-message { background: var(--danger-surface); border-radius: 12px; }
+.theme-yuehua :is(.detail-save-error, .auth-message) { color: var(--danger-ink); }
 .theme-yuehua .settings-label > span { color: var(--muted); }
 .theme-yuehua .calendar-list-row.followed { background: #e9f5ff9e; }
 .theme-yuehua .calendar-empty { border-color: #c6c4df; border-radius: 18px; background: #ffffff60; }

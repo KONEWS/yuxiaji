@@ -1,7 +1,7 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { ClientApiError } from "../lib/client-api";
 import { BackupPanel } from "./backup-panel";
 
 type Security = {
@@ -59,46 +59,67 @@ async function apiRequest(path: string, init?: RequestInit) {
   if (!response.ok) {
     const error = typeof payload.error === "string" ? payload.error : "请求失败";
     const details = typeof payload.details === "string" ? payload.details : "";
-    throw new Error([error, details].filter(Boolean).join("："));
+    throw new ClientApiError([error, details].filter(Boolean).join("："), response.status);
   }
   return payload;
 }
 
-export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolean; onClose?: () => void }) {
-  const router = useRouter();
+export function SecurityPanel({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<Security>(initialSecurity);
   const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [message, setMessage] = useState("");
+  const [messageTone, setMessageTone] = useState<"success" | "error">("success");
   const [busy, setBusy] = useState(false);
-  const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "", totpCode: "" });
+
   const [username, setUsername] = useState("");
+  const [usernameConfirmOpen, setUsernameConfirmOpen] = useState(false);
+  const [usernameAuth, setUsernameAuth] = useState({ currentPassword: "", totpCode: "" });
+
+  const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "", totpCode: "" });
+
   const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [setupCode, setSetupCode] = useState("");
-  const [mcpCopyMessage, setMcpCopyMessage] = useState("");
+  const [setupPassword, setSetupPassword] = useState("");
+  const [twoFactorAction, setTwoFactorAction] = useState<null | "disable" | "regenerate">(null);
+  const [twoFactorAuth, setTwoFactorAuth] = useState({ currentPassword: "", totpCode: "" });
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
+
+  const [mcpCopyMessage, setMcpCopyMessage] = useState("");
   const [bangumi, setBangumi] = useState<BangumiBinding | null>(null);
   const [bangumiToken, setBangumiToken] = useState("");
   const [bangumiValidityDays, setBangumiValidityDays] = useState(7);
   const [bangumiSyncDirection, setBangumiSyncDirection] = useState<"pull" | "push">("pull");
   const [bangumiMessage, setBangumiMessage] = useState("");
   const [bangumiError, setBangumiError] = useState(false);
+
   const [animeSchedule, setAnimeSchedule] = useState<AnimeScheduleBinding | null>(null);
   const [animeScheduleToken, setAnimeScheduleToken] = useState("");
   const [animeScheduleMessage, setAnimeScheduleMessage] = useState("");
   const [animeScheduleError, setAnimeScheduleError] = useState(false);
+
   const [aniListStatus, setAniListStatus] = useState<AniListStatus | null>(null);
   const [sessionNameDrafts, setSessionNameDrafts] = useState<Record<number, string>>({});
   const [now, setNow] = useState(() => Date.now());
+
+  const receiveSecurity = useCallback((security: Record<string, unknown>) => {
+    const next = security as unknown as Security;
+    if (typeof next.account?.mustChangePassword !== "boolean" || !Array.isArray(next.sessions) || !Array.isArray(next.durations)) {
+      throw new Error("账号状态响应无效");
+    }
+    setData(next);
+    setUsername(next.account.username);
+    setSessionNameDrafts(Object.fromEntries(next.sessions.map((session) => [session.id, session.deviceName || ""])));
+    setReady(true);
+    setLoadError("");
+  }, []);
 
   useEffect(() => {
     let active = true;
     apiRequest("/api/auth/security", { cache: "no-store" }).then(async (security) => {
       if (!active) return;
-      const nextSecurity = security as unknown as Security;
-      setData(nextSecurity);
-      setUsername(nextSecurity.account.username);
-      setSessionNameDrafts(Object.fromEntries(nextSecurity.sessions.map((session) => [session.id, session.deviceName || ""])));
-      setReady(true);
+      receiveSecurity(security);
       const [bangumiResult, animeScheduleResult, aniListResult] = await Promise.allSettled([
         apiRequest("/api/bangumi/account", { cache: "no-store" }),
         apiRequest("/api/integrations/animeschedule", { cache: "no-store" }),
@@ -114,24 +135,23 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
         const service = services.find((item) => item.id === "anilist");
         setAniListStatus(service ? { ok: Boolean(service.ok), status: service.status, latency: service.latency, checkedAt: String((aniListResult.value as { checkedAt?: unknown }).checkedAt || "") } : null);
       }
-    }).catch(() => router.replace("/login"));
+    }).catch((error: unknown) => {
+      if (!active) return;
+      if (error instanceof ClientApiError && error.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      setLoadError("暂时无法读取账号状态，请稍后重试。");
+    });
     return () => { active = false; };
-  }, [router]);
+  }, [loadAttempt, receiveSecurity]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  async function refreshSecurity() {
-    const refreshed = await apiRequest("/api/auth/security", { cache: "no-store" });
-    const next = refreshed as unknown as Security;
-    setData(next);
-    setUsername(next.account.username);
-    setSessionNameDrafts(Object.fromEntries(next.sessions.map((session) => [session.id, session.deviceName || ""])));
-  }
-
-  async function action(body: Record<string, unknown>) {
+  async function action(body: Record<string, unknown>, successText = "设置已保存", destination?: "/" | "/login") {
     setBusy(true);
     setMessage("");
     try {
@@ -140,22 +160,85 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (destination) {
+        window.location.replace(destination);
+        return payload;
+      }
       if (Array.isArray(payload.backupCodes)) setBackupCodes(payload.backupCodes.map(String));
-      setMessage("已保存");
-      await refreshSecurity();
+      setMessageTone("success");
+      setMessage(successText);
+      try {
+        receiveSecurity(await apiRequest("/api/auth/security", { cache: "no-store" }));
+      } catch {
+        setReady(false);
+        setLoadError("账号状态刷新失败，请重新读取。");
+      }
       return payload;
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "操作失败");
+      setMessageTone("error");
+      setMessage(error instanceof Error ? error.message : "操作失败，请重试");
       return null;
     } finally {
       setBusy(false);
     }
   }
 
+  async function submitUsername(event: FormEvent) {
+    event.preventDefault();
+    const payload = await action(
+      { action: "username", username: username.trim(), currentPassword: usernameAuth.currentPassword, totpCode: usernameAuth.totpCode },
+      "用户名已更新",
+    );
+    if (payload) {
+      setUsernameConfirmOpen(false);
+      setUsernameAuth({ currentPassword: "", totpCode: "" });
+    }
+  }
+
+  async function passwordSubmit(event: FormEvent) {
+    event.preventDefault();
+    const payload = await action({ action: "password", ...passwords, revokeOtherSessions: false }, "登录密码已更新", data.account.mustChangePassword ? "/" : undefined);
+    if (payload) {
+      setPasswords({ currentPassword: "", newPassword: "", totpCode: "" });
+    }
+  }
+
+  async function enableTwoFactor(event: FormEvent) {
+    event.preventDefault();
+    if (!setup) return;
+    const payload = await action(
+      { action: "2fa-enable", secret: setup.secret, totpCode: setupCode, currentPassword: setupPassword },
+      "两步验证已开启，请妥善保存下方恢复码",
+    );
+    if (payload) {
+      setSetup(null);
+      setSetupCode("");
+      setSetupPassword("");
+    }
+  }
+
+  async function submitTwoFactorAction(event: FormEvent) {
+    event.preventDefault();
+    if (!twoFactorAction) return;
+    const isDisable = twoFactorAction === "disable";
+    const payload = await action(
+      {
+        action: isDisable ? "2fa-disable" : "recovery-regenerate",
+        currentPassword: twoFactorAuth.currentPassword,
+        totpCode: twoFactorAuth.totpCode,
+      },
+      isDisable ? "两步验证已关闭" : "已重新生成备用恢复码",
+    );
+    if (payload) {
+      setTwoFactorAction(null);
+      setTwoFactorAuth({ currentPassword: "", totpCode: "" });
+    }
+  }
+
   async function bindBangumi() {
     setBusy(true);
     setBangumiError(false);
-    setBangumiMessage("正在验证 Access Token…");
+    setBangumiMessage("正在验证 Access Token...");
     try {
       await apiRequest("/api/bangumi/account", {
         method: "POST",
@@ -164,10 +247,10 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
       });
       const refreshed = await apiRequest("/api/bangumi/account", { cache: "no-store" });
       const account = (refreshed.account || null) as BangumiBinding | null;
-      if (!account) throw new Error("Token 已验证，但未读取到保存后的账号状态");
+      if (!account) throw new Error("令牌已验证，但未读取到保存后的账号状态");
       setBangumi(account);
       setBangumiToken("");
-      setBangumiMessage(`绑定成功：${account.username}`);
+      setBangumiMessage(`已绑定账号：${account.username}`);
     } catch (error) {
       setBangumiError(true);
       setBangumiMessage(error instanceof Error ? error.message : "绑定失败");
@@ -177,10 +260,10 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
   }
 
   async function syncBangumiAccount() {
-    if (bangumiSyncDirection === "push" && !window.confirm("将月下集中由 Bangumi 管理的条目状态、评分、标签和备注写入 Bangumi；动画进度只补记已看章节，不会取消远端记录。确认继续？")) return;
+    if (bangumiSyncDirection === "push" && !window.confirm("将月下集中由 Bangumi 管理的条目状态、评分、标签和备注同步到 Bangumi；动画进度仅补记已看章节，不会取消远端记录。确认继续？")) return;
     setBusy(true);
     setBangumiError(false);
-    setBangumiMessage(bangumiSyncDirection === "pull" ? "正在从 Bangumi 导入收藏…" : "正在同步月下集收藏到 Bangumi…");
+    setBangumiMessage(bangumiSyncDirection === "pull" ? "正在从 Bangumi 导入收藏..." : "正在同步月下集收藏到 Bangumi...");
     try {
       const payload = await apiRequest("/api/bangumi/account/sync", {
         method: "POST",
@@ -190,7 +273,7 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
       const refreshed = await apiRequest("/api/bangumi/account", { cache: "no-store" });
       setBangumi((refreshed.account || null) as BangumiBinding | null);
       const firstError = Array.isArray(payload.errors) && payload.errors[0] && typeof payload.errors[0] === "object" ? String((payload.errors[0] as { error?: unknown }).error || "") : "";
-      setBangumiMessage(`${bangumiSyncDirection === "pull" ? "导入" : "写入"}完成：成功 ${String(payload.synced ?? 0)} 条${payload.failed ? `，失败 ${String(payload.failed)} 条${firstError ? `（${firstError}）` : ""}` : ""}`);
+      setBangumiMessage(`${bangumiSyncDirection === "pull" ? "导入" : "同步"}完成：成功 ${String(payload.synced ?? 0)} 条${payload.failed ? `，失败 ${String(payload.failed)} 条${firstError ? `（${firstError}）` : ""}` : ""}`);
     } catch (error) {
       setBangumiError(true);
       setBangumiMessage(error instanceof Error ? error.message : "同步失败");
@@ -200,14 +283,14 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
   }
 
   async function unbindBangumi() {
-    if (!window.confirm("解绑后不会删除已有媒体，确认继续？")) return;
+    if (!window.confirm("解除绑定后不会删除已有媒体记录，确认继续？")) return;
     setBusy(true);
     setBangumiError(false);
-    setBangumiMessage("正在解绑…");
+    setBangumiMessage("正在解除绑定...");
     try {
       await apiRequest("/api/bangumi/account", { method: "DELETE" });
       setBangumi(null);
-      setBangumiMessage("账号已解绑，已有媒体记录保留");
+      setBangumiMessage("已解除 Bangumi 绑定，原有媒体记录已保留");
     } catch (error) {
       setBangumiError(true);
       setBangumiMessage(error instanceof Error ? error.message : "解绑失败");
@@ -219,7 +302,7 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
   async function bindAnimeSchedule() {
     setBusy(true);
     setAnimeScheduleError(false);
-    setAnimeScheduleMessage("正在验证 Application Token…");
+    setAnimeScheduleMessage("正在验证 Application Token...");
     try {
       const payload = await apiRequest("/api/integrations/animeschedule", {
         method: "POST",
@@ -231,120 +314,194 @@ export function SecurityPanel({ embedded = false, onClose }: { embedded?: boolea
       setAnimeScheduleMessage("AnimeSchedule 放送源已连接");
     } catch (error) {
       setAnimeScheduleError(true);
-      setAnimeScheduleMessage(error instanceof Error ? error.message : "绑定失败");
+      setAnimeScheduleMessage(error instanceof Error ? error.message : "连接失败");
     } finally {
       setBusy(false);
     }
   }
 
   async function unbindAnimeSchedule() {
-    if (!window.confirm("确认移除 AnimeSchedule 设置页 Token 吗？")) return;
+    if (!window.confirm("确认移除当前保存的 AnimeSchedule 令牌吗？")) return;
     setBusy(true);
     setAnimeScheduleError(false);
     try {
       const payload = await apiRequest("/api/integrations/animeschedule", { method: "DELETE" });
       setAnimeSchedule(payload as unknown as AnimeScheduleBinding);
-      setAnimeScheduleMessage(payload.configured ? "已恢复使用 Worker 环境 Token" : "AnimeSchedule 已解绑");
+      setAnimeScheduleMessage(payload.configured ? "已切回服务端环境变量令牌" : "已解除 AnimeSchedule 连接");
     } catch (error) {
       setAnimeScheduleError(true);
-      setAnimeScheduleMessage(error instanceof Error ? error.message : "解绑失败");
+      setAnimeScheduleMessage(error instanceof Error ? error.message : "移除失败");
     } finally {
       setBusy(false);
     }
   }
 
-  async function passwordSubmit(event: FormEvent) {
-    event.preventDefault();
-    await action({ action: "password", ...passwords, revokeOtherSessions: false });
-    setPasswords({ currentPassword: "", newPassword: "", totpCode: "" });
-  }
-
-  const leave = () => embedded ? onClose?.() : router.push("/");
+  const mustChange = data.account.mustChangePassword;
+  const canClose = ready && !mustChange && !busy;
   const logout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.replace("/login");
+    setBusy(true);
+    setMessage("");
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST" });
+      window.location.replace("/login");
+    } catch (error) {
+      setMessageTone("error");
+      setMessage(error instanceof TypeError ? "退出登录失败，请检查网络后重试。" : error instanceof Error ? error.message : "退出登录失败，请重试。");
+      setBusy(false);
+    }
   };
 
-  return <section className={`security-panel ${embedded ? "embedded" : "standalone"}`} aria-busy={!ready}>
+  return <div className="overlay security-overlay" onPointerDown={(event) => {
+    if (canClose && event.target === event.currentTarget) onClose();
+  }}><div className="security-modal" role="dialog" aria-modal="true" aria-label="账号与安全">
+    <section className="security-panel embedded" aria-busy={!ready && !loadError}>
     <header className="security-panel-header">
-      <button className="security-back" onClick={leave}>{embedded ? "← 返回设置" : "← 返回月下集"}</button>
-      <div><p>{embedded ? "管理员设置" : "月下集"}</p><h1>账户安全</h1></div>
-      {embedded ? <button className="security-close" onClick={onClose} aria-label="关闭账户安全">×</button> : <button className="security-back" onClick={logout}>注销</button>}
+      <button type="button" className="security-back" onClick={onClose} disabled={!canClose}>← 返回设置</button>
+      <div><p>管理员设置</p><h1>账号与安全</h1></div>
+      <div className="security-header-actions">
+        <button type="button" className="security-logout" onClick={logout} disabled={busy}>退出登录</button>
+        <button type="button" className="security-close" onClick={onClose} disabled={!canClose} aria-label="关闭账号与安全">×</button>
+      </div>
     </header>
-    <div className={`security-panel-progress ${ready ? "ready" : ""}`} aria-hidden="true" />
+    <div className={`security-panel-progress ${ready || loadError ? "ready" : ""}`} aria-hidden="true" />
+    {mustChange && <div className="security-force-banner" role="alert">当前正在使用一次性临时密码，请先在「账号与密码」中更新密码后再关闭此窗口。</div>}
+    {message && <div className="security-toast" data-tone={messageTone} role="status" aria-live="polite"><span>{message}</span><button type="button" onClick={() => setMessage("")} aria-label="关闭提示">×</button></div>}
+
+    {loadError && <div className="security-toast" data-tone="error" role="alert">
+      <span>{loadError}</span>
+      <button type="button" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新读取</button>
+    </div>}
     <div className="security-grid">
-      <div className="security-column">
       <section className="security-card account-security-card">
-        <div className="security-card-title"><div><h2>账户</h2><p>用户名与登录密码</p></div><span>管理员</span></div>
-        <label>用户名<input value={username} disabled={!ready || busy} onChange={(event) => setUsername(event.target.value)} /></label>
-        <button className="auth-primary" disabled={!ready || busy} onClick={() => action({ action: "username", username, currentPassword: window.prompt("请输入当前密码") || "", totpCode: window.prompt("如已开启 2FA，请输入验证码") || "" })}>保存用户名</button>
+        <div className="security-card-title"><div><h2>账号与密码</h2><p>管理管理员登录凭据</p></div><span>管理员</span></div>
+        <div className="security-subblock">
+          <label>管理员用户名<input value={username} disabled={!ready || busy} onChange={(event) => setUsername(event.target.value)} /></label>
+          {!usernameConfirmOpen ? (
+            <button
+              type="button"
+              className="auth-primary"
+              disabled={!ready || busy || !username.trim() || username.trim() === data.account.username}
+              onClick={() => setUsernameConfirmOpen(true)}
+            >保存用户名</button>
+          ) : (
+            <form className="security-inline-confirm" onSubmit={submitUsername}>
+              <small>修改用户名需要验证当前身份</small>
+              <label>当前密码<input type="password" value={usernameAuth.currentPassword} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, currentPassword: event.target.value })} required /></label>
+              {data.account.twoFactorEnabled && <label>两步验证码<input value={usernameAuth.totpCode} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
+              <div className="security-inline-actions">
+                <button type="submit" className="auth-primary" disabled={busy}>确认保存</button>
+                <button type="button" className="auth-link" disabled={busy} onClick={() => { setUsernameConfirmOpen(false); setUsernameAuth({ currentPassword: "", totpCode: "" }); }}>取消</button>
+              </div>
+            </form>
+          )}
+        </div>
         <form onSubmit={passwordSubmit}>
-          <h3>修改密码</h3>
+          <h3>更新登录密码</h3>
           <label>当前密码<input type="password" value={passwords.currentPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, currentPassword: event.target.value })} required /></label>
           <label>新密码（至少 12 位）<input type="password" value={passwords.newPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, newPassword: event.target.value })} required /></label>
-          {data.account.twoFactorEnabled && <label>TOTP 验证码<input value={passwords.totpCode} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })} inputMode="numeric" required /></label>}
-          <button className="auth-primary" disabled={!ready || busy}>修改密码</button>
+          {data.account.twoFactorEnabled && <label>两步验证码<input value={passwords.totpCode} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
+          <button type="submit" className="auth-primary" disabled={!ready || busy}>更新密码</button>
         </form>
       </section>
 
-      <section className="security-card integration-card">
-        <div className="security-card-title"><div><h2>MCP 连接器</h2><p>获取 AI 客户端接入地址、查看权限或撤销连接</p></div></div>
+      <section className="security-card twofa-card compact-security-card">
+        <div className="security-card-title"><div><h2>两步验证（2FA）</h2><p>验证器动态口令与备用恢复码</p></div><span className={data.account.twoFactorEnabled ? "enabled" : ""}>{data.account.twoFactorEnabled ? "已开启" : "未开启"}</span></div>
+        {!data.account.twoFactorEnabled ? (
+          !setup ? (
+            <>
+              <p>开启后，每次新设备登录除密码外还需输入验证器 6 位动态口令，系统同时生成一次性备用恢复码。</p>
+              <button type="button" className="auth-primary" disabled={!ready || busy} onClick={async () => { const payload = await action({ action: "2fa-start" }, "已生成验证器密钥，请完成绑定"); if (payload) setSetup({ secret: String(payload.secret), otpauthUri: String(payload.otpauthUri) }); }}>开启两步验证</button>
+            </>
+          ) : (
+            <form className="totp-setup" onSubmit={enableTwoFactor}>
+              <p>请在验证器应用中添加以下密钥，并输入当前生成的 6 位验证码与登录密码完成启用：</p>
+              <code>{setup.secret}</code>
+              <label>6 位验证码<input inputMode="numeric" placeholder="输入验证器 6 位数字" value={setupCode} onChange={(event) => setSetupCode(event.target.value)} required /></label>
+              <label>当前密码<input type="password" placeholder="验证管理员身份" value={setupPassword} onChange={(event) => setSetupPassword(event.target.value)} required /></label>
+              <div className="security-inline-actions">
+                <button type="submit" className="auth-primary" disabled={busy}>确认开启</button>
+                <button type="button" className="auth-link" disabled={busy} onClick={() => { setSetup(null); setSetupCode(""); setSetupPassword(""); }}>取消</button>
+              </div>
+            </form>
+          )
+        ) : (
+          <>
+            <p>两步验证保护中。更换设备或丢失恢复码时，可在此重新生成备用恢复码或关闭验证。</p>
+            {!twoFactorAction ? (
+              <div className="security-inline-actions">
+                <button type="button" className="auth-link" disabled={busy} onClick={() => setTwoFactorAction("regenerate")}>重新生成恢复码</button>
+                <button type="button" className="auth-link danger-link" disabled={busy} onClick={() => setTwoFactorAction("disable")}>关闭两步验证</button>
+              </div>
+            ) : (
+              <form className="security-inline-confirm" onSubmit={submitTwoFactorAction}>
+                <small>{twoFactorAction === "disable" ? "关闭两步验证需要核验当前密码与动态口令" : "重新生成后，旧的备用恢复码将立即失效"}</small>
+                <label>当前密码<input type="password" value={twoFactorAuth.currentPassword} disabled={busy} onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, currentPassword: event.target.value })} required /></label>
+                <label>两步验证码<input inputMode="numeric" placeholder="6 位动态口令" value={twoFactorAuth.totpCode} disabled={busy} onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, totpCode: event.target.value })} required /></label>
+                <div className="security-inline-actions">
+                  <button type="submit" className="auth-primary" disabled={busy}>{twoFactorAction === "disable" ? "确认关闭" : "确认生成"}</button>
+                  <button type="button" className="auth-link" disabled={busy} onClick={() => { setTwoFactorAction(null); setTwoFactorAuth({ currentPassword: "", totpCode: "" }); }}>取消</button>
+                </div>
+              </form>
+            )}
+          </>
+        )}
+        {backupCodes.length > 0 && <div className="backup-codes"><b>备用恢复码（仅显示本次，请立即妥善保存）</b><code>{backupCodes.join("\n")}</code></div>}
+      </section>
+
+      <section className="security-card integration-card bangumi-card">
+        <div className="security-card-title"><div><h2>Bangumi 同步</h2><p>双向同步收藏状态、评分与进度</p></div><span className={bangumi ? "enabled" : ""}>{bangumi ? "已绑定" : "未绑定"}</span></div>
+        <p>Access Token 仅在服务端加密存储。<a href="https://next.bgm.tv/demo/access-token" target="_blank" rel="noreferrer">前往创建令牌 ↗</a></p>
+        <div className="security-form-row">
+          <label>Access Token<input type="password" value={bangumiToken} onChange={(event) => setBangumiToken(event.target.value)} placeholder="粘贴 Bangumi Access Token" autoComplete="off" /></label>
+          <label>令牌有效期<select value={bangumiValidityDays} onChange={(event) => setBangumiValidityDays(Number(event.target.value))}>{tokenValidityOptions.map((days) => <option key={days} value={days}>{days} 天</option>)}</select></label>
+        </div>
+        <small className="security-hint">有效期请与在 Bangumi 创建令牌时选择的时长一致</small>
+        <button type="button" className="auth-primary" disabled={busy || !bangumiToken.trim()} onClick={bindBangumi}>{busy ? "处理中…" : bangumi ? "更新令牌" : "保存并绑定"}</button>
+        {bangumiMessage && <p className={`bangumi-binding-message ${bangumiError ? "error" : "success"}`} role="status" aria-live="polite">{bangumiMessage}</p>}
+        {bangumi ? <div className="bangumi-binding-status"><b>{bangumi.username}</b><span>用户 ID：{bangumi.bangumiUserId}</span><strong className={bangumi.tokenExpiresAt && new Date(bangumi.tokenExpiresAt).getTime() <= now ? "expired" : ""}>{expiryCountdown(bangumi.tokenExpiresAt, now)}</strong><span>上次同步：{bangumi.lastSyncAt ? new Date(bangumi.lastSyncAt).toLocaleString("zh-CN") : "尚未同步"}</span><div className="bangumi-sync-direction" role="group" aria-label="Bangumi 同步方向"><button type="button" className={bangumiSyncDirection === "pull" ? "active" : ""} onClick={() => setBangumiSyncDirection("pull")}>↓ 从 Bangumi 导入</button><button type="button" className={bangumiSyncDirection === "push" ? "active" : ""} onClick={() => setBangumiSyncDirection("push")}>↑ 同步到 Bangumi</button></div><button type="button" className="auth-primary" disabled={busy} onClick={syncBangumiAccount}>{busy ? "同步中…" : bangumiSyncDirection === "pull" ? "立即导入收藏" : "立即同步到 Bangumi"}</button><button type="button" className="auth-link" disabled={busy} onClick={unbindBangumi}>解除绑定（保留本地媒体）</button></div> : null}
+      </section>
+
+      <section className="security-card integration-card anime-schedule-card">
+        <div className="security-card-title"><div><h2>AnimeSchedule</h2><p>补充精确放送时间</p></div><span className={animeSchedule?.configured ? "enabled" : ""}>{animeSchedule?.configured ? "已连接" : "未配置"}</span></div>
+        <p>通过官方 v3 接口获取更准确的剧集放送时间。<a href="https://animeschedule.net/" target="_blank" rel="noreferrer">前往获取令牌 ↗</a></p>
+        <label>Application Token<input type="password" value={animeScheduleToken} onChange={(event) => setAnimeScheduleToken(event.target.value)} placeholder="粘贴 AnimeSchedule Application Token" autoComplete="off" /></label>
+        <button type="button" className="auth-primary" disabled={busy || !animeScheduleToken.trim()} onClick={bindAnimeSchedule}>{busy ? "处理中…" : animeSchedule?.configured ? "更新令牌" : "保存并连接"}</button>
+        {animeScheduleMessage && <p className={`bangumi-binding-message ${animeScheduleError ? "error" : "success"}`} role="status" aria-live="polite">{animeScheduleMessage}</p>}
+        {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与安全设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <button type="button" className="auth-link" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</button>}</div>}
+      </section>
+
+      <section className="security-card integration-card mcp-card">
+        <div className="security-card-title"><div><h2>MCP 连接器</h2><p>为 AI 客户端提供接入地址与授权管理</p></div></div>
+        <p>支持将月下集作为 MCP 服务接入兼容的 AI 客户端，按需授予读写权限或随时撤销授权。</p>
         <div className="security-inline-actions">
           <button className="auth-link" type="button" onClick={async () => {
             try {
               await navigator.clipboard.writeText(new URL("/mcp", window.location.origin).href);
-              setMcpCopyMessage("已复制服务器地址");
+              setMcpCopyMessage("已复制 MCP 接入地址");
             } catch {
-              setMcpCopyMessage("请打开「配置与管理连接」手动复制服务器地址。");
+              setMcpCopyMessage("复制失败，请前往「管理客户端连接」手动复制。");
             }
-          }}>复制服务器地址</button>
-          <a className="auth-link" href="/connect/chatgpt/manage">配置与管理连接 →</a>
+          }}>复制接入地址</button>
+          <a className="auth-link" href="/connect/chatgpt/manage">管理客户端连接 →</a>
         </div>
-        <small role="status" className="security-hint">{mcpCopyMessage}</small>
+        {mcpCopyMessage && <small role="status" className="security-hint">{mcpCopyMessage}</small>}
       </section>
 
-      <section className="security-card integration-card bangumi-card">
-        <div className="security-card-title"><div><h2>Bangumi 账号</h2><p>收藏与进度双向同步</p></div><span className={bangumi ? "enabled" : ""}>{bangumi ? "已绑定" : "未绑定"}</span></div>
-        <p>Access Token 仅在 Worker 内加密保存。<a href="https://next.bgm.tv/demo/access-token" target="_blank" rel="noreferrer">创建令牌 ↗</a></p>
-        <div className="security-form-row"><label>Access Token<input type="password" value={bangumiToken} onChange={(event) => setBangumiToken(event.target.value)} placeholder="粘贴 Bangumi Access Token" autoComplete="off" /></label><label>令牌有效期<select value={bangumiValidityDays} onChange={(event) => setBangumiValidityDays(Number(event.target.value))}>{tokenValidityOptions.map((days) => <option key={days} value={days}>{days} 天</option>)}</select></label></div>
-        <small className="security-hint">有效期需与 Bangumi 创建令牌时的选项一致</small>
-        <button className="auth-primary" disabled={busy || !bangumiToken.trim()} onClick={bindBangumi}>{busy ? "处理中…" : bangumi ? "更新绑定" : "绑定账号"}</button>
-        {bangumiMessage && <p className={`bangumi-binding-message ${bangumiError ? "error" : "success"}`} role="status" aria-live="polite">{bangumiMessage}</p>}
-        {bangumi ? <div className="bangumi-binding-status"><b>{bangumi.username}</b><span>用户 ID：{bangumi.bangumiUserId}</span><strong className={bangumi.tokenExpiresAt && new Date(bangumi.tokenExpiresAt).getTime() <= now ? "expired" : ""}>{expiryCountdown(bangumi.tokenExpiresAt, now)}</strong><span>最后同步：{bangumi.lastSyncAt ? new Date(bangumi.lastSyncAt).toLocaleString("zh-CN") : "尚未同步"}</span><div className="bangumi-sync-direction" role="group" aria-label="Bangumi 同步方向"><button className={bangumiSyncDirection === "pull" ? "active" : ""} onClick={() => setBangumiSyncDirection("pull")}>↓ 从 Bangumi 导入</button><button className={bangumiSyncDirection === "push" ? "active" : ""} onClick={() => setBangumiSyncDirection("push")}>↑ 同步到 Bangumi</button></div><button className="auth-primary" disabled={busy} onClick={syncBangumiAccount}>{busy ? "同步中…" : bangumiSyncDirection === "pull" ? "开始导入收藏" : "开始写入 Bangumi"}</button><button className="auth-link" disabled={busy} onClick={unbindBangumi}>解绑账号（不删除媒体）</button></div> : null}
-      </section>
       <section className="security-card integration-card anilist-card">
-        <div className="security-card-title"><div><h2>AniList</h2><p>放送时间与封面补充</p></div><span className={aniListStatus?.ok ? "enabled" : ""}>{aniListStatus ? (aniListStatus.ok ? "已启用" : aniListStatus.status || "异常") : "检查中"}</span></div>
-        <p>使用 AniList 公共 GraphQL API，不需要单独配置令牌。用于补充下一集时间、集数和封面，不会修改你的收藏。</p>
-        <div className="bangumi-binding-status anilist-status"><span>接口状态：{aniListStatus ? (aniListStatus.ok ? "正常" : aniListStatus.status || "异常") : "检测中"}</span><span>最近检查：{aniListStatus?.checkedAt ? new Date(aniListStatus.checkedAt).toLocaleString("zh-CN") : "—"}</span>{typeof aniListStatus?.latency === "number" && <span>响应：{aniListStatus.latency} ms</span>}</div>
-        <div className="anilist-card-actions"><a className="auth-link" href="https://docs.anilist.co/" target="_blank" rel="noreferrer">查看 API 文档 ↗</a></div>
-      </section>
-      </div>
-
-      <div className="security-column">
-      <section className="security-card compact-security-card">
-        <div className="security-card-title"><div><h2>二次验证</h2><p>验证器与恢复码</p></div><span className={data.account.twoFactorEnabled ? "enabled" : ""}>{data.account.twoFactorEnabled ? "已开启" : "未开启"}</span></div>
-        {!data.account.twoFactorEnabled ? <>{!setup ? <button className="auth-primary" disabled={!ready || busy} onClick={async () => { const payload = await action({ action: "2fa-start" }); if (payload) setSetup({ secret: String(payload.secret), otpauthUri: String(payload.otpauthUri) }); }}>开启 2FA</button> : <div className="totp-setup"><p>在验证器中添加以下密钥：</p><code>{setup.secret}</code><input placeholder="输入 6 位验证码" value={setupCode} onChange={(event) => setSetupCode(event.target.value)} /><button className="auth-primary" onClick={() => action({ action: "2fa-enable", secret: setup.secret, totpCode: setupCode, currentPassword: window.prompt("请输入当前密码") || "" })}>确认开启</button></div>}</> : <div className="security-inline-actions"><button className="auth-link" onClick={() => action({ action: "2fa-disable", currentPassword: window.prompt("请输入当前密码") || "", totpCode: window.prompt("请输入当前 TOTP") || "" })}>关闭 2FA</button><button className="auth-link" onClick={() => action({ action: "recovery-regenerate", currentPassword: window.prompt("请输入当前密码") || "", totpCode: window.prompt("请输入当前 TOTP") || "" })}>重新生成恢复码</button></div>}
-        {backupCodes.length > 0 && <div className="backup-codes"><b>恢复码（只显示这一次）</b><code>{backupCodes.join("\n")}</code></div>}
+        <div className="security-card-title"><div><h2>AniList 状态</h2><p>公共接口补充放送时间与封面</p></div><span className={aniListStatus?.ok ? "enabled" : ""}>{aniListStatus ? (aniListStatus.ok ? "正常" : aniListStatus.status || "异常") : "检测中"}</span></div>
+        <p>使用 AniList 公共 GraphQL 接口，无需额外配置令牌；仅用于补充下一集时间、集数与封面，不会修改你的收藏。</p>
+        <div className="bangumi-binding-status anilist-status"><span>接口状态：{aniListStatus ? (aniListStatus.ok ? "连接正常" : aniListStatus.status || "异常") : "检测中"}</span><span>最近检查：{aniListStatus?.checkedAt ? new Date(aniListStatus.checkedAt).toLocaleString("zh-CN") : "-"}</span>{typeof aniListStatus?.latency === "number" && <span>响应延迟：{aniListStatus.latency} ms</span>}</div>
+        <div className="anilist-card-actions"><a className="auth-link" href="https://docs.anilist.co/" target="_blank" rel="noreferrer">查看接口文档 ↗</a></div>
       </section>
 
-      <section className="security-card integration-card anime-schedule-card">
-        <div className="security-card-title"><div><h2>AnimeSchedule</h2><p>精确放送时间来源</p></div><span className={animeSchedule?.configured ? "enabled" : ""}>{animeSchedule?.configured ? "已连接" : "未配置"}</span></div>
-        <p>使用官方 v3 API 补充放送时间。<a href="https://animeschedule.net/users/KONEHENTAI/settings/api" target="_blank" rel="noreferrer">获取 Application Token ↗</a></p>
-        <label>Application Token<input type="password" value={animeScheduleToken} onChange={(event) => setAnimeScheduleToken(event.target.value)} placeholder="粘贴 AnimeSchedule Application Token" autoComplete="off" /></label>
-        <button className="auth-primary" disabled={busy || !animeScheduleToken.trim()} onClick={bindAnimeSchedule}>{busy ? "处理中…" : animeSchedule?.configured ? "更新连接" : "连接放送源"}</button>
-        {animeScheduleMessage && <p className={`bangumi-binding-message ${animeScheduleError ? "error" : "success"}`} role="status" aria-live="polite">{animeScheduleMessage}</p>}
-        {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账户安全设置" : "Worker 环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <button className="auth-link" disabled={busy} onClick={unbindAnimeSchedule}>移除设置页 Token</button>}</div>}
-      </section>
-      {/* 备份组件挂载点（可拆）：删掉下面这一行与 backup-panel.tsx，核心不受影响。 */}
+      {/* 备份组件挂载点（可拆）：删掉下面这一行与 backup-panel.tsx，核心不受影响。*/}
       <BackupPanel />
-      </div>
 
       <section className="security-card security-sessions-card">
-        <div className="security-card-title"><div><h2>登录设备</h2><p>会话期限与设备管理</p></div><span>{data.sessions.length} 台</span></div>
-        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) })}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button className="auth-link danger-link" disabled={!ready || busy} onClick={() => action({ action: "session-delete-all" })}>注销所有设备</button></div>
-        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "登录设备")}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 到期 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="自定义设备名称" aria-label={`${session.current ? "当前" : "登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft })}>保存</button><button className="auth-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id })}>注销</button></div></div>; })}</div>
+        <div className="security-card-title"><div><h2>登录设备与会话</h2><p>管理登录有效期与已登录终端</p></div><span>{data.sessions.length} 台</span></div>
+        <div className="session-duration-row"><label>登录保持时间<select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>{data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}</select></label><button type="button" className="auth-link danger-link" disabled={!ready || busy} onClick={() => { if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) action({ action: "session-delete-all" }, "已注销所有登录设备", "/login"); }}>全部退出</button></div>
+        <div className="session-list">{data.sessions.map((session) => { const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? ""; return <div className="session-row" key={session.id}><b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b><span>{session.userAgent || "未知浏览器"}</span><small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small><div className="session-row-actions"><input className="session-device-name" value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} /><button type="button" className="auth-link" disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</button><button type="button" className="auth-link danger-link" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</button></div></div>; })}</div>
       </section>
     </div>
-    {message && <p className="security-message" role="status">{message}</p>}
-  </section>;
+  </section></div></div>;
 }

@@ -212,7 +212,7 @@ async function admin(request: Request): Promise<BrowserSession | Response> {
   const current = await getAdminSession(request);
   const url = new URL(request.url);
   if (!current) return redirect(new URL(`/login?next=${encodeURIComponent(url.pathname + url.search)}`, url));
-  if (current.account.mustChangePassword) return redirect(new URL("/settings/security?force=1", url));
+  if (current.account.mustChangePassword) return redirect(new URL("/?security=1&force=1", url));
   return current;
 }
 

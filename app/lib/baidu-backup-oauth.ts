@@ -28,7 +28,8 @@ function failure(error: string, status: number) {
 }
 type Stage = "pending_read" | "exchange" | "invalid_client" | "invalid_grant" | "token_response" | "save";
 function returnToSettings(request: Request, result: "success" | "cancelled" | "invalid" | Stage) {
-  const target = new URL("/settings/security", request.url);
+  const target = new URL("/", request.url);
+  target.searchParams.set("security", "1");
   target.searchParams.set("baidu", result);
   target.hash = "backup-cloud";
   return new Response(null, { status: 303, headers: { ...headers, location: target.href } });

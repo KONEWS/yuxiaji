@@ -59,6 +59,7 @@ export function BackupPanel() {
   const previewId = useId();
   const jsonInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
+  const callbackNotice = useRef<HTMLParagraphElement>(null);
   const previewRegion = useRef<HTMLDivElement>(null);
   const operation = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -130,7 +131,11 @@ export function BackupPanel() {
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setProviderMessage("暂时无法读取网盘连接状态。");
+        if (controller.signal.aborted) return;
+        setProviderMessage("暂时无法读取网盘连接状态。");
+        if (new URL(window.location.href).searchParams.has("baidu")) {
+          setBaiduResult("暂时无法核对百度授权结果，请刷新后重试。");
+        }
       });
     return () => {
       mounted.current = false;
@@ -138,6 +143,10 @@ export function BackupPanel() {
       operation.current?.abort();
     };
   }, [receiveArchives]);
+
+  useEffect(() => {
+    if (baiduResult) callbackNotice.current?.scrollIntoView({ block: "center" });
+  }, [baiduResult]);
 
   useEffect(() => {
     if (restorePreview) previewRegion.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -544,7 +553,7 @@ export function BackupPanel() {
           <p>本站完整备份与网盘中的原图归档分别保存。</p>
           {providerMessage && <p>{providerMessage}</p>}
           {!providerMessage && providers.length === 0 && <p>暂无可用的网盘连接。</p>}
-          {baiduResult && <p className="backup-small-note" role="status">{baiduResult}</p>}
+          {baiduResult && <p ref={callbackNotice} className="backup-small-note" role="status">{baiduResult}</p>}
           {providers.map((provider) => <div key={provider.id} className="backup-details-body">
             <div className="backup-provider">
               <b>{provider.label}</b><span>{provider.id === "baidu" ? provider.configured ? provider.authorizationExpired ? "授权已过期" : "已授权" : "未授权" : provider.configured ? "已连接" : "未连接"}</span>
