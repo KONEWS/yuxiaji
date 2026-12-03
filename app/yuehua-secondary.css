@@ -56,7 +56,7 @@
   .category-name-editor button, .category-add-inline button, .tag-manager-actions button, .detail-storage-add,
   .detail-storage-editor-actions button, .detail-storage-body > article a, .detail-storage-body > article button,
   .calendar-row-actions button, .calendar-source-actions button, .calendar-custom-actions button,
-  .calendar-list-row > button, .calendar-grid article button, .security-inline-actions .auth-link, .anilist-card-actions .auth-link,
+  .calendar-list-row > button, .calendar-grid article button, .anilist-card-actions .auth-link,
   .auth-primary, .security-close, .add-search > button) {
   border-radius: 999px; border-color: var(--control-border); background: var(--control-surface);
   box-shadow: var(--control-shadow);

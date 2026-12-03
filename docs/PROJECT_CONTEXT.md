@@ -222,7 +222,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 ## 12. 共用组件与操作恢复
 
-- 共用组件：`app/components/tracker/ui.tsx` 提供 `ActionButton`、`DialogHeading`、`DialogActions`、`SegmentedControl`。已用于媒体/藏品编辑、合集与子类型管理、设置、同步窗口、连通性窗口和日历中的对应控件。控件保留原生按钮行为、关闭可访问名称、禁用状态与 `aria-pressed`。
+- 共用组件：`app/components/tracker/ui.tsx` 提供 `ActionButton`、`DialogHeading`、`DialogActions`、`SegmentedControl`。已用于媒体/藏品编辑、合集与子类型管理、设置、同步窗口、连通性窗口和日历中的对应控件。备份普通操作和下载链接共用同一按钮样式，解除绑定和确认恢复沿用危险操作样式。控件保留原生按钮行为、关闭可访问名称、禁用状态与 `aria-pressed`。
 - `app/yuehua-components.css` 集中按钮/危险操作/焦点/选中状态令牌，旧二级页面也消费相同令牌。原有 `YuehuaMotion` 继续管理选中高亮；没有新增轮询或自动加载收藏。
 - 迁移 `0026_agent_operation_recovery.sql` 仅为 `agent_operations` 增加 `request_hash`、`retry_safe`、`started_at`。历史行默认不能重跑，无摘要历史回执仍兼容重放。
 - 请求摘要包含方法、路径、排序后的查询参数、资源、操作、目标 ID 与规范化 JSON；只存 SHA-256。音乐封面以条目/标题/文件 ID 的摘要作为稳定文件身份，临时下载地址变化不使同一文件重试冲突。画廊上传包含文件 hash、来源及封面标记。超过 160 字符的键拒绝，不截断。
