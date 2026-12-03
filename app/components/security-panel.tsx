@@ -400,7 +400,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
 
     {loadError && <div className="security-toast" data-tone="error" role="alert">
       <span>{loadError}</span>
-      <button type="button" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新读取</button>
+      <ActionButton onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新读取</ActionButton>
     </div>}
     <div className="security-content">
     <div className="security-group account-group" hidden={!mustChange && tab !== "account"}>
@@ -422,7 +422,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
               {data.account.twoFactorEnabled && <label>两步验证码<input value={usernameAuth.totpCode} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
               <div className="security-inline-actions">
                 <ActionButton variant="primary" type="submit" disabled={busy}>确认保存</ActionButton>
-                <button type="button" className="auth-link" disabled={busy} onClick={() => { setUsernameConfirmOpen(false); setUsernameAuth({ currentPassword: "", totpCode: "" }); }}>取消</button>
+                <ActionButton disabled={busy} onClick={() => { setUsernameConfirmOpen(false); setUsernameAuth({ currentPassword: "", totpCode: "" }); }}>取消</ActionButton>
               </div>
             </form>
           )}
@@ -454,7 +454,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
               <label>当前密码<input type="password" placeholder="验证管理员身份" value={setupPassword} onChange={(event) => setSetupPassword(event.target.value)} required /></label>
               <div className="security-inline-actions">
                 <ActionButton variant="primary" type="submit" disabled={busy}>确认开启</ActionButton>
-                <button type="button" className="auth-link" disabled={busy} onClick={() => { setSetup(null); setSetupCode(""); setSetupPassword(""); }}>取消</button>
+                <ActionButton disabled={busy} onClick={() => { setSetup(null); setSetupCode(""); setSetupPassword(""); }}>取消</ActionButton>
               </div>
             </form>
           )
@@ -473,7 +473,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
                 <label>两步验证码<input inputMode="numeric" placeholder="6 位动态口令" value={twoFactorAuth.totpCode} disabled={busy} onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, totpCode: event.target.value })} required /></label>
                 <div className="security-inline-actions">
                   <ActionButton variant="primary" type="submit" disabled={busy}>{twoFactorAction === "disable" ? "确认关闭" : "确认生成"}</ActionButton>
-                  <button type="button" className="auth-link" disabled={busy} onClick={() => { setTwoFactorAction(null); setTwoFactorAuth({ currentPassword: "", totpCode: "" }); }}>取消</button>
+                  <ActionButton disabled={busy} onClick={() => { setTwoFactorAction(null); setTwoFactorAuth({ currentPassword: "", totpCode: "" }); }}>取消</ActionButton>
                 </div>
               </form>
             )}
@@ -533,7 +533,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         <small className="security-hint">有效期请与在 Bangumi 创建令牌时选择的时长一致</small>
         <ActionButton variant="primary" disabled={busy || !bangumiToken.trim()} onClick={bindBangumi}>{busy ? "处理中…" : bangumi ? "更新令牌" : "保存并绑定"}</ActionButton>
         {bangumiMessage && <p className={`bangumi-binding-message ${bangumiError ? "error" : "success"}`} role="status" aria-live="polite">{bangumiMessage}</p>}
-        {bangumi ? <div className="bangumi-binding-status"><b>{bangumi.username}</b><span>用户 ID：{bangumi.bangumiUserId}</span><strong className={bangumi.tokenExpiresAt && new Date(bangumi.tokenExpiresAt).getTime() <= now ? "expired" : ""}>{expiryCountdown(bangumi.tokenExpiresAt, now)}</strong><span>上次同步：{bangumi.lastSyncAt ? new Date(bangumi.lastSyncAt).toLocaleString("zh-CN") : "尚未同步"}</span><div className="bangumi-sync-direction" role="group" aria-label="Bangumi 同步方向"><button type="button" className={bangumiSyncDirection === "pull" ? "active" : ""} onClick={() => setBangumiSyncDirection("pull")}>↓ 从 Bangumi 导入</button><button type="button" className={bangumiSyncDirection === "push" ? "active" : ""} onClick={() => setBangumiSyncDirection("push")}>↑ 同步到 Bangumi</button></div><ActionButton variant="primary" disabled={busy} onClick={syncBangumiAccount}>{busy ? "同步中…" : bangumiSyncDirection === "pull" ? "立即导入收藏" : "立即同步到 Bangumi"}</ActionButton><button type="button" className="auth-link" disabled={busy} onClick={unbindBangumi}>解除绑定（保留本地媒体）</button></div> : null}
+        {bangumi ? <div className="bangumi-binding-status"><b>{bangumi.username}</b><span>用户 ID：{bangumi.bangumiUserId}</span><strong className={bangumi.tokenExpiresAt && new Date(bangumi.tokenExpiresAt).getTime() <= now ? "expired" : ""}>{expiryCountdown(bangumi.tokenExpiresAt, now)}</strong><span>上次同步：{bangumi.lastSyncAt ? new Date(bangumi.lastSyncAt).toLocaleString("zh-CN") : "尚未同步"}</span><div className="bangumi-sync-direction" role="group" aria-label="Bangumi 同步方向"><button type="button" className={bangumiSyncDirection === "pull" ? "active" : ""} onClick={() => setBangumiSyncDirection("pull")}>↓ 从 Bangumi 导入</button><button type="button" className={bangumiSyncDirection === "push" ? "active" : ""} onClick={() => setBangumiSyncDirection("push")}>↑ 同步到 Bangumi</button></div><ActionButton variant="primary" disabled={busy} onClick={syncBangumiAccount}>{busy ? "同步中…" : bangumiSyncDirection === "pull" ? "立即导入收藏" : "立即同步到 Bangumi"}</ActionButton><ActionButton variant="danger" disabled={busy} onClick={unbindBangumi}>解除绑定（保留本地媒体）</ActionButton></div> : null}
       </section>
 
       <section className="security-card integration-card anime-schedule-card">

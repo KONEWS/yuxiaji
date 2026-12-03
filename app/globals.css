@@ -772,8 +772,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .security-force-banner { flex: 0 0 auto; margin: 12px 22px 0; padding: 10px 14px; border: 1px solid color-mix(in srgb, #c9972e 38%, var(--line)); border-radius: 12px; background: color-mix(in srgb, #f5d887 22%, transparent); color: #7a5812; font-size: 12px; line-height: 1.5; font-weight: 600; }
 .security-toast { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 22px 0; padding: 10px 14px; border-radius: 12px; font-size: 12px; line-height: 1.45; font-weight: 600; border: 1px solid color-mix(in srgb, #4a9267 30%, var(--line)); background: color-mix(in srgb, #4a9267 10%, transparent); color: #316a49; }
 .security-toast[data-tone="error"] { border-color: color-mix(in srgb, var(--danger-ink, #b04e5a) 32%, var(--line)); background: var(--danger-surface, color-mix(in srgb, #b04e5a 10%, transparent)); color: var(--danger-ink, #a33f4c); }
-.security-toast > button { border: 0; background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; opacity: .75; }
-.security-toast > button:hover { opacity: 1; background: color-mix(in srgb, currentColor 10%, transparent); }
+.security-toast > button:not(.yuehua-button) { border: 0; background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; opacity: .75; }
+.security-toast > button:not(.yuehua-button):hover { opacity: 1; background: color-mix(in srgb, currentColor 10%, transparent); }
 .security-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "account twofa" "bangumi anime" "mcp anilist" "backup backup" "sessions sessions"; align-items: start; gap: 16px; padding: 18px 22px 28px; }
 .security-card { min-width: 0; display: grid; align-content: start; gap: 12px; border: 1px solid var(--glass-border, var(--line, #dfe5ec)); border-radius: 16px; background: var(--glass-inset, rgba(255,255,255,.68)); padding: 18px; }
 .security-card h2 { margin: 0; font-size: 15px; }
@@ -800,7 +800,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .anilist-card-actions { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 8px; }
 .anilist-card-actions .auth-link { min-height: 36px; display: grid; place-items: center; border: 1px solid var(--glass-border, var(--line, #dfe5ec)); border-radius: 10px; background: var(--control-surface, rgba(255,255,255,.55)); text-decoration: none; }
 .security-inline-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.security-inline-actions .auth-link { min-height: 36px; display: grid; place-items: center; border: 1px solid var(--glass-border, var(--line, #dfe5ec)); border-radius: 10px; background: var(--control-surface, rgba(255,255,255,.55)); text-decoration: none; }
 .totp-setup { display: grid; gap: 9px; }
 .security-form-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(110px, 1fr); gap: 9px; }
 .security-hint { color: var(--soft, #94a3b8); font-size: 10px; line-height: 1.45; }
@@ -874,10 +873,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-panel .backup-label { border-radius: 999px; padding: 4px 8px; background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-size: 10px; font-weight: 650; }
 .backup-panel .backup-meta { color: var(--muted); font-size: 10px; }
 .backup-panel .backup-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.backup-panel .backup-actions > button, .backup-panel .backup-row-actions > a, .backup-panel .backup-row-actions > button { min-height: 36px; font-size: 11px; }
-.backup-panel .backup-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 8px 12px; border: 1px solid var(--control-border, var(--line-strong)); border-radius: 11px; background: var(--control-surface, rgba(255,255,255,.7)); color: var(--ink); box-shadow: var(--control-shadow, inset 0 1px rgba(255,255,255,.7)); text-decoration: none; font-size: 11px; font-weight: 650; line-height: 1.4; transition: background .18s ease, box-shadow .18s ease; }
-.backup-panel .backup-secondary:hover:not(:disabled) { background: var(--control-selected, var(--tint)); }
-.backup-panel button:disabled { opacity: .55; cursor: wait; }
+.backup-panel .backup-switch:disabled { opacity: .55; cursor: not-allowed; }
 .backup-panel .backup-small-note { font-size: 10px; }
 .backup-panel .backup-schedule { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(120px, 160px); align-items: center; gap: 12px 18px; border: 1px solid var(--glass-border, var(--line)); border-radius: 14px; padding: 14px 16px; background: var(--glass-inset, rgba(255,255,255,.55)); }
 .backup-panel .backup-schedule-copy { display: grid; gap: 5px; }
@@ -906,7 +902,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-panel .backup-progress progress::-webkit-progress-value { border-radius: 999px; background: linear-gradient(90deg, var(--primary), var(--accent)); }
 .backup-panel .backup-progress progress::-moz-progress-bar { border-radius: 999px; background: linear-gradient(90deg, var(--primary), var(--accent)); }
 .backup-panel .backup-empty { padding: 16px 12px; border: 1px dashed var(--line-strong); border-radius: 12px; text-align: center; }
-.backup-panel .backup-show-all { justify-self: center; font-size: 11px; }
+.backup-panel .backup-show-all { justify-self: center; }
 .backup-panel .backup-restore-preview { display: grid; gap: 13px; padding: 16px; border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line)); border-radius: 14px; background: var(--glass-inset, var(--tint)); scroll-margin-block: 18px; }
 .backup-panel .backup-comparison { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; }
 .backup-panel .backup-comparison th, .backup-panel .backup-comparison td { padding: 7px 9px; border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent); text-align: right; font-variant-numeric: tabular-nums; }
@@ -925,9 +921,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-panel .backup-details-body { display: grid; gap: 12px; padding-top: 13px; }
 .backup-panel .backup-provider { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 11px; }
 .backup-panel .backup-provider > span { color: var(--muted); font-size: 10px; }
-.backup-panel .backup-provider .auth-link { margin-left: auto; font-size: 10px; }
+.backup-panel .backup-provider .yuehua-button { margin-inline-start: auto; }
 .backup-panel .backup-recovery-note { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 12px; border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line)); border-radius: 11px; background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.backup-panel .backup-recovery-note .auth-link { font-size: 11px; text-decoration: none; }
 .security-card.backup-panel .backup-notice { color: var(--muted); overflow-wrap: anywhere; }
 .security-card.backup-panel .backup-notice[data-tone="error"] { color: var(--danger-ink, #9b4355); }
 .security-card.backup-panel .backup-notice[data-tone="success"] { color: #386e55; }
@@ -942,9 +937,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (max-width: 420px) {
   .backup-panel .backup-heading { align-items: flex-start; flex-wrap: wrap; }
   .backup-panel .backup-primary-section, .backup-panel .backup-restore-preview { padding: 12px; }
-  .backup-panel .backup-actions > .yuehua-button, .backup-panel .backup-actions > .backup-secondary { flex: 1 1 125px; }
+  .backup-panel .backup-actions > .yuehua-button { flex: 1 1 125px; }
   .backup-panel .backup-details > summary small { font-size: 9px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .backup-panel .backup-switch, .backup-panel .backup-switch > span, .backup-panel .backup-secondary, .backup-panel .backup-details > summary::after { transition: none; }
+  .backup-panel .backup-switch, .backup-panel .backup-switch > span, .backup-panel .backup-details > summary::after { transition: none; }
 }

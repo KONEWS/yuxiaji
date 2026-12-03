@@ -50,8 +50,8 @@ function downloadJson(filename: string, value: unknown) {
 
 function BackupDownloads({ backup, busy, onRefresh }: { backup: ArchiveSummary; busy: boolean; onRefresh: () => void }) {
   const links = archiveDownloadLinks(backup);
-  if (!links.length) return <button type="button" className="auth-link" disabled={busy} onClick={onRefresh}>刷新下载信息</button>;
-  return <>{links.map((link) => <a className="backup-secondary" key={link.part} href={link.href} download>{link.label}</a>)}</>;
+  if (!links.length) return <ActionButton disabled={busy} onClick={onRefresh}>刷新下载信息</ActionButton>;
+  return <>{links.map((link) => <a className="yuehua-button" data-variant="neutral" key={link.part} href={link.href} download>{link.label}</a>)}</>;
 }
 
 /** All writes remain behind the authenticated backup APIs. */
@@ -441,8 +441,8 @@ export function BackupPanel() {
         <p>包含收藏、藏品、偏好设置、日历和本站保存的图片。外部图片和网盘内容保留地址，文件仍由原服务保存。</p>
         <div className="backup-actions">
           <ActionButton variant="primary" disabled={busy || !settings} onClick={createArchive}>创建完整备份</ActionButton>
-          <button type="button" className="backup-secondary" disabled={busy || !settings} onClick={() => zipInput.current?.click()}>上传 ZIP 备份</button>
-          <button type="button" className="auth-link" disabled={busy} onClick={refreshHistory}>刷新记录</button>
+          <ActionButton disabled={busy || !settings} onClick={() => zipInput.current?.click()}>上传 ZIP 备份</ActionButton>
+          <ActionButton disabled={busy} onClick={refreshHistory}>刷新记录</ActionButton>
           <input ref={zipInput} type="file" accept="application/zip,.zip" multiple hidden disabled={busy} aria-label="选择完整备份的全部 ZIP 文件"
             onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) uploadArchive(files); }} />
         </div>
@@ -489,19 +489,19 @@ export function BackupPanel() {
               <div className="backup-row-actions" style={backup.downloadParts > 1 ? { gridColumn: "1 / -1", justifyContent: "flex-start" } : undefined}>
                 {backup.status === "complete" && <>
                   <BackupDownloads backup={backup} busy={busy} onRefresh={refreshHistory} />
-                  <button type="button" className="auth-link" disabled={busy} onClick={() => previewRestore(backup)}>预览恢复</button>
+                  <ActionButton disabled={busy} onClick={() => previewRestore(backup)}>预览恢复</ActionButton>
                 </>}
-                {backup.status !== "complete" && <button type="button" className="backup-secondary" disabled={busy}
+                {backup.status !== "complete" && <ActionButton disabled={busy}
                   onClick={() => backup.kind === "uploaded" ? zipInput.current?.click() : resumeArchive(backup)}>
                   {backup.kind === "uploaded" ? "重新选择 ZIP 继续" : backup.status === "failed" ? "重试备份" : "继续备份"}
-                </button>}
+                </ActionButton>}
               </div>
             </article>
           ))}
         </div>
-        {backups.length > 5 && <button type="button" className="auth-link backup-show-all" onClick={() => setShowAll(!showAll)}>
+        {backups.length > 5 && <ActionButton className="backup-show-all" onClick={() => setShowAll(!showAll)}>
           {showAll ? "收起记录" : `查看全部 ${backups.length} 份备份`}
-        </button>}
+        </ActionButton>}
       </div>
 
       {restorePreview && <div className="backup-restore-preview" ref={previewRegion} role="region" aria-labelledby={previewId}>
@@ -516,7 +516,7 @@ export function BackupPanel() {
         </label>
         <div className="backup-actions">
           <ActionButton variant="danger" disabled={busy || !restoreConfirmed} onClick={restoreArchive}>确认恢复</ActionButton>
-          <button type="button" className="backup-secondary" disabled={busy} onClick={() => { setRestorePreview(null); setRestoreConfirmed(false); }}>取消</button>
+          <ActionButton disabled={busy} onClick={() => { setRestorePreview(null); setRestoreConfirmed(false); }}>取消</ActionButton>
         </div>
       </div>}
 
@@ -525,7 +525,7 @@ export function BackupPanel() {
           {beforeRestore.downloadParts > 1 && <p>恢复前备份共 {beforeRestore.downloadParts} 个分包，请全部保存。</p>}
           <BackupDownloads backup={beforeRestore} busy={busy} onRefresh={refreshHistory} />
         </div>}
-        {!beforeRestore && <button type="button" className="auth-link" disabled={busy} onClick={refreshHistory}>刷新备份记录</button>}
+        {!beforeRestore && <ActionButton disabled={busy} onClick={refreshHistory}>刷新备份记录</ActionButton>}
       </div>}
 
       <details className="backup-details">
@@ -533,8 +533,8 @@ export function BackupPanel() {
         <div className="backup-details-body">
           <p>仅包含收藏、画廊图片地址和网盘链接。合并导入会新增或更新收藏，保留文件中没有的现有条目；不含图片文件、藏品和偏好设置。</p>
           <div className="backup-actions">
-            <button type="button" className="backup-secondary" disabled={busy} onClick={exportCollection}>导出收藏 JSON</button>
-            <button type="button" className="backup-secondary" disabled={busy} onClick={() => jsonInput.current?.click()}>选择 JSON 导入</button>
+            <ActionButton disabled={busy} onClick={exportCollection}>导出收藏 JSON</ActionButton>
+            <ActionButton disabled={busy} onClick={() => jsonInput.current?.click()}>选择 JSON 导入</ActionButton>
             <input ref={jsonInput} type="file" accept="application/json,.json" hidden disabled={busy} aria-label="选择收藏备份文件"
               onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) previewImport(file); }} />
           </div>
@@ -545,7 +545,7 @@ export function BackupPanel() {
       </details>
 
       {Boolean(preImportBackup) && <div className="backup-recovery-note"><p>导入前收藏快照已保留，仅包含收藏数据和图片地址。</p>
-        <button type="button" className="auth-link" onClick={() => downloadJson("yuexiaji-collection-before-import.json", preImportBackup)}>下载导入前快照</button>
+        <ActionButton onClick={() => downloadJson("yuexiaji-collection-before-import.json", preImportBackup)}>下载导入前快照</ActionButton>
       </div>}
 
       <details className="backup-details" id="backup-cloud" open>
@@ -559,12 +559,12 @@ export function BackupPanel() {
             <div className="backup-provider">
               <b>{provider.label}</b><span>{provider.id === "baidu" ? provider.configured ? provider.authorizationExpired ? "授权已过期" : "已授权" : "未授权" : provider.configured ? "已连接" : "未连接"}</span>
               {provider.backupStatus && <span>{provider.backupStatus}</span>}
-              {provider.configured && <button type="button" className="auth-link" disabled={busy} onClick={() => disconnectProvider(provider)}>解绑</button>}
+              {provider.configured && <ActionButton variant="danger" disabled={busy} onClick={() => disconnectProvider(provider)}>解绑</ActionButton>}
             </div>
             {provider.id === "baidu" && provider.callbackUrl && <>
               <p>首次连接请在 <a className="auth-link" href="https://pan.baidu.com/union" target="_blank" rel="noopener noreferrer">百度网盘开放平台</a> 创建应用，将下方地址填入应用的 OAuth 回调地址。</p>
               <label>OAuth 回调地址<input readOnly value={provider.callbackUrl} onFocus={(event) => event.target.select()} /></label>
-              {provider.configured && <div className="backup-actions"><button type="button" className="backup-secondary" disabled={busy || !settings?.enabled} onClick={advanceNetdisk}>执行到期网盘备份</button><ActionButton variant="primary" disabled={busy} onClick={() => authorizeBaidu(true)}>重新授权</ActionButton></div>}
+              {provider.configured && <div className="backup-actions"><ActionButton disabled={busy || !settings?.enabled} onClick={advanceNetdisk}>执行到期网盘备份</ActionButton><ActionButton variant="primary" disabled={busy} onClick={() => authorizeBaidu(true)}>重新授权</ActionButton></div>}
               <div className="security-form-row">
                 <label>AppKey<input value={baiduAppKey} maxLength={256} autoComplete="off" placeholder="百度应用 AppKey" disabled={busy} onChange={(event) => setBaiduAppKey(event.target.value)} /></label>
                 <label>SecretKey<input type="password" value={baiduSecretKey} maxLength={256} autoComplete="off" placeholder="百度应用 SecretKey" disabled={busy} onChange={(event) => setBaiduSecretKey(event.target.value)} /></label>
