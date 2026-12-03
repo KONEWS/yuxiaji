@@ -13,11 +13,16 @@ function PanelNotice({ failed = false, close }: { failed?: boolean; close: () =>
   </div>;
 }
 
-export class LazyPanel extends Component<{ children: ReactNode; close: () => void }, { failed: boolean }> {
+export class LazyPanel extends Component<{
+  children: ReactNode;
+  close: () => void;
+  fallback?: ReactNode;
+  errorFallback?: ReactNode;
+}, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    if (this.state.failed) return <PanelNotice failed close={this.props.close} />;
-    return <Suspense fallback={<PanelNotice close={this.props.close} />}>{this.props.children}</Suspense>;
+    if (this.state.failed) return this.props.errorFallback ?? <PanelNotice failed close={this.props.close} />;
+    return <Suspense fallback={this.props.fallback ?? <PanelNotice close={this.props.close} />}>{this.props.children}</Suspense>;
   }
 }
