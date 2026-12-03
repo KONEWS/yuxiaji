@@ -11,6 +11,7 @@
 .theme-yuehua :is(.overlay, .settings-secondary-overlay, .security-overlay, .calendar-overlay, .detail-overlay) {
   background: #38324d42; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
 }
+.theme-yuehua .security-overlay { animation: none; backdrop-filter: none; }
 .theme-yuehua :is(.settings-sheet, .calendar-modal, .security-modal, .sync-menu, .rounded-select-menu, .auth-card, .modal-card, .detail-drawer) {
   min-width: 0; border: 1px solid var(--glass-border); border-radius: 24px;
   background: #f7f5ff; box-shadow: var(--glass-shadow), 0 24px 70px #38324d26;
