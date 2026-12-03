@@ -1,11 +1,13 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, lazy, useCallback, useEffect, useState } from "react";
 import { ClientApiError } from "../lib/client-api";
 import { ActionButton, DialogHeading, SegmentedControl } from "./tracker/ui";
 import { useDialogBehavior } from "./tracker/use-dialog-behavior";
 import { McpManagementDialog } from "./mcp-management-dialog";
-import { BackupPanel } from "./backup-panel";
+import { LazyPanel } from "./tracker/lazy-panel";
+
+const BackupPanel = lazy(() => import("./backup-panel").then(({ BackupPanel }) => ({ default: BackupPanel })));
 
 type Security = {
   account: { username: string; twoFactorEnabled: boolean; mustChangePassword: boolean; sessionDuration: number };
@@ -405,7 +407,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
       <section className="security-card account-security-card">
         <div className="security-card-title"><div><h2>账号与密码</h2><p>管理管理员登录凭据</p></div><span>管理员</span></div>
         <div className="security-subblock">
-          <label>管理员用户名<input value={username} disabled={!ready || busy} onChange={(event) => setUsername(event.target.value)} /></label>
+          <label>管理员用户名<input name="admin-username" autoComplete="off" value={username} disabled={!ready || busy} onChange={(event) => setUsername(event.target.value)} /></label>
           {!usernameConfirmOpen ? (
             <ActionButton
               variant="primary"
@@ -415,7 +417,8 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
           ) : (
             <form className="security-inline-confirm" onSubmit={submitUsername}>
               <small>修改用户名需要验证当前身份</small>
-              <label>当前密码<input type="password" value={usernameAuth.currentPassword} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, currentPassword: event.target.value })} required /></label>
+              <input name="username" autoComplete="username" value={data.account.username} readOnly hidden />
+              <label>当前密码<input type="password" name="current-password" autoComplete="current-password" value={usernameAuth.currentPassword} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, currentPassword: event.target.value })} required /></label>
               {data.account.twoFactorEnabled && <label>两步验证码<input value={usernameAuth.totpCode} disabled={busy} onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
               <div className="security-inline-actions">
                 <ActionButton variant="primary" type="submit" disabled={busy}>确认保存</ActionButton>
@@ -426,8 +429,9 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         </div>
         <form onSubmit={passwordSubmit}>
           <h3>更新登录密码</h3>
-          <label>当前密码<input type="password" value={passwords.currentPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, currentPassword: event.target.value })} required /></label>
-          <label>新密码（至少 12 位）<input type="password" value={passwords.newPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, newPassword: event.target.value })} required /></label>
+          <input name="username" autoComplete="username" value={data.account.username} readOnly hidden />
+          <label>当前密码<input type="password" name="current-password" autoComplete="current-password" value={passwords.currentPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, currentPassword: event.target.value })} required /></label>
+          <label>新密码（至少 12 位）<input type="password" name="new-password" autoComplete="new-password" value={passwords.newPassword} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, newPassword: event.target.value })} required /></label>
           {data.account.twoFactorEnabled && <label>两步验证码<input value={passwords.totpCode} disabled={!ready || busy} onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })} inputMode="numeric" placeholder="6 位动态口令" required /></label>}
           <ActionButton variant="primary" type="submit" disabled={!ready || busy}>更新密码</ActionButton>
         </form>
@@ -549,7 +553,13 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
       </section>
 
     </div>
-    <div className="security-group backup-group" hidden={mustChange || tab !== "backup"}>{backupVisited && <BackupPanel />}</div>
+    <div className="security-group backup-group" hidden={mustChange || tab !== "backup"}>
+      {backupVisited && <LazyPanel close={requestClose}
+        fallback={<p role="status">正在加载备份功能…</p>}
+        errorFallback={<p role="alert">备份功能加载失败，请刷新后重试。</p>}>
+        <BackupPanel />
+      </LazyPanel>}
+    </div>
     </div>
     <footer className="security-footer"><ActionButton onClick={logout} disabled={busy}>退出登录</ActionButton></footer>
   </section></div></div>{mcpOpen && <McpManagementDialog close={closeMcp} />}</>;
