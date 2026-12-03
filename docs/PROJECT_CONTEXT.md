@@ -37,7 +37,7 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 媒体网格/列表、统计 | `app/components/tracker/media-library.tsx`、`collection-summary.tsx` |
 | 媒体添加、详情、画廊、存储关联、日历 | `app/components/tracker/media-modals.tsx` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
-| 外观设置、同步、连通性 | `app/components/tracker/integration-modals.tsx` |
+| 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
 | 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方直接显示登录会话，列表在卡片内滚动） |
 | Bangumi 账户设置 | 首页「账号与安全」弹窗中的 `app/components/security-panel.tsx` |
 | 前端类型、枚举和规范化 | `app/lib/tracker-types.ts`、`constants.ts`、`tracker-data.ts` |
@@ -258,7 +258,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 - 媒体、设备和偏好独立读取，慢请求不再阻塞其他区域；失败保留缓存并显示提示，未读取成功的数据不能保存。接口仍一次读取完整集合，本次仅对前端渲染分页，每页最多 60 条，搜索/排序/批量选择保持完整数据语义。
 - 列表查询使用延后渲染和预计算文本索引；过滤结果或顺序变化时回到第一页。可见卡片使用 content-visibility，键盘焦点和打印保持可见。
-- 详情、添加、日历、设置与管理窗口按需加载，具有加载/失败提示与关闭入口。外部搜索取消过期请求；展示缓存合并写入并在空闲时序列化，页面隐藏时刷新。云端保存队列和确认语义不变。
+- 详情、添加、日历与管理窗口按需加载。外观设置随首页加载，打开后预加载账号面板。进入账号面板时隐藏外观设置及其遮罩，收藏列表保留原有筛选与滚动位置。外部搜索取消过期请求；展示缓存合并写入并在空闲时序列化，页面隐藏时刷新。云端保存队列和确认语义不变。
 - 去除首次打开时最多 30 条封面自动回写；封面刷新仍通过明确的同步操作触发。滑动高亮只测量选择/尺寸变化的控件组，滚动不再全页扫描；保留减少动态效果偏好。
 - 音乐使用独立唱片卡片、方形封面、歌手/专辑层级与评分；音乐页全宽展示，不插入番剧日历。保留歌曲列表及已有布局偏好；新默认网格，手机双列。样式放在 app/music.css，沿用月华颜色和控件 token。
 - frontend-performance.test.ts 覆盖缓存合并/故障隔离及分页边界；上传体积测试改用节流的本地 HTTP 传输，仍严格验证 401/413，避免早期拒绝时本地代理产生 ECONNRESET。

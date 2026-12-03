@@ -94,6 +94,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
   const [backupVisited, setBackupVisited] = useState(tab === "backup");
   const [integrationsVisited, setIntegrationsVisited] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(() => new URLSearchParams(window.location.search).get("mcp") === "1");
+  const [forcePasswordChange] = useState(() => new URLSearchParams(window.location.search).get("force") === "1");
   const selectTab = (next: SettingsTab) => {
     setTab(next);
     if (next === "backup") setBackupVisited(true);
@@ -358,7 +359,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
   }
 
   const mustChange = data.account.mustChangePassword;
-  const canClose = ready && !mustChange && !busy;
+  const canClose = !mustChange && !busy && (ready || !forcePasswordChange);
   const logout = async () => {
     setBusy(true);
     setMessage("");
