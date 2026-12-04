@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { agentOperations } from "../../db/schema";
 import type { AgentIdentity } from "./agent-auth";
@@ -17,7 +17,12 @@ type OperationInput = {
 };
 
 type ReservedOperation = { kind: "reserved"; id: number; idempotencyKey: string };
-type OperationResponse = { kind: "replayed" | "pending" | "invalid"; response: Response };
+type OperationResponse = {
+  kind: "replayed" | "pending" | "invalid";
+  response: Response;
+  operationId?: number;
+  idempotencyKey?: string;
+};
 export type AgentOperationReservation = ReservedOperation | OperationResponse;
 const STALE_AFTER_MS = 10 * 60 * 1000;
 const RETRY_AFTER_SECONDS = 5;
@@ -69,7 +74,7 @@ function conditions(identity: OperationIdentity, key: string) {
 type Operation = typeof agentOperations.$inferSelect;
 function pendingResponse(operation?: Operation): OperationResponse {
   const stale = operation && Date.now() - (operation.startedAt ?? operation.createdAt).getTime() >= STALE_AFTER_MS;
-  return { kind: "pending", response: Response.json({
+  return { kind: "pending", operationId: operation?.id, idempotencyKey: operation?.idempotencyKey, response: Response.json({
     error: stale ? "操作已超时，执行结果待核对；请先读取目标条目，不要换键重复创建" : "相同操作正在处理中，请稍后使用原幂等键重试",
     code: stale ? "operation_outcome_unknown" : "operation_pending",
     operationId: operation?.id, state: stale ? "uncertain" : "pending", retryable: false,
@@ -110,11 +115,11 @@ export async function reserveAgentOperation(identity: OperationIdentity, input: 
     if (claimed) return { kind: "reserved", id: claimed.id, idempotencyKey };
     return pendingResponse();
   }
-  return { kind: "replayed", response: new Response(existing.responseJson, { status: existing.statusCode, headers: responseHeaders(true) }) };
+  return { kind: "replayed", operationId: existing.id, idempotencyKey, response: new Response(existing.responseJson, { status: existing.statusCode, headers: responseHeaders(true) }) };
 }
 
 /** Call retrySafe only when no persistent mutation has been attempted. */
-export async function finishAgentOperation(id: number, statusCode: number, payload: unknown, options: { retrySafe?: boolean } = {}) {
+export async function finishAgentOperation(id: number, statusCode: number, payload: unknown, options: { retrySafe?: boolean; reconcileUncertain?: boolean } = {}) {
   const retrySafe = options.retrySafe === true && statusCode >= 500;
   const response = retrySafe && payload && typeof payload === "object" ? { ...payload, retryable: true, retryAfterSeconds: RETRY_AFTER_SECONDS } : payload;
   let responseJson = JSON.stringify(response);
@@ -123,11 +128,14 @@ export async function finishAgentOperation(id: number, statusCode: number, paylo
     responseJson = JSON.stringify({ error: "操作回执过大，请读取目标资源核对结果", code: "operation_receipt_too_large", retryable: false });
     statusCode = 409;
   }
+  const pending = eq(agentOperations.statusCode, 102);
+  const recoverable = options.reconcileUncertain && statusCode < 400
+    ? or(pending, gte(agentOperations.statusCode, 500)) : pending;
   await getDb().update(agentOperations).set({ statusCode, responseJson, retrySafe: retrySafe && statusCode >= 500,
       // Start the backoff when failure is recorded, even after a slow request.
       ...(retrySafe ? { startedAt: new Date() } : {}),
     })
-    .where(and(eq(agentOperations.id, id), eq(agentOperations.statusCode, 102)));
+    .where(and(eq(agentOperations.id, id), recoverable));
 }
 
 /** Read-only, scoped to this user AND agent; never exposes stored request bodies. */

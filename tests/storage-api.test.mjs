@@ -130,6 +130,55 @@ test("Codex writes are replayable and isolated from Nova operations with the sam
   assert.ok(read.body.storageLinks.some((link) => link.id === nova.body.storageLink.id));
 });
 
+test("verified archives reconcile lost receipts and concurrent registrations without duplicate links", async () => {
+  const body = { mediaId: 7, provider: "mega", path: "/sample-archive", ...lifecycle, operationKey: "verified-archive-7" };
+  const [left, right] = await Promise.all([
+    api("/api/agent/storage", "POST", body, undefined, "archive-reconcile-7-a"),
+    api("/api/agent/storage", "POST", body, undefined, "archive-reconcile-7-b"),
+  ]);
+  assert.deepEqual([left.status, right.status].sort(), [200, 201], JSON.stringify([left.body, right.body]));
+  assert.equal(left.body.storageLink.id, right.body.storageLink.id);
+
+  for (const status of [102, 500]) {
+    await sql(["UPDATE agent_operations SET status_code=" + status + ", response_json='{}' WHERE idempotency_key='archive-reconcile-7-a'"]);
+    const replay = await api("/api/agent/storage", "POST", body, undefined, "archive-reconcile-7-a");
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.reconciled, true);
+    assert.equal(replay.body.storageLink.id, left.body.storageLink.id);
+    const receipt = await api("/api/agent/operations?idempotencyKey=archive-reconcile-7-a");
+    assert.equal(receipt.body.operation.state, "succeeded");
+  }
+
+  const changed = { ...body, manifestSha256: "b".repeat(64) };
+  const conflict = await api("/api/agent/storage", "POST", changed, undefined, "archive-reconcile-7-conflict");
+  assert.equal(conflict.status, 409);
+  const replayConflict = await api("/api/agent/storage", "POST", changed, undefined, "archive-reconcile-7-a");
+  assert.equal(replayConflict.body.code, "idempotency_conflict");
+  const links = await api("/api/agent/storage?mediaId=7");
+  assert.equal(links.body.storageLinks.length, 1);
+  assert.equal(links.body.storageLinks[0].manifestSha256, body.manifestSha256);
+});
+
+test("tag alias preview counts current owned entries and rejects a changed selection", async () => {
+  await sql([
+    "UPDATE user_subjects SET tags=json_array('source-tag') WHERE id IN (8, 901)",
+    "UPDATE user_subjects SET character_tags='source-tag、older-tag' WHERE id=9",
+  ]);
+  const path = "/api/media/tag-aliases";
+  const body = { rawTags: ["source-tag", "older-tag"], label: "merged-tag" };
+  const preview = await api(path, "POST", body);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.equal(preview.body.count, 2);
+  assert.equal((await api(path, "POST", { ...body, revision: preview.body.revision })).status, 200);
+  assert.equal((await api(path, "POST", { ...body, label: "changed-label", revision: preview.body.revision })).status, 409);
+  await sql(["UPDATE user_subjects SET tags=json_array('source-tag') WHERE id=10"]);
+  assert.equal((await api(path, "POST", { ...body, revision: preview.body.revision })).status, 409);
+  const next = await api(path, "POST", body);
+  assert.equal(next.body.count, 3);
+  const anonymous = await worker.fetch(path, { method: "POST", body: JSON.stringify(body) });
+  assert.equal(anonymous.status, 401);
+});
+
 test("Codex manages owned devices and tags without granting Hikari access", async () => {
   await sql(["INSERT INTO user_devices (id,user_key,name,category,updated_at) VALUES (901,'other-owner','private','audio',1)"]);
   const codex = "test-codex-token";

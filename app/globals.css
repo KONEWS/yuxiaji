@@ -943,3 +943,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (prefers-reduced-motion: reduce) {
   .backup-panel .backup-switch, .backup-panel .backup-switch > span, .backup-panel .backup-details > summary::after { transition: none; }
 }
+
+.tag-manager-actions { min-width: 0; margin: 0; padding: 0; border: 0; }
+.tag-alias-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 11px; }
+.tag-alias-preview > span { flex: 1 1 12em; overflow-wrap: anywhere; }

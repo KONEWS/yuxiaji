@@ -66,6 +66,66 @@ export async function listMediaStorageLinks(db: Database, userKey: string, media
   return (await rawLinks(db, userKey, mediaId)).map(presentMediaStorageLink);
 }
 
+export function verifiedArchiveInput(body: Record<string, unknown>) {
+  if (body.state !== "verified" || typeof body.operationKey !== "string" || !body.operationKey.trim()
+    || typeof body.manifestSha256 !== "string" || !body.manifestSha256.trim()) return null;
+  return sanitizeMediaStorageLink(body);
+}
+
+export function matchVerifiedArchive(links: PresentedMediaStorageLink[], input: MediaStorageLinkInput, body: Record<string, unknown>) {
+  const matches = links.filter((link) => link.provider === input.provider && link.operationKey === input.operationKey);
+  if (!matches.length) return null;
+  const [link] = matches;
+  const fields = ["path", "url", "objectCount", "totalBytes", "verifiedAt", "label", "note"] as const;
+  if (matches.length !== 1 || link.state !== "verified" || link.manifestSha256.toLowerCase() !== input.manifestSha256.toLowerCase()
+    || fields.some((field) => Object.hasOwn(body, field) && link[field] !== input[field])
+    || (input.isPrimary && !link.isPrimary)) {
+    throw new MediaStorageLinkStoreError("归档操作键对应的存储关联或清单不一致，请读取原关联核对", 409);
+  }
+  return link;
+}
+
+/** The insert and its existence check share one D1 transaction across Agent requests. */
+export async function registerVerifiedArchive(db: Database, userKey: string, mediaId: number, input: MediaStorageLinkInput, body: Record<string, unknown>) {
+  let storageLinks = await listMediaStorageLinks(db, userKey, mediaId);
+  const existing = matchVerifiedArchive(storageLinks, input, body);
+  if (existing) return { storageLink: existing, storageLinks, created: false };
+
+  const d1 = db.$client;
+  const now = Date.now();
+  const scope = "user_key=? AND media_id=?";
+  const owner = "EXISTS (SELECT 1 FROM user_subjects WHERE user_key=? AND id=?)";
+  const missing = `NOT EXISTS (SELECT 1 FROM media_storage_links WHERE ${scope} AND provider=? AND operation_key=?)`;
+  const identity = [userKey, mediaId, input.provider, input.operationKey] as const;
+  const insert = d1.prepare(`
+    INSERT INTO media_storage_links
+      (user_key, media_id, provider, label, url, path, is_primary, note, state, operation_key,
+       object_count, total_bytes, manifest_sha256, verified_at, created_at, updated_at)
+    SELECT ?,?,?,?,?,?, (? OR NOT EXISTS (SELECT 1 FROM media_storage_links WHERE ${scope})),
+      ?,?,?,?,?,?,?,?,?
+    WHERE ${owner} AND ${missing}
+    RETURNING id
+  `).bind(userKey, mediaId, input.provider, input.label, input.url, input.path, Number(input.isPrimary), userKey, mediaId,
+    input.note, input.state, input.operationKey, input.objectCount, input.totalBytes, input.manifestSha256,
+    input.verifiedAt, now, now, userKey, mediaId, ...identity);
+  const statements = input.isPrimary
+    ? [d1.prepare(`UPDATE media_storage_links SET is_primary=0, updated_at=? WHERE ${scope} AND is_primary=1 AND ${owner} AND ${missing}`)
+      .bind(now, userKey, mediaId, userKey, mediaId, ...identity), insert]
+    : [insert];
+  let id: number | undefined;
+  try {
+    id = (await d1.batch<{ id: number }>(statements)).at(-1)?.results[0]?.id;
+  } catch (error) {
+    normalizeDatabaseError(error);
+  }
+  storageLinks = await listMediaStorageLinks(db, userKey, mediaId);
+  const storageLink = matchVerifiedArchive(storageLinks, input, body);
+  if (!storageLink || (id !== undefined && storageLink.id !== id)) {
+    throw new MediaStorageLinkStoreError("归档登记后无法确认关联，请读取原关联核对", 409);
+  }
+  return { storageLink, storageLinks, created: id !== undefined };
+}
+
 export async function mediaStorageLinksByMediaIds(db: Database, userKey: string, mediaIds: number[]) {
   const ids = normalizeStorageMediaIds(mediaIds);
   if (!ids.length) return new Map<number, PresentedMediaStorageLink[]>();

@@ -6,6 +6,7 @@ import * as media from "../../app/api/agent/media/route.ts";
 import * as devices from "../../app/api/agent/devices/route.ts";
 import * as tags from "../../app/api/agent/tags/route.ts";
 import * as browserStorage from "../../app/api/media/storage/route.ts";
+import * as tagAliases from "../../app/api/media/tag-aliases/route.ts";
 import { createSession } from "../../app/lib/admin-auth.ts";
 import { handleAgentAsset } from "../../app/lib/agent-media-assets.ts";
 
@@ -37,7 +38,7 @@ const worker = {
     }
     if (path === "/api/agent/gallery") return handleAgentAsset(request, "visual");
     if (path === "/api/agent/video") return handleAgentAsset(request, "video");
-    const routes = { "/api/agent/operations": operations, "/api/agent/storage": storage, "/api/agent/media": media, "/api/agent/devices": devices, "/api/agent/tags": tags, "/api/media/storage": browserStorage };
+    const routes = { "/api/agent/operations": operations, "/api/agent/storage": storage, "/api/agent/media": media, "/api/agent/devices": devices, "/api/agent/tags": tags, "/api/media/storage": browserStorage, "/api/media/tag-aliases": tagAliases };
     return routes[path]?.[request.method]?.(request) ?? new Response("Not found", { status: 404 });
   },
 };

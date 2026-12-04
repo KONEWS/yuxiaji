@@ -5,6 +5,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { deflateSync } from "node:zlib";
 import wrangler from "wrangler";
 import { backupCrc32, inspectBackupZip, readBackupZipEntry } from "../app/lib/backup-zip.ts";
+import { runBackupRestoreDrill } from "../scripts/backup-restore-drill.mjs";
 
 const { unstable_dev, unstable_splitSqlQuery: splitSqlQuery } = wrangler;
 const owner = "backup-archive-owner";
@@ -490,6 +491,9 @@ test("Baidu OAuth uses the official endpoint, session-bound one-use state, and e
   const late = await request(path + "?state=" + renewedState + "&code=fixtureCode", { redirect: "manual" });
   assert.match(late.headers.get("location"), /baidu=invalid/);
   assert.equal((await api("/api/backup/providers")).body.providers[0].configured, false);
+  const drill = await runBackupRestoreDrill([uploaded]);
+  assert.deepEqual(drill.counts, manifest.data.counts);
+  assert.equal(drill.verifiedImageReferences, manifest.assets.reduce((count, asset) => count + asset.urls.length, 0));
 });
 
 test("uploading the original cover after ZIP import skips the write even without historical receipts", async () => {
