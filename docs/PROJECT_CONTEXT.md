@@ -126,6 +126,10 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 存储 POST 需要 `mediaId`、非空 `provider`、`url`/`path` 至少一项；PATCH/DELETE 还要链接 `id`。URL 仅 http/https，不能嵌用户名密码；递归拒绝访问码、密码、Token、Cookie 等凭据字段。provider 不限 MEGA。首个链接自动成为主存储，多个链接仍只允许一个主存储。
 
+已校验的 Agent 归档登记可按媒体、provider 和 `operationKey` 对账。重试时仅根据匹配的现有链接及清单恢复成功回执，具体协议见 [存储关联](../SELF_HOSTING.md#稳定接口)。
+
+网页的标签重命名和合并保存在浏览器。确认前通过 `POST /api/media/tag-aliases` 预览并复查使用所选来源标签的收藏。复查发现条目归属变化时要求重新预览。原始标签由媒体记录管理。
+
 ### 幂等
 
 `agent-operations.ts` 接受 `Idempotency-Key`、`X-Idempotency-Key` 或 JSON `idempotencyKey`，标准写操作要求非空键，上传也要求键。

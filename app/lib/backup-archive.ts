@@ -374,7 +374,7 @@ export async function previewArchiveRestore(env: BackupEnv, user: string, id: st
   const current = await exportSiteBackup(env.DB, user);
   return { preview: { current: current.counts, incoming: record.manifest.data.counts }, expectedFingerprint: await siteBackupFingerprint(current) };
 }
-function rewriteUrls(data: SiteBackup, urls: Record<string, string>, backgroundVersion?: number): SiteBackup {
+export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string, string>, backgroundVersion?: number): SiteBackup {
   function visit(value: unknown): unknown {
     if (typeof value === "string") {
       if (Object.hasOwn(urls, value)) return urls[value];
@@ -421,7 +421,7 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
   if (progress && (progress.archiveId !== id || progress.fingerprint !== fingerprint)) throw new SiteBackupError("恢复任务不匹配");
   if (progress?.status === "complete") return { preRestoreBackupId, restored: record.manifest.data.counts };
   if (progress?.status === "committing") {
-    const applied = rewriteUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
+    const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
     if (await siteBackupFingerprint(applied) === currentHash) {
       progress.status = "complete"; await saveRestoreProgress(env, progressKey, progress).catch(() => null);
       return { preRestoreBackupId, restored: applied.counts };
@@ -464,7 +464,7 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
   }
   await saveRestoreProgress(env, progressKey, progress);
   if (progress.processed < assets.length) return { needsMore: true, preRestoreBackupId, processedAssets: progress.processed, totalAssets: assets.length };
-  const applied = rewriteUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
+  const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
   const originalHashes = record.manifest.coverHashes ?? await backupCoverHashes(env.DB, user, record.manifest.data);
   const restoredHashes = originalHashes.flatMap(({ image, sourceHash }) => progress.urls[image] ? [{ image: progress.urls[image], sourceHash }] : []);
   progress.status = "committing"; await saveRestoreProgress(env, progressKey, progress);

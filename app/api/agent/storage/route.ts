@@ -5,8 +5,11 @@ import {
   createMediaStorageLink,
   deleteMediaStorageLink,
   listMediaStorageLinks,
+  matchVerifiedArchive,
   MediaStorageLinkStoreError,
+  registerVerifiedArchive,
   updateMediaStorageLink,
+  verifiedArchiveInput,
 } from "../../../lib/media-storage-link-store";
 import { MediaStorageLinkValidationError } from "../../../lib/media-storage-links";
 
@@ -79,21 +82,40 @@ async function writeStorage(request: Request, identity: AgentIdentity, action: "
   } catch (error) {
     return failure(error, "存储链接操作记录失败");
   }
-  if (reservation.kind !== "reserved") return reservation.response;
+  if (reservation.kind !== "reserved") {
+    if (action !== "create" || !reservation.operationId || !reservation.idempotencyKey
+      || (reservation.kind !== "pending" && reservation.response.status < 500)) return reservation.response;
+    try {
+      const archive = verifiedArchiveInput(body);
+      if (!archive) return reservation.response;
+      const storageLinks = await listMediaStorageLinks(getDb(), identity.userKey, mediaId);
+      const storageLink = matchVerifiedArchive(storageLinks, archive, body);
+      if (!storageLink) return reservation.response;
+      const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey,
+        mediaId, storageLink, storageLinks, reconciled: true };
+      await finishAgentOperation(reservation.operationId, 200, payload, { reconcileUncertain: true });
+      return agentJson(payload, 200, { "x-idempotent-replay": "true" });
+    } catch (error) {
+      return failure(error, "读取归档登记回执失败");
+    }
+  }
 
   try {
     const db = getDb();
     let result: unknown;
     let status = 200;
+    let archiveResult: Awaited<ReturnType<typeof registerVerifiedArchive>> | null = null;
     if (action === "create") {
-      result = await createMediaStorageLink(db, identity.userKey, mediaId, body);
-      status = 201;
+      const archive = verifiedArchiveInput(body);
+      if (archive) archiveResult = await registerVerifiedArchive(db, identity.userKey, mediaId, archive, body);
+      result = archiveResult?.storageLink ?? await createMediaStorageLink(db, identity.userKey, mediaId, body);
+      status = archiveResult?.created === false ? 200 : 201;
     } else if (action === "update") {
       result = await updateMediaStorageLink(db, identity.userKey, mediaId, id!, body);
     } else {
       result = await deleteMediaStorageLink(db, identity.userKey, mediaId, id!);
     }
-    const storageLinks = await listMediaStorageLinks(db, identity.userKey, mediaId);
+    const storageLinks = archiveResult?.storageLinks ?? await listMediaStorageLinks(db, identity.userKey, mediaId);
     const payload = {
       ok: true,
       source: "openclaw",
@@ -102,6 +124,7 @@ async function writeStorage(request: Request, identity: AgentIdentity, action: "
       mediaId,
       ...(action === "delete" ? { deleted: result } : { storageLink: result }),
       storageLinks,
+      ...(archiveResult?.created === false ? { reconciled: true } : {}),
     };
     const finishError = await finish(reservation.id, status, payload);
     if (finishError) return failure(finishError, "存储链接已写入，但操作记录失败");

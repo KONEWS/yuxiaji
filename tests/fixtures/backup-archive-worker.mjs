@@ -12,7 +12,7 @@ import * as deviceAssets from "../../app/api/device-assets/route.ts";
 import * as avatar from "../../app/api/avatar/route.ts";
 import * as background from "../../app/api/background/route.ts";
 import { createSession } from "../../app/lib/admin-auth.ts";
-import { backupSha256, downloadBackupArchive, listBackupArchives, parseArchiveManifest, runScheduledBackup } from "../../app/lib/backup-archive.ts";
+import { backupSha256, downloadBackupArchive, listBackupArchives, parseArchiveManifest, rewriteRestoredBackupUrls, runScheduledBackup } from "../../app/lib/backup-archive.ts";
 import { exportSiteBackup, parseSiteBackup, siteBackupFingerprint } from "../../app/lib/site-backup-data.ts";
 
 // This fixture only runs against ephemeral local D1/R2 bindings.
@@ -59,6 +59,23 @@ const testWorker = {
       if (url.pathname === "/__test/data") {
         const data = await exportSiteBackup(env.DB, env.DEFAULT_USER_ID);
         return Response.json({ data, fingerprint: await siteBackupFingerprint(data) });
+      }
+      if (url.pathname === "/__test/restore-readback") {
+        const archiveId = url.searchParams.get("archive");
+        const safetyId = url.searchParams.get("safety");
+        if (![archiveId, safetyId].every((id) => id && /^[a-z0-9-]{10,90}$/.test(id))) return new Response(null, { status: 400 });
+        const user = env.DEFAULT_USER_ID;
+        const prefix = `backups-v2/${await backupSha256(user)}/`;
+        const receipt = await (await env.BUCKET.get(`${prefix}restores/${safetyId}.json`))?.json();
+        if (receipt?.status !== "complete" || receipt.archiveId !== archiveId || receipt.preRestoreBackupId !== safetyId) {
+          return Response.json({ error: "找不到此次演练的完成回执" }, { status: 409 });
+        }
+        const record = await (await env.BUCKET.get(`${prefix}records/${archiveId}.json`))?.json();
+        const manifest = await parseArchiveManifest(record?.manifest, user);
+        const expected = rewriteRestoredBackupUrls(manifest.data, receipt.urls, receipt.backgroundVersion);
+        const actual = await exportSiteBackup(env.DB, user);
+        const verified = actual && await siteBackupFingerprint(actual) === await siteBackupFingerprint(expected);
+        return Response.json({ verified, counts: actual.counts, urls: receipt.urls });
       }
       if (url.pathname === "/__test/cover-upload") {
         const { input, key } = await request.json();

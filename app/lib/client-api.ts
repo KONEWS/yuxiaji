@@ -44,6 +44,14 @@ export async function saveTrackerState(state: Partial<TrackerStatePayload>) {
   return readJson<{ ok: boolean }>(response);
 }
 
+export async function checkTagAliasChange(input: { rawTags: string[]; label: string; revision?: string }, signal?: AbortSignal) {
+  const response = await fetch("/api/media/tag-aliases", {
+    method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(input), signal,
+  });
+  return readJson<{ count: number; revision: string }>(response);
+}
+
 export async function searchRemoteAnime<T>(query: string, mediaType = "anime", signal?: AbortSignal) {
   const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(mediaType)}`, { signal, headers: { accept: "application/json" } });
   const payload = await readJson<{ results: T[] }>(response);

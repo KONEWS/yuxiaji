@@ -51,6 +51,8 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 旧链接只标记为 `linked`，不自动补造验证证据。旧 CLI 2.5.0 按字符串原值核对时间，需同步应用
 [CLI 时间回读补丁](docs/patches/openclaw-storage-readback.patch)，否则 ISO 输入会与毫秒回读产生误报。
 
+归档已上传但登记请求超时时，先查 `GET /api/agent/operations?idempotencyKey=...`，再用原请求与原幂等键重试登记。对带 `verified` 状态、归档操作键和清单摘要的创建请求，网站按媒体、provider、操作键查找已登记的链接。清单和请求中的归档字段一致时复用关联并补齐未确认的回执，返回 HTTP 200 和 `reconciled: true`。同一归档并发登记只创建一条链接。清单变化、有多条旧记录或已有字段不匹配时返回 409，需先读回原关联核对。
+
 Agent 画廊上传文件上限为 20 MiB。Vinext 对 multipart API 请求也先执行 progressive-action
 解析，所以 `next.config.ts` 设置 21 MiB 框架上限以容纳表单开销；接口自身仍拒绝超过 20 MiB 的文件。
 
