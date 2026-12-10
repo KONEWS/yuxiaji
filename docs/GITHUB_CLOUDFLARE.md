@@ -14,7 +14,7 @@ GitHub Actions 需要独立的 Cloudflare 部署 Token 和 Account ID；本地 W
 3. 工作流使用 GitHub Environment `production`。可将上述配置放在该 Environment，或沿用仓库级配置。若设置 Environment 保护规则，将允许部署的分支设为 `master`；要求人工审核时，GitHub 会在每次生产部署前等待审核。
 4. 在 **Actions → Check and deploy Cloudflare → Run workflow** 中选择 `master`，执行首次验证和部署。检查全部步骤的实际结果；密钥缺失会明确失败，方便识别未完成的配置。
 
-已有管理员账户、Agent Token、外部 API key 与凭据加密密钥继续保存在 Cloudflare/D1。这个工作流只使用部署 Token，不上传或重写应用密钥。不要把 `.dev.vars`、`.env`、Wrangler OAuth 登录文件、数据库备份或网盘凭据提交到 GitHub，也不要把本地 OAuth Token 当作长期 CI 密钥。
+已有管理员账户、Agent Token、外部 API key 与凭据加密密钥继续保存在 Cloudflare/D1。首次启用 OpenList 备份时，可在 production 环境设置 `YUEXIAJI_OPENLIST_BACKUP_TOKEN` Secret，工作流随同一次 Worker 发布配置此专用令牌。未提供时保留已有的 Worker Secret。其他应用密钥沿用 Cloudflare 配置。不要把 `.dev.vars`、`.env`、Wrangler OAuth 登录文件、数据库备份或网盘凭据提交到 GitHub，也不要把本地 OAuth Token 当作长期 CI 密钥。
 
 ## 日常修改与自动部署
 

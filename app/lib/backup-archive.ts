@@ -17,7 +17,7 @@ export type ArchiveManifest = { format: "yuexiaji-archive"; version: 1; createdA
 type AssetSource = { kind: AssetKind; purpose?: "cover" | "receipt"; urls: string[]; key: string; fallbackKey?: string };
 type ArchiveRecord = ArchiveSummary & { manifest: ArchiveManifest; sources: AssetSource[]; _etag?: string; failureCount?: number };
 type RestoreProgress = { _etag?: string; archiveId: string; preRestoreBackupId: string; fingerprint: string; processed: number; urls: Record<string, string>; backgroundVersion?: number; status: "preparing" | "committing" | "complete" };
-export type BackupEnv = { DB: D1Database; BUCKET: R2Bucket; DEFAULT_USER_ID?: string; BACKUP_COMPONENT_ENABLED?: string; BAIDU_BACKUP_APP_NAME?: string; assertBackupLease?: () => Promise<void> };
+export type BackupEnv = { DB: D1Database; BUCKET: R2Bucket; DEFAULT_USER_ID?: string; BACKUP_COMPONENT_ENABLED?: string; assertBackupLease?: () => Promise<void> };
 const MAX_MANIFEST_BYTES = 20 * 1024 * 1024;
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const MAX_ASSETS = 25000;
@@ -296,7 +296,7 @@ export async function prepareNetdiskZip(bucket: R2Bucket, user: string, archive:
   if (record.status !== "complete") throw new Error("备份尚未完成");
   const manifest = encoder.encode(JSON.stringify(record.manifest));
   const { fixed, index } = createZipTemplate(manifest, nativeCrc32(manifest), record.manifest.assets);
-  const prefix = await root(user) + "netdisk/" + archive + "/";
+  const prefix = await root(user) + "netdisk/openlist/" + archive + "/";
   await bucket.put(prefix + "fixed", await fixed.arrayBuffer());
   await bucket.put(prefix + "index", JSON.stringify(index));
   return { prefix, size: index.size };
@@ -305,8 +305,17 @@ export async function prepareNetdiskZip(bucket: R2Bucket, user: string, archive:
 export async function readNetdiskZipBlock(bucket: R2Bucket, user: string, prefix: string, start: number, length: number) {
   const index = await readJson<ZipRangeIndex>(bucket, prefix + "index");
   if (!index || length <= 0 || start < 0 || start + length > index.size) throw new Error("无效的备份区间");
-  const end = start + length;
-  const output = new Uint8Array(length);
+  // A small chunk can cross many tiny images. Bound R2 reads as well as bytes.
+  let end = start + length;
+  let imageReads = 0;
+  for (const image of index.images) {
+    if (image.offset >= end) break;
+    if (image.offset + image.size > start && ++imageReads > 40) {
+      end = image.offset;
+      break;
+    }
+  }
+  const output = new Uint8Array(end - start);
   const gaps: { at: number; length: number }[] = [];
   const reads: { key: string; at: number; offset: number; length: number }[] = [];
   const blobs = await root(user) + "blobs/";

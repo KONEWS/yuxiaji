@@ -4,13 +4,11 @@ import handler from "vinext/server/app-router-entry";
 import { csrfFailure, getAdminSession } from "../app/lib/admin-auth";
 import { handleMcpOAuth } from "../app/lib/mcp-oauth";
 import { handleMcpRequest } from "../app/lib/mcp-server";
-import { runBaiduBackup } from "../app/lib/baidu-scheduled-backup";
+import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
 import { runScheduledBackup } from "../app/lib/backup-archive";
 
-interface Env {
+interface Env extends OpenListBackupEnv {
   ASSETS: Fetcher;
-  DB: D1Database;
-  BUCKET: R2Bucket;
   TMDB_API_KEY?: string;
   BANGUMI_TOKEN_ENCRYPTION_KEY?: string;
   YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY?: string;
@@ -77,6 +75,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     // The content connector owns its OAuth checks. Browser sessions and Agent
     // tokens do not authorize MCP calls; all other routes keep their guards.
     if (url.pathname === "/mcp") return handleMcpRequest(request);
+    if (url.pathname === "/api/backup/openlist") return handleOpenListBackup(request, env);
     const oauthResponse = await handleMcpOAuth(request);
     if (oauthResponse) return oauthResponse;
 
@@ -146,15 +145,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
 const worker = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
-    try { await runScheduledBackup(env); }
-    finally {
-      // Each confirmed part has its own checkpoint. Leave time and external request
-      // budget for the daily snapshot, lease renewal and any upstream retries.
-      const deadline = Date.now() + 90000;
-      for (let part = 0; part < 3 && Date.now() < deadline; part++) {
-        if (!await runBaiduBackup(env)) break;
-      }
-    }
+    await runScheduledBackup(env);
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return withSecurityHeaders(await handleRequest(request, env, ctx), request);
