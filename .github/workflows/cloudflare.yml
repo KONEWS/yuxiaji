@@ -100,4 +100,5 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          YUEXIAJI_OPENLIST_BACKUP_TOKEN: ${{ secrets.YUEXIAJI_OPENLIST_BACKUP_TOKEN }}
         run: npm run deploy:built

@@ -407,52 +407,55 @@ test("401 unique images download as two complete-manifest ZIP parts with bounded
   assert.match(invalid.body.error, /分包编号无效/);
 });
 
-test("Baidu OAuth uses the official endpoint, session-bound one-use state, and encrypted credentials for scheduled uploads", async () => {
-  const path = "/api/backup/providers/baidu";
-  const body = { appKey: "fixtureKey", secretKey: "fixtureSecret" };
-  const anonymous = await request(path, { method: "POST", headers: { cookie: "", "content-type": "application/json" }, body: JSON.stringify(body) });
-  assert.equal(anonymous.status, 401);
-  const foreign = await request(path, { method: "POST", headers: { origin: "https://foreign.example", "content-type": "application/json" }, body: JSON.stringify(body) });
-  assert.equal(foreign.status, 403);
-  const start = await api(path, body);
-  assert.equal(start.status, 200);
-  const url = new URL(start.body.authorizationUrl);
-  assert.equal(url.origin + url.pathname, "https://openapi.baidu.com/oauth/2.0/authorize");
-  assert.equal(url.searchParams.get("client_id"), "fixtureKey");
-  assert.equal(url.searchParams.get("scope"), "basic,netdisk");
-  assert.ok(!url.href.includes("fixtureSecret"));
-  const state = url.searchParams.get("state");
-  assert.ok(state);
-  const invalid = await request(path + "?state=invalid&code=fixtureCode", { redirect: "manual" });
-  assert.equal(invalid.status, 303);
-  assert.match(invalid.headers.get("location"), /baidu=invalid/);
-  const unauthenticated = await request(path + "?state=" + state + "&code=fixtureCode", { redirect: "manual", headers: { cookie: "" } });
-  assert.equal(unauthenticated.status, 401);
-  const finish = await request(path + "?state=" + state + "&code=fixtureCode", { redirect: "manual" });
-  assert.equal(finish.status, 303);
-  assert.match(finish.headers.get("location"), /baidu=success/);
-  const status = await api("/api/backup/providers");
-  assert.equal(status.body.providers[0].configured, true);
-  assert.equal(status.body.providers[0].ready, true);
-  assert.ok(!JSON.stringify(status.body).includes("fixtureAccess"));
-  assert.ok(!JSON.stringify(status.body).includes("fixtureSecret"));
-  const [rows] = await sql(["SELECT provider,token_ciphertext FROM external_service_credentials"]);
-  assert.equal(rows.results.length, 1);
-  assert.equal(rows.results[0].provider, "baidu");
-  assert.match(rows.results[0].token_ciphertext, /^v1\./);
-  assert.ok(!rows.results[0].token_ciphertext.includes("fixtureSecret"));
-  const clock = Date.now();
+test("OpenList backup access is scoped and resumable, and its confirmed ZIP restores in isolation", async () => {
+  const path = "/api/backup/openlist";
+  const token = "fixture-backup-token-not-for-real-deployments";
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const clock = Date.parse(today + "T05:00:00+08:00");
+  const runner = (query, body, now = clock) => request(path + "?" + query, {
+    method: query.startsWith("action=") ? "POST" : "GET",
+    headers: { cookie: "", authorization: "Bearer " + token, "x-test-now": String(now), "content-type": "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  assert.equal((await request(path + "?action=poll", { method: "POST" })).status, 401);
+  assert.equal((await request(path, { headers: { authorization: "Bearer fixture-agent" } })).status, 401);
+  assert.equal((await request("/api/backup/providers", { headers: { cookie: "", authorization: "Bearer " + token } })).status, 401);
+  const status = () => api("/api/backup/providers");
+  assert.equal((await status()).body.providers[0].ready, false);
+
   await putObject(sources[0].key, Buffer.concat([images[0], Buffer.alloc(4 * 1024 * 1024, 0x3a)]));
   assert.equal((await api("/__test/cron", { now: clock })).status, 200);
-  // An already finished split archive must migrate immediately even with a future due date.
-  const legacy = await sql(["SELECT metadata FROM external_service_credentials WHERE provider='baidu'"]);
-  const metadata = JSON.parse(legacy[0].results[0].metadata);
-  await sql([{ sql: "UPDATE external_service_credentials SET metadata=? WHERE provider='baidu'", params: [JSON.stringify({ ...metadata, completed: "daily-" + new Date(clock + 8 * 3600000).toISOString().slice(0, 10), nextDue: clock + 5 * 86400000 })] }]);
-  const firstCopy = await api("/__test/baidu-copy", { now: clock });
-  assert.equal(firstCopy.status, 200);
-  assert.deepEqual(firstCopy.body.calls, ["mkdir", "precreate", "locate", "block", "locate", "block", "create"], JSON.stringify(firstCopy.body.calls));
-  assert.match(firstCopy.body.path, /^\/apps\/备份\/月下集备份\/月下集-\d{4}-\d{2}-\d{2}\.zip$/);
-  const uploaded = new Blob([Buffer.from(firstCopy.body.archive, "base64")]);
+  const poll = async (now = clock) => {
+    const response = await runner("action=poll", null, now);
+    assert.equal(response.status, 200);
+    return (await response.json()).job;
+  };
+  const job = await poll();
+  assert.match(job.id, /^daily-\d{4}-\d{2}-\d{2}$/);
+  const view = (await status()).body.providers[0];
+  assert.equal(view.configured, true);
+  assert.equal(view.ready, true);
+  assert.equal(view.lastBackup, null);
+  assert.equal((await runner("id=another&offset=0")).status, 409);
+  assert.equal((await runner("id=" + job.id + "&offset=-1")).status, 400);
+  assert.equal((await runner("action=fail", { id: job.id, stage: "upload" })).status, 200);
+  assert.match((await status()).body.providers[0].backupStatus, /未确认/);
+  assert.deepEqual(await poll(), job);
+
+  const chunks = [];
+  for (let offset = 0; offset < job.size;) {
+    const chunk = await runner("id=" + job.id + "&offset=" + offset);
+    assert.equal(chunk.status, 200);
+    assert.equal(chunk.headers.get("cache-control"), "no-store");
+    const bytes = Buffer.from(await chunk.arrayBuffer());
+    assert.ok(bytes.length > 0 && bytes.length <= 4 * 1024 * 1024);
+    chunks.push(bytes);
+    offset += bytes.length;
+  }
+  assert.ok(chunks.length > 1);
+  const bytes = Buffer.concat(chunks);
+  const uploaded = new Blob([bytes]);
+  assert.equal(uploaded.size, job.size);
   const entries = await inspectBackupZip(uploaded);
   const manifest = JSON.parse(await (await readBackupZipEntry(uploaded, entries[0])).text());
   const hashes = new Set(manifest.assets.map(a => a.sha256));
@@ -463,34 +466,26 @@ test("Baidu OAuth uses the official endpoint, session-bound one-use state, and e
     assert.equal(image.name, "assets/" + hash);
     assert.ok(hashes.delete(hash));
   }
-  assert.match((await api("/api/backup/providers")).body.providers[0].backupStatus, /已保存/);
-  const early = await api("/__test/baidu-copy", { now: clock + 4 * 86400000 });
-  assert.deepEqual(early.body.calls, []);
-  for (const rapid of ["nested", "lookup", "wrong-size"]) {
-    await sql([{ sql: "UPDATE external_service_credentials SET metadata=? WHERE provider='baidu'", params: [JSON.stringify(metadata)] }]);
-    const response = await api("/__test/baidu-copy", { now: clock, rapid, appName: "月下集测试" });
-    assert.deepEqual(response.body.calls, rapid === "nested" ? ["mkdir", "precreate"] : ["mkdir", "precreate", "search"]);
-    const [stored] = await sql(["SELECT metadata FROM external_service_credentials WHERE provider='baidu'"]);
-    const outcome = JSON.parse(stored.results[0].metadata);
-    if (rapid === "wrong-size") {
-      assert.equal(outcome.file, undefined);
-      assert.match(outcome.error, /未确认/);
-    } else {
-      assert.equal(outcome.file.path, firstCopy.body.path.replace("/apps/备份/", "/apps/月下集测试/"));
-      assert.equal(outcome.file.size, uploaded.size);
-      assert.equal(outcome.file.id, "123456789012345678");
-    }
-  }
-  const replay = await request(path + "?state=" + state + "&code=fixtureCode", { redirect: "manual" });
-  assert.match(replay.headers.get("location"), /baidu=invalid/);
-  const renewed = await api(path, { reuse: true });
-  assert.equal(renewed.status, 200);
-  const renewedState = new URL(renewed.body.authorizationUrl).searchParams.get("state");
-  const unlink = await request("/api/backup/providers", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "baidu" }) });
-  assert.equal(unlink.status, 200);
-  const late = await request(path + "?state=" + renewedState + "&code=fixtureCode", { redirect: "manual" });
-  assert.match(late.headers.get("location"), /baidu=invalid/);
-  assert.equal((await api("/api/backup/providers")).body.providers[0].configured, false);
+
+  const receipt = { ...job, sha256: sha256(bytes) };
+  assert.equal((await runner("action=complete", { ...receipt, size: 1 })).status, 400);
+  assert.equal((await status()).body.providers[0].lastBackup, null);
+  assert.equal((await runner("action=complete", receipt)).status, 200);
+  assert.equal((await runner("action=complete", receipt)).status, 200);
+  assert.equal((await runner("id=" + job.id + "&offset=0")).status, 409);
+  const completeStatus = (await status()).body.providers[0];
+  assert.equal(completeStatus.lastBackup, "月下集-" + job.id.slice(6) + "-" + receipt.sha256.slice(0, 16) + ".zip");
+  assert.match(completeStatus.backupStatus, /已保存/);
+  assert.ok(!JSON.stringify(completeStatus).includes(token));
+
+  const early = clock + 4 * 86400000;
+  assert.equal((await api("/__test/cron", { now: early })).status, 200);
+  assert.equal(await poll(early), null);
+  const due = clock + 5 * 86400000;
+  assert.equal((await api("/__test/cron", { now: due })).status, 200);
+  const next = await poll(due);
+  assert.ok(next && next.id > job.id);
+
   const drill = await runBackupRestoreDrill([uploaded]);
   assert.deepEqual(drill.counts, manifest.data.counts);
   assert.equal(drill.verifiedImageReferences, manifest.assets.reduce((count, asset) => count + asset.urls.length, 0));

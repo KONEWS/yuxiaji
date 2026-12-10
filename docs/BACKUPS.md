@@ -18,18 +18,37 @@
 
 当前生产 R2 桶 `yuexiaji-assets` 的 r2.dev 访问关闭且没有公开自定义域名。备份保存在私有前缀 `backups-v2/<用户标识的SHA-256>/`，所有网页下载、导入与恢复都要求管理员 Session，并保留现有 CSRF 检查。不得为此桶开启公开访问；如需要公开媒体桶，应先将备份迁往独立私有桶。
 
-这是同一 Cloudflare 账户内的备份；下载 ZIP 后另存到本地或网盘，才能在账户和整个桶同时不可用时恢复。开启自动备份并完成百度授权后，首次复制最近已完成的定时快照，再按快照日期每隔五天复制一份。默认目标为「我的应用数据／备份／月下集备份」。注册应用的目录名不同时，在 Worker 环境变量 BAIDU_BACKUP_APP_NAME 中填写该名称。网盘每个备份日期生成一个完整文件，例如 `月下集-2026-11-24.zip`，包含数据清单和全部归档图片。后台按块传输并校验，恢复时选择这一个 ZIP。旧版已上传的分包仍可按原方式使用。
+下载 ZIP 后可另外保存到本地或网盘，以便 Cloudflare 账户或 R2 桶不可用时恢复。
 
-## 百度网盘授权入口
+## 通过 OpenList 备份到百度网盘
 
-在「账户安全 → 备份与恢复 → 网盘连接」展开百度网盘。首次连接：
+由 OpenList 所在的服务器主动拉取站内快照。月下集每天照常创建 R2 快照，每五天把一份已完成的定时快照复制到百度网盘。首次连接会复制最近的完整快照。面板的「安排网盘备份」可让连接服务在下次检查时处理一份更近的快照。
 
-1. 前往 [百度网盘开放平台](https://pan.baidu.com/union)，申请有网盘权限的应用。
-2. 把面板显示的完整 OAuth 回调地址登记到百度应用（使用实际登录站点的域名，路径为 `/api/backup/providers/baidu`）。
-3. 在面板填写 AppKey、SecretKey，点击「授权百度网盘」；在百度官方页面登录并授权，自动回到安全设置。
-4. 授权成功后显示「已授权」，过期可点击「重新授权」复用已加密保存的应用配置。解绑只移除本站凭据，不删除任何网盘文件。
+沿用百度网盘中的原目录 `/apps/备份/月下集备份`。新文件名采用 `月下集-YYYY-MM-DD-<SHA256前16位>.zip`，每份仍是可单独恢复的完整 ZIP。脚本支持从中断处续传，在服务器上检查 ZIP CRC 并计算 SHA-256。OpenList 确认目标文件名和大小后，脚本才向网站回报完成。相同文件重跑会复用已上传的副本。旧的单文件和分包仍可恢复。
 
-复用既有 `external_service_credentials` 表和 Worker 凭据加密密钥；无需数据库迁移。OAuth state 绑定当前管理员 Session、有效期十分钟且只能使用一次。仅保存加密的应用凭据和 Token，不将密钥放进源码、响应、备份或日志。任务会在到期前刷新令牌，并在百度确认完整 ZIP 的路径和大小后记为完成。可以在网盘连接面板查看进度与最近错误。实际应用申请和百度在线授权需由管理员完成。
+### 配置
+
+1. OpenList 的百度存储须能访问原备份目录。按 OpenList 实际挂载路径找到该目录，创建专用用户，将用户根目录限制为这个备份目录，授予列目录及上传所需权限。脚本通过 OpenList 本机地址连接，默认 `http://127.0.0.1:5244`。
+2. 生成一个随机的 32 字节 Base64URL 字符串，作为 Worker Secret `YUEXIAJI_OPENLIST_BACKUP_TOKEN`。将同一个值放入备份服务器自己的环境文件。该 Token 只可拉取当前待传的完整定时快照和提交结果，站点的管理员会话及内容 API 使用各自的鉴权。
+3. 在 OpenList 所在的 Linux 服务器上，用运行备份的账号安装脚本和 systemd 用户单元。Python 需要 3.9 或更高版本。
+
+```sh
+install -d -m 700 ~/.local/lib/yuexiaji ~/.config/systemd/user
+install -m 700 scripts/openlist-backup.py ~/.local/lib/yuexiaji/openlist-backup.py
+install -m 644 scripts/systemd/yuexiaji-openlist-backup.{service,timer} ~/.config/systemd/user/
+```
+
+4. 创建 `~/.config/yuexiaji-openlist-backup.env` 并设置为 `0600`。设置 `YUEXIAJI_URL` 为月下集的 HTTPS 地址，填写 `YUEXIAJI_OPENLIST_BACKUP_TOKEN`、`OPENLIST_BACKUP_USERNAME`、`OPENLIST_BACKUP_PASSWORD`。`OPENLIST_BACKUP_FOLDER` 默认为 `/`，即专用用户的根目录。使用不同路径时填写该用户登录后可见的目录。系统需为此运行账号持续运行 systemd 用户管理器。
+5. 重新加载 systemd 后启用计时器，再启动一次服务进行验收。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now yuexiaji-openlist-backup.timer
+systemctl --user start yuexiaji-openlist-backup.service
+journalctl --user -u yuexiaji-openlist-backup.service -n 20 --no-pager
+```
+
+计时器每五分钟检查，失败后从本地暂存续跑。验收时确认「网盘连接」出现新文件名，并通过 OpenList 回查文件名与大小。下载真实文件后可运行下文的隔离恢复演练。OpenList 账户和口令只保存在服务器上，`external_service_credentials` 中历史百度 OAuth 记录可留待单独清理。本次升级无需 D1 迁移。
 
 ## 完整性和失败处理
 
@@ -61,7 +80,7 @@ ZIP 使用 STORE 格式流式输出，图片本身已经压缩。CRC 使用 Work
 npm run backup:drill -- "<本机备份.zip>"
 ```
 
-演练使用临时本地 D1 和 R2，依次执行 ZIP 导入、恢复预览、恢复前快照、恢复及读回，退出后释放临时环境。读回会比较完整业务数据，逐个通过图片接口验证图片大小和 SHA-256。终端返回各类记录及成功读回的图片引用数量。CI 使用模拟百度传输写出的 ZIP 执行同一流程。
+演练使用临时本地 D1 和 R2，依次执行 ZIP 导入、恢复预览、恢复前快照、恢复及读回，退出后释放临时环境。读回会比较完整业务数据，逐个通过图片接口验证图片大小和 SHA-256。终端返回各类记录及成功读回的图片引用数量。CI 使用经 OpenList 拉取接口读取的完整 ZIP 执行同一流程。
 
 `npm run check`；`npm test` 包含构建、现有功能回归、真实本地 D1/R2 备份恢复、故障回滚、并发保护、鉴权隔离、ZIP 损坏与重复文件校验、客户端错误快照保留。
 

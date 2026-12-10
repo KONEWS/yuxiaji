@@ -6,11 +6,7 @@ import {
   parseCollectionBackup,
   planCollectionImport,
 } from "../app/lib/collection-backup.ts";
-import {
-  BACKUP_PROVIDERS,
-  getBackupProvider,
-  isBackupComponentEnabledValue,
-} from "../app/lib/backup-providers.ts";
+import { isBackupComponentEnabledValue } from "../app/lib/backup-providers.ts";
 
 function validBackup() {
   return {
@@ -79,9 +75,7 @@ test("planCollectionImport 先按 id、再按类型加外部 id 加标题匹配"
   assert.equal(plan.items[1].action, "create");
 });
 
-test("百度支持自动备份并遵守组件开关", () => {
-  assert.equal(BACKUP_PROVIDERS.length, 1);
-  assert.equal(getBackupProvider("baidu")?.ready, true);
+test("备份组件遵守环境开关", () => {
   assert.equal(isBackupComponentEnabledValue("0"), false);
   assert.equal(isBackupComponentEnabledValue(undefined), true);
 });

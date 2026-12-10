@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy Yuexiaji backup to Baidu through OpenList
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/yuexiaji-openlist-backup.env
+ExecStart=/usr/bin/python3 %h/.local/lib/yuexiaji/openlist-backup.py
+TimeoutStartSec=1h
+UMask=0077
+NoNewPrivileges=true

@@ -1,12 +1,9 @@
 import { uploadMusicCover } from "../../app/lib/mcp-music-cover.ts";
 import { createChatGPTContentRequest } from "../../app/lib/agent-auth.ts";
-import { createHash } from "node:crypto";
-import { runBaiduBackup } from "../../app/lib/baidu-scheduled-backup.ts";
+import { handleOpenListBackup } from "../../app/lib/openlist-backup.ts";
 import * as archives from "../../app/api/backup/archives/route.ts";
 import * as archive from "../../app/api/backup/archive/route.ts";
 import * as providers from "../../app/api/backup/providers/route.ts";
-import * as baidu from "../../app/api/backup/providers/baidu/route.ts";
-import { finishBaiduBackupOAuth } from "../../app/lib/baidu-backup-oauth.ts";
 import * as mediaAssets from "../../app/api/media-assets/route.ts";
 import * as deviceAssets from "../../app/api/device-assets/route.ts";
 import * as avatar from "../../app/api/avatar/route.ts";
@@ -90,55 +87,6 @@ const testWorker = {
           return await uploadMusicCover(internal, async bytes => new Uint8Array([...bytes, 0]));
         } finally { globalThis.fetch = original; }
       }
-      if (url.pathname === "/__test/baidu-copy") {
-        const { now, rapid, appName } = await request.json();
-        let rapidFile;
-        const calls = [];
-        const blocks = [];
-        let file;
-        const realFetch = globalThis.fetch;
-        globalThis.fetch = async (input, init) => {
-          const url = new URL(input);
-          const method = url.searchParams.get("method");
-          if (url.pathname.endsWith("/token")) return Response.json({ access_token: "test", refresh_token: "test", expires_in: 86400 });
-          if (method === "locateupload") {
-            calls.push("locate");
-            return Response.json({ servers: [{ server: "https://untrusted.invalid" }, { server: "https://test.baidupcs.com" }] });
-          }
-          if (method === "upload") {
-            if (url.hostname !== "test.baidupcs.com") throw new Error("unexpected test upload host");
-            calls.push("block");
-            const bytes = await init.body.get("file").arrayBuffer();
-            blocks[Number(url.searchParams.get("partseq"))] = bytes;
-            return Response.json({ md5: createHash("md5").update(new Uint8Array(bytes)).digest("hex") });
-          }
-          if (method === "search") {
-            calls.push("search");
-            const split = rapidFile.path.lastIndexOf("/");
-            if (init.method !== "GET" || url.searchParams.get("dir") !== rapidFile.path.slice(0, split)
-                || url.searchParams.get("key") !== rapidFile.path.slice(split + 1)) throw new Error("incorrect lookup");
-            return Response.json({ list: [rapid === "wrong-size" ? { ...rapidFile, size: 1 } : rapidFile] });
-          }
-          const path = init.body.get("path");
-          if (init.body.get("isdir") === "1") {
-            calls.push("mkdir");
-            return Response.json({ fs_id: 1, path });
-          }
-          calls.push(method);
-          if (method === "precreate" && rapid) {
-            rapidFile = { path, size: Number(init.body.get("size")), fs_id: "123456789012345678" };
-            if (rapid === "nested") {
-              return new Response(JSON.stringify({ return_type: 2, info: rapidFile }).replace('"123456789012345678"', "123456789012345678"));
-            }
-            return Response.json({ return_type: 2 });
-          }
-          if (method === "precreate") return Response.json({ uploadid: "test", block_list: JSON.parse(init.body.get("block_list")).map((_, n) => n) });
-          file = { path, bytes: await new Blob(blocks).arrayBuffer() };
-          return Response.json({ path, fs_id: 2, size: file.bytes.byteLength });
-        };
-        try { for (let i = 0; i < 100 && await runBaiduBackup({ ...env, BAIDU_BACKUP_APP_NAME: appName }, now); i++) { /* resume each checkpoint */ } } finally { globalThis.fetch = realFetch; }
-        return Response.json({ calls, path: file?.path, archive: file && Buffer.from(file.bytes).toString("base64") });
-      }
       if (url.pathname === "/__test/cron") {
         const body = await request.json();
         const injectedError = new Error("injected D1 snapshot batch failure");
@@ -193,18 +141,11 @@ const testWorker = {
         headers.set("x-test-download-parts", String(summary.downloadParts));
         return new Response(bytes, { status: response.status, headers });
       }
-      if (url.pathname === "/api/backup/providers/baidu" && request.method === "GET") {
-        return finishBaiduBackupOAuth(request, async (endpoint, init) => {
-          const outbound = new Request(endpoint, init);
-          const tokenUrl = new URL(outbound.url);
-          if (tokenUrl.origin + tokenUrl.pathname !== "https://openapi.baidu.com/oauth/2.0/token" || outbound.method !== "GET" || outbound.redirect !== "manual" || tokenUrl.searchParams.get("client_secret") !== "fixtureSecret" || tokenUrl.searchParams.get("code") !== "fixtureCode") {
-            return Response.json({ error: "invalid_grant" }, { status: 400 });
-          }
-          return Response.json({ access_token: "fixtureAccess", refresh_token: "fixtureRefresh", expires_in: 3600, scope: "basic netdisk" });
-        });
+      if (url.pathname === "/api/backup/openlist") {
+        return handleOpenListBackup(request, env, Number(request.headers.get("x-test-now")) || Date.now());
       }
       const routes = {
-        "/api/backup/providers": providers, "/api/backup/providers/baidu": baidu,
+        "/api/backup/providers": providers,
         "/api/backup/archives": archives, "/api/backup/archive": archive,
         "/api/media-assets": mediaAssets, "/api/device-assets": deviceAssets,
         "/api/avatar": avatar, "/api/background": background,
