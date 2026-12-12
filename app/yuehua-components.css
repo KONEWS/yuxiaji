@@ -116,7 +116,7 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
 .security-group[hidden] { display: none; }
 .account-security-options { display: grid; grid-template: auto 1fr / minmax(0, 1fr); align-self: stretch; gap: var(--security-card-gap); }
 .security-group > .security-card, .account-security-options > .security-card { grid-area: auto; }
-.security-group :is(.anilist-card, .backup-panel) { grid-column: 1 / -1; }
+.security-group :is(.sync-settings, .anilist-card, .backup-panel) { grid-column: 1 / -1; }
 .security-group .yuehua-button[data-variant="primary"] { justify-self: start; }
 .bangumi-binding-status > .yuehua-button { justify-self: start; }
 .theme-yuehua .backup-panel .yuehua-button {

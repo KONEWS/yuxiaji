@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, lazy, useCallback, useEffect, useState } from "react";
+import type { SyncField, SyncProvider, SyncSettings } from "../lib/constants";
 import { ClientApiError } from "../lib/client-api";
 import { ActionButton, DialogHeading, SegmentedControl } from "./tracker/ui";
 import { useDialogBehavior } from "./tracker/use-dialog-behavior";
@@ -69,7 +70,14 @@ async function apiRequest(path: string, init?: RequestInit) {
   return payload;
 }
 
-export function SecurityPanel({ onClose }: { onClose: () => void }) {
+const syncSources: Array<[SyncProvider, string, string]> = [["bangumi", "Bangumi", "公共目录资料"], ["vndb", "VNDB", "视觉小说资料"]];
+const syncFields: Array<[SyncField, string]> = [["cover", "封面"], ["title", "标题"], ["overview", "简介"], ["score", "评分"]];
+
+export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
+  onClose: () => void;
+  syncSettings: SyncSettings;
+  toggleSyncSetting: (provider: SyncProvider, field: SyncField) => void;
+}) {
   const [data, setData] = useState<Security>(initialSecurity);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -388,7 +396,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
     if (event.target === event.currentTarget) requestClose();
   }}><div ref={dialogRef} tabIndex={-1} className="security-modal" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
     <section className="security-panel embedded" aria-busy={!ready && !loadError}>
-    <DialogHeading title="账号与安全" id="account-dialog-title" className="security-heading" onClose={requestClose} disabled={!canClose} closeLabel="关闭账号与安全" />
+    <DialogHeading title="账号与数据" id="account-dialog-title" className="security-heading" onClose={requestClose} disabled={!canClose} closeLabel="关闭账号与数据" />
     <div className="security-navigation">
       <SegmentedControl<SettingsTab> label="设置分组" value={mustChange ? "account" : tab} onChange={selectTab} disabled={busy || mustChange}
         options={[{ value: "account", label: "账号安全" }, { value: "integrations", label: "数据源" }, { value: "backup", label: "备份" }]} />
@@ -523,6 +531,25 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
       </div>
     </div>
     <div className="security-group sources-group" hidden={mustChange || tab !== "integrations"}>
+      <section className="security-card sync-settings" aria-labelledby="source-sync-title">
+        <h2 id="source-sync-title">来源同步设置</h2>
+        <p>修改来源 ID 或刷新资料时，只更新勾选的字段。进度、收藏状态和标签保持不变。</p>
+        <div className="source-sync-grid">
+          {syncSources.map(([provider, label, description]) => (
+            <div className="source-sync-card" role="group" aria-label={label} key={provider}>
+              <div className="source-sync-heading"><b>{label}</b><small>{description}</small></div>
+              <div className="source-sync-options">
+                {syncFields.map(([field, fieldLabel]) => (
+                  <label key={field} className="source-sync-toggle">
+                    <input type="checkbox" checked={syncSettings[provider][field]} onChange={() => toggleSyncSetting(provider, field)} />
+                    <span>{fieldLabel}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
       <section className="security-card integration-card bangumi-card">
         <div className="security-card-title"><div><h2>Bangumi 同步</h2><p>双向同步收藏状态、评分与进度</p></div><span className={bangumi ? "enabled" : ""}>{bangumi ? "已绑定" : "未绑定"}</span></div>
         <p>Access Token 仅在服务端加密存储。<a href="https://next.bgm.tv/demo/access-token" target="_blank" rel="noreferrer">前往创建令牌 ↗</a></p>
@@ -542,7 +569,7 @@ export function SecurityPanel({ onClose }: { onClose: () => void }) {
         <label>Application Token<input type="password" value={animeScheduleToken} onChange={(event) => setAnimeScheduleToken(event.target.value)} placeholder="粘贴 AnimeSchedule Application Token" autoComplete="off" /></label>
         <ActionButton variant="primary" disabled={busy || !animeScheduleToken.trim()} onClick={bindAnimeSchedule}>{busy ? "处理中…" : animeSchedule?.configured ? "更新令牌" : "保存并连接"}</ActionButton>
         {animeScheduleMessage && <p className={`bangumi-binding-message ${animeScheduleError ? "error" : "success"}`} role="status" aria-live="polite">{animeScheduleMessage}</p>}
-        {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与安全设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <ActionButton variant="danger" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</ActionButton>}</div>}
+        {animeSchedule?.configured && <div className="bangumi-binding-status"><span>凭据来源：{animeSchedule.source === "settings" ? "账号与数据设置" : "服务端环境变量"}</span><span>最近验证：{animeSchedule.lastVerifiedAt ? new Date(animeSchedule.lastVerifiedAt).toLocaleString("zh-CN") : "环境变量模式"}</span>{animeSchedule.source === "settings" && <ActionButton variant="danger" disabled={busy} onClick={unbindAnimeSchedule}>移除当前令牌</ActionButton>}</div>}
       </section>
 
       <section className="security-card integration-card anilist-card">

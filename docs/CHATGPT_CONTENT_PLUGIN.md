@@ -4,7 +4,7 @@
 
 ## Claude、Muse 和其他 AI 客户端
 
-登录月下集，打开「账号与安全 → MCP 连接器」。弹窗会显示当前站点的服务器地址和可直接复制的 Claude Code 命令。每个客户端分别完成月下集管理员授权，随后可在弹窗中逐条撤销授权。
+登录月下集，打开「账号与数据 → MCP 连接器」。弹窗会显示当前站点的服务器地址和可直接复制的 Claude Code 命令。每个客户端分别完成月下集管理员授权，随后可在弹窗中逐条撤销授权。
 
 - **Claude 网页版或桌面版的自定义连接器**：新建远程连接器，填入服务器地址，OAuth 客户端选 **Register automatically**，再登录月下集并核对请求的权限。[Claude 官方说明](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 - **Claude Code**：运行下面的命令，然后在会话中打开 `/mcp`，选择 `yuexiaji` 并完成浏览器授权。[Claude Code 官方说明](https://code.claude.com/docs/en/mcp)
