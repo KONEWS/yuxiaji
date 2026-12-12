@@ -469,9 +469,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .source-sync-card { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 9px; background: white; padding: 12px; }
 .source-sync-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }.source-sync-heading b { color: var(--ink); font-size: 12px; }.source-sync-heading small { color: var(--muted); font-size: 9px; }
 .source-sync-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.source-sync-toggle { min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 31px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--muted); cursor: pointer; font-size: 9px; }
+.sync-settings .source-sync-toggle { min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 31px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--muted); cursor: pointer; font-size: 9px; }
 .source-sync-toggle:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, white); color: var(--ink); }
-.source-sync-toggle input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
+.sync-settings .source-sync-toggle input { width: 15px; height: 15px; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); }
 .connectivity-modal .modal-title p { display: none; }
 .connect-summary { min-height: 76px; display: flex; align-items: center; gap: 18px; padding: 0 0 20px; border-bottom: 1px solid var(--line); }.connect-summary > div { display: grid; gap: 4px; }.connect-summary > div b { font-size: 24px; }.connect-summary > div span { color: #4a9267; font-size: 9px; }.connect-summary > small { color: var(--muted); font-size: 9px; }.connect-summary > button { height: 36px; margin-left: auto; border: 1px solid var(--line); border-radius: 8px; background: white; font-size: 10px; }
 .connection-group { margin-top: 22px; }.connection-group h3 { margin: 0 0 8px; color: var(--muted); font-size: 10px; }
