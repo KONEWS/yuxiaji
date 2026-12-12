@@ -41,8 +41,7 @@
   box-shadow: var(--glass-shadow); transition: box-shadow .22s ease, border-color .22s ease;
 }
 .theme-yuehua :is(.anime-card, .device-card).batch-selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
-.theme-yuehua :is(.icon-button, .quiet-button, .primary-button, .new-collection, .collection-menu-button) { border-radius: 99px; }
-.theme-yuehua .primary-button { background: linear-gradient(135deg, #cff1ff, var(--primary)); box-shadow: inset 0 1px #ffffffcc, 0 4px 12px #66ccff30; }
+.theme-yuehua :is(.icon-button, .quiet-button, .new-collection, .collection-menu-button) { border-radius: 99px; }
 .theme-yuehua .mobile-nav { background: #f7f7ffed; box-shadow: 0 -6px 25px #514a7310; }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .theme-yuehua :is(.topbar, .collection-summary, .schedule-panel, .mobile-nav) {

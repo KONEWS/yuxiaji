@@ -412,7 +412,7 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   const token = "fixture-backup-token-not-for-real-deployments";
   const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   const clock = Date.parse(today + "T05:00:00+08:00");
-  const runner = (query, body, now = clock) => request(path + "?" + query, {
+  const runner = (query, body, now = Date.now()) => request(path + "?" + query, {
     method: query.startsWith("action=") ? "POST" : "GET",
     headers: { cookie: "", authorization: "Bearer " + token, "x-test-now": String(now), "content-type": "application/json" },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -425,12 +425,16 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
 
   await putObject(sources[0].key, Buffer.concat([images[0], Buffer.alloc(4 * 1024 * 1024, 0x3a)]));
   assert.equal((await api("/__test/cron", { now: clock })).status, 200);
-  const poll = async (now = clock) => {
+  const poll = async (now) => {
     const response = await runner("action=poll", null, now);
     assert.equal(response.status, 200);
     return (await response.json()).job;
   };
+  // Cron uses simulated China dates. Provider readiness uses the actual wall clock.
+  const staleJob = await poll(Date.now() - 21 * 60000);
+  assert.equal((await status()).body.providers[0].ready, false);
   const job = await poll();
+  assert.deepEqual(job, staleJob);
   assert.match(job.id, /^daily-\d{4}-\d{2}-\d{2}$/);
   const view = (await status()).body.providers[0];
   assert.equal(view.configured, true);
@@ -480,10 +484,10 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
 
   const early = clock + 4 * 86400000;
   assert.equal((await api("/__test/cron", { now: early })).status, 200);
-  assert.equal(await poll(early), null);
+  assert.equal(await poll(), null);
   const due = clock + 5 * 86400000;
   assert.equal((await api("/__test/cron", { now: due })).status, 200);
-  const next = await poll(due);
+  const next = await poll();
   assert.ok(next && next.id > job.id);
 
   const drill = await runBackupRestoreDrill([uploaded]);

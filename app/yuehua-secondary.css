@@ -18,11 +18,11 @@
 }
 .theme-yuehua :is(.settings-sheet, .detail-drawer) { border-radius: 24px 0 0 24px; }
 .theme-yuehua .security-panel.embedded { background: transparent; }
-.theme-yuehua :is(.detail-drawer > header, .calendar-header, .calendar-toolbar, .security-panel-header, .detail-content > footer) {
+.theme-yuehua :is(.detail-drawer > header, .calendar-header, .calendar-toolbar, .detail-content > footer) {
   background: #f8f7fff0; border-color: #d8d5e680;
 }
 .theme-yuehua .modal-title { border-color: #d8d5e680; }
-.theme-yuehua :is(.modal-title h2, .calendar-header h2, .security-panel-header h1, .detail-drawer > header h2) {
+.theme-yuehua :is(.modal-title h2, .calendar-header h2, .detail-drawer > header h2) {
   color: var(--ink); letter-spacing: .02em;
 }
 .theme-yuehua :is(.settings-section, .detail-divider, .detail-source, .calendar-source-panel, .calendar-day-title, .security-card form, .session-row) { border-color: #d8d5e680; }
@@ -57,12 +57,12 @@
   .detail-storage-editor-actions button, .detail-storage-body > article a, .detail-storage-body > article button,
   .calendar-row-actions button, .calendar-source-actions button, .calendar-custom-actions button,
   .calendar-list-row > button, .calendar-grid article button, .anilist-card-actions .auth-link,
-  .auth-primary, .security-close, .add-search > button) {
+  .auth-primary, .add-search > button) {
   border-radius: 999px; border-color: var(--control-border); background: var(--control-surface);
   box-shadow: var(--control-shadow);
   transition: background .2s ease, border-color .2s ease, box-shadow .2s ease;
 }
-.theme-yuehua :is(.primary-button, .submit-row .primary-button, .auth-primary, .calendar-source-actions button.primary,
+.theme-yuehua :is(.auth-primary, .calendar-source-actions button.primary,
   .calendar-custom-actions button.primary, .add-search > button) {
   border-color: var(--primary-border);
   background: var(--primary-surface); color: var(--primary-ink);
@@ -85,10 +85,10 @@
 .theme-yuehua :is(.sync-type-options button.active, .source-sync-toggle:has(input:checked)) {
   border-color: color-mix(in srgb, var(--accent) 45%, #fff); background: var(--control-selected);
 }
-.theme-yuehua :is(.danger-button, .manager-delete-button, .gallery-image-controls .remove) {
+.theme-yuehua :is(.manager-delete-button, .gallery-image-controls .remove) {
   border-color: var(--danger-border); background: var(--danger-surface); color: var(--danger-ink);
 }
-.theme-yuehua :is(.danger-link, .danger-text, .auth-link.danger-link) { color: var(--danger-ink); }
+.theme-yuehua .danger-text { color: var(--danger-ink); }
 .theme-yuehua :is(.detail-save-error, .auth-message) { color: var(--danger-ink); }
 .theme-yuehua .settings-label > span { color: var(--muted); }
 .theme-yuehua .calendar-list-row.followed { background: #e9f5ff9e; }
@@ -192,25 +192,25 @@
 }
 
 /* Secondary panels share a quiet scrollbar; horizontal tab strips stay hidden. */
-.theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs)) {
+.theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs)) {
   scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 /* Chromium/WebKit use a rounded thumb; Firefox keeps the thin color fallback. */
 @supports selector(::-webkit-scrollbar) {
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs)) { scrollbar-width: auto; scrollbar-color: auto; }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar { width: 9px; height: 9px; }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-track { background: transparent; border-radius: 999px; }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-thumb {
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs)) { scrollbar-width: auto; scrollbar-color: auto; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar { width: 9px; height: 9px; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-track { background: transparent; border-radius: 999px; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-thumb {
     min-height: 32px; border: 2px solid transparent; border-radius: 999px;
     background: linear-gradient(180deg, #9d8eb6e6, #7f6e9de6); background-clip: padding-box;
   }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-thumb:hover {
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-thumb:hover {
     background: linear-gradient(180deg, #82709e, #6d5b89); background-clip: padding-box;
   }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-corner { background: transparent; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-corner { background: transparent; }
 }
 @media (forced-colors: active) {
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs)) { scrollbar-width: auto; scrollbar-color: auto; }
-  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu, .security-grid):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-thumb { background: CanvasText; border-color: Canvas; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs)) { scrollbar-width: auto; scrollbar-color: auto; }
+  .theme-yuehua :where([role="dialog"], [role="dialog"] *, .overlay, .sync-menu, .rounded-select-menu):not(:where(.calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .status-tabs, .media-tabs, .collection-chips, .device-category-tabs))::-webkit-scrollbar-thumb { background: CanvasText; border-color: Canvas; }
 }

@@ -1,14 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { collectionPage } from "../../lib/collection-page";
 
 /** Bound mounted cards without changing the full collection used for search/selection. */
-export function useCollectionPage<T extends { id: number }>(items: T[]) {
+export function useCollectionPage<T extends { id: number }>(items: T[], groupMode = "") {
   const [position, setPosition] = useState({ signature: "", page: 0 });
   const anchor = useRef<HTMLDivElement>(null);
   // Keep the page across edits that preserve order; reset when filters/order change.
-  const signature = items.map((item) => item.id).join(",");
+  const signature = useMemo(() => groupMode + ":" + items.map((item) => item.id).join(","), [groupMode, items]);
   if (position.signature !== signature) setPosition({ signature, page: 0 });
   const range = collectionPage(items.length, position.signature === signature ? position.page : 0);
   const go = (page: number) => {

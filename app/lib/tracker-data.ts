@@ -1,5 +1,5 @@
 import { MEDIA_CATEGORIES } from "./constants";
-import type { MediaTab, MediaType, Status } from "./tracker-types";
+import type { MediaTab, MediaType } from "./tracker-types";
 
 export const primaryStatusMeta = [["watching", "进行中"], ["wish", "未开始"], ["finished", "已完成"]] as const;
 export const secondaryStatusMeta = [["library", "搁置"], ["dropped", "抛弃"]] as const;
@@ -39,7 +39,6 @@ export function formatBeijingTime(date = new Date()) {
   return `${get("month")}月${get("day")}日 · ${get("weekday").replace("周", "星期")} · 北京时间 ${get("hour")}:${get("minute")}`;
 }
 
-export const archivedCounts: Record<Status, number> = { watching: 0, wish: 0, finished: 0, library: 0, dropped: 0 };
 export const week = ["一", "二", "三", "四", "五", "六", "日"] as const;
 
 export const scoreLabels = ["未评分", "不忍直视", "很差", "差", "较差", "不过不失", "还行", "推荐", "力荐", "神作", "超神作"];

@@ -277,3 +277,10 @@ npx wrangler deploy --config wrangler.jsonc
 ### 百度网盘备份接入 OpenList
 
 `worker/index.ts` 单独转发 `/api/backup/openlist` 至专用 Token 鉴权。OpenList 同机上的 `scripts/openlist-backup.py` 分段拉取完整定时 ZIP 并上传到网盘，再回传完成状态。账户安全页仍走管理员 Session 和 CSRF，配置与验收见 `docs/BACKUPS.md`。
+
+## 2026-12-12 收藏列表与本地回归测试
+
+- `app/lib/library-filters.ts` 统一列表和标签统计使用的媒体、状态与合集范围。同一条目的多个标签合并为同名别名时只计一次，标签管理仍保留全部原名。
+- `app/lib/music-shelves.ts` 对完整筛选结果按歌手、专辑或年份分组排序，再按每页 60 首截取。跨页分组显示组内总数，批量全选覆盖全部筛选结果。
+- 首页放送预览只计算所选星期前 5 条的追更状态。媒体和藏品概览随数据更新，切换到音乐时才计算歌手、专辑、作词和评分统计。
+- OpenList 本地测试分别模拟定时快照日期和心跳时间，覆盖过期心跳、恢复在线及第 5 天生成新任务。生产备份行为不变。

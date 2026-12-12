@@ -8,7 +8,6 @@ const PASSWORD_ITERATIONS = 100_000;
 const SESSION_DURATIONS = [86400, 604800, 1296000, 2592000, 31536000] as const;
 
 export type AdminAccount = typeof adminAccount.$inferSelect;
-export type AdminSession = typeof adminSessions.$inferSelect;
 
 function bytesToBase64Url(bytes: Uint8Array) {
   let binary = "";
