@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage } from "../app/lib/collection-page.ts";
+// @ts-expect-error Node's test runner loads TypeScript directly.
+import { galleryCollection, gallerySizes } from "../app/lib/gallery-layout.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, mediaInScope } from "../app/lib/library-filters.ts";
@@ -105,4 +107,56 @@ test("tag counts and lists share the same media, status and collection scope", (
     { label: "X", rawTags: ["x", "y"], count: 2, pinned: true, hidden: false },
     { label: "z", rawTags: ["z"], count: 1, pinned: false, hidden: true },
   ]);
+});
+
+test("gallery wall keeps image order while albums open at the selected cover", () => {
+  const items = [
+    { id: 8, title: "A", jp: "別名", images: [
+      { url: "/cover", sortOrder: 2, isCover: true }, { url: "/first", sortOrder: 1 }, { url: "/first" },
+    ] },
+    { id: 9, title: "Empty" },
+    { id: 10, title: "Legacy", thumbnail: "/legacy" },
+  ] as Anime[];
+  const { wall, photos, albums } = galleryCollection(items, "jp");
+  assert.deepEqual(wall.map(p => p.src), ["/first", "/cover", "", "/legacy"]);
+  assert.deepEqual(albums.map(p => p.src), ["/cover", "", "/legacy"]);
+  assert.equal(albums[0].title, "別名");
+  assert.deepEqual(albums.map(p => p.viewerIndex), [1, -1, 2]);
+  assert.equal(photos[albums[0].viewerIndex].position, 1);
+  assert.equal(photos[2].title, "Legacy");
+  assert.equal(new Set(wall.map(p => p.id)).size, wall.length);
+});
+
+test("gallery pagination can split a group without losing its place in the viewer", () => {
+  const items = [1, 2, 3].map(id => ({
+    id, title: String(id), images: Array.from({ length: 38 }, (_, index) => ({ url: `/${id}/${index}` })),
+  })) as Anime[];
+  const { wall, photos, albums } = galleryCollection(items, "cn");
+  const next = collectionPage(wall.length, 1);
+  assert.deepEqual(albums.map(p => p.viewerIndex), [0, 38, 76]);
+  assert.equal(photos[wall[next.start].viewerIndex].src, "/2/22");
+  assert.equal(wall[next.start].count, 38);
+  assert.equal(wall[next.start - 1].src, "/2/21");
+  assert.equal(photos.length, 114);
+});
+
+test("gallery rows fit narrow and wide canvases without stretching the last image", () => {
+  assert.deepEqual(gallerySizes([], 300, 7), []);
+  const ratios = [.65, 1.8, .5, 1.2, 1, 1, 1, .8, 2, .7, 1.2];
+  for (const width of [292, 362, 734, 976, 1392]) {
+    const gap = width < 600 ? 7 : 12;
+    const sizes = gallerySizes(ratios, width, gap);
+    assert.equal(sizes.length, ratios.length);
+    let used = 0;
+    sizes.forEach(({ width: w, height }, i) => {
+      assert.ok(w > 0 && height > 0 && Math.abs(w / height - ratios[i]) < .001);
+      if (used + gap + w > width) {
+        assert.ok(width - used < 1);
+        used = 0;
+      }
+      used += (used ? gap : 0) + w;
+      assert.ok(used <= width);
+    });
+  }
+  assert.ok(gallerySizes([.6], 1392, 12)[0].width < 200);
 });
