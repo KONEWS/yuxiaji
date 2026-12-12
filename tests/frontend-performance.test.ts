@@ -4,6 +4,11 @@ import { test } from "node:test";
 import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage } from "../app/lib/collection-page.ts";
+import type { Anime } from "../app/lib/tracker-types";
+// @ts-expect-error Node's test runner loads TypeScript directly.
+import { countTags, mediaInScope } from "../app/lib/library-filters.ts";
+// @ts-expect-error Node's test runner loads TypeScript directly.
+import { groupMusicBy, musicShelfPage } from "../app/lib/music-shelves.ts";
 
 test("display cache coalesces edits before serializing and keeps the latest snapshot", () => {
   const writes: string[] = [];
@@ -57,4 +62,47 @@ test("collection pages clamp after filtering and handle empty and exact-size res
   assert.deepEqual(collectionPage(60, 1), { page: 0, pages: 1, start: 0, end: 60 });
   assert.deepEqual(collectionPage(65, 8), { page: 1, pages: 2, start: 60, end: 65 });
   assert.equal(collectionPage(65, -1).page, 0);
+});
+
+function entry(id: number, fields: Partial<Anime>): Anime {
+  return { id, title: String(id), jp: "", note: "", progress: 0, total: 0, status: "watching", kind: "coral", tags: [], ...fields };
+}
+
+test("music shelves page globally ranked groups, preserving totals and every track", () => {
+  const songs = Array.from({ length: 135 }, (_, i) => entry(i, {
+    mediaType: "music", musicArtist: i < 10 ? "A" : i < 70 ? "B" : "C",
+  }));
+  const groups = groupMusicBy(songs, "artist");
+  const pages = [0, 1, 2].map((page) => musicShelfPage(groups, collectionPage(songs.length, page)));
+  assert.deepEqual(pages.map((shelves) => shelves.map((shelf) => [shelf.label, shelf.items.length, shelf.total])), [
+    [["C", 60, 65]], [["C", 5, 65], ["B", 55, 60]], [["B", 5, 60], ["A", 10, 10]],
+  ]);
+  const shown = pages.flat().flatMap((shelf) => shelf.items);
+  assert.deepEqual(shown, [...songs.slice(70), ...songs.slice(10, 70), ...songs.slice(0, 10)]);
+  assert.deepEqual(musicShelfPage([], collectionPage(0, 0)), []);
+});
+
+test("music groups keep unknown years last and group missing albums as singles", () => {
+  const songs = [entry(1, {}), entry(2, { metadata: { director: "", actors: [], region: "", year: 2020 } }), entry(3, { metadata: { director: "", actors: [], region: "", year: 2024 } })];
+  assert.deepEqual(groupMusicBy(songs, "year").map((group) => group.label), ["2024", "2020", "年份未记录"]);
+  assert.deepEqual(groupMusicBy(songs, "album"), [{ label: "单曲", items: songs }]);
+});
+
+test("tag counts and lists share the same media, status and collection scope", () => {
+  const items = [
+    entry(1, { collection: "A", tags: ["x", "y", "x"] }),
+    entry(2, { mediaType: "movie", collection: "A", tags: ["x", "z"] }),
+    entry(3, { mediaType: "music", collection: "A", status: "finished" }),
+    entry(4, { mediaType: "anime", collection: "A", status: "wish" }),
+    entry(5, { collection: "B" }),
+  ];
+  const scoped = mediaInScope(items, "all", false, "watching", "A");
+  assert.deepEqual(scoped, items.slice(0, 2));
+  assert.deepEqual(mediaInScope(items, "music", false, "watching", "all"), [items[2]]);
+  assert.deepEqual(mediaInScope(items, "all", true, "watching", "all"), items);
+  assert.deepEqual(mediaInScope(items, "anime", false, "all", "A"), [items[0], items[3]]);
+  assert.deepEqual(countTags(scoped, { aliases: { x: "X", y: "X" }, pinned: ["y"], hidden: ["x", "z"] }), [
+    { label: "X", rawTags: ["x", "y"], count: 2, pinned: true, hidden: false },
+    { label: "z", rawTags: ["z"], count: 1, pinned: false, hidden: true },
+  ]);
 });

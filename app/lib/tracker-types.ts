@@ -1,4 +1,4 @@
-import type { DeviceCategoryId, DeviceCategoryLabels, DeviceSubCategoryMap, MediaMetadata, TagPreferences } from "./constants";
+import type { DeviceCategoryId, MediaMetadata, TagPreferences } from "./constants";
 import type { MediaStorageLink } from "./client-api";
 import type { DEVICE_STATUSES } from "./constants";
 
@@ -186,10 +186,4 @@ export type AiringSchedule = {
   isCollected: boolean;
   mediaId: number | null;
   mediaTitle: string | null;
-};
-
-export type DevicePreferences = {
-  deviceSubCategories: DeviceSubCategoryMap;
-  deviceCategoryLabels: DeviceCategoryLabels;
-  deviceCategoryManagerTab: DeviceCategoryId;
 };

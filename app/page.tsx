@@ -12,7 +12,8 @@ import { SettingsModal } from "./components/tracker/settings-modal";
 import { LazyPanel } from "./components/tracker/lazy-panel";
 import { ActionButton } from "./components/tracker/ui";
 import { flushClientCache, queueClientCache } from "./lib/client-cache";
-import { archivedCounts, defaultCollections, defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
+import { countTags, mediaInScope } from "./lib/library-filters";
+import { defaultCollections, defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
 import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter } from "./lib/client-save-state";
 import { calendarSourceTokens, calendarEntryMatches, isTrackedCalendarEntry, setCalendarTracking } from "./lib/calendar-tracking";
 import { refreshBangumiRecords } from "./lib/agent-hikari";
@@ -641,17 +642,12 @@ export default function Home() {
 
   useEffect(() => { writeClientCache(TAG_PREFERENCES_KEY, tagPreferences); }, [tagPreferences]);
 
-  const mediaTags = useMemo(() => {
-    const collectionScope = activeMedia === "all" ? !includeStandaloneMedia : isCollectionMediaType(activeMedia);
-    const scoped = anime.filter((item) => {
-      const mediaType = normalizeMediaType(item.mediaType);
-      const inMedia = activeMedia === "all" ? includeStandaloneMedia || isCollectionMediaType(mediaType) : mediaType === activeMedia;
-      const inStatus = !collectionScope || activeStatus === "all" || item.status === activeStatus;
-      const inCollection = activeCollection === "all" || item.collection === activeCollection;
-      return inMedia && inStatus && inCollection;
-    });
-    return Array.from(new Set(scoped.flatMap((item) => item.tags.map((tag) => tagDisplayName(tag, tagPreferences))))).sort((a, b) => a.localeCompare(b, "zh-CN"));
-  }, [anime, activeCollection, activeMedia, activeStatus, includeStandaloneMedia, tagPreferences]);
+  const scopedAnime = useMemo(
+    () => mediaInScope(anime, activeMedia, includeStandaloneMedia, activeStatus, activeCollection),
+    [anime, activeMedia, includeStandaloneMedia, activeStatus, activeCollection],
+  );
+  const tagCounts = useMemo(() => countTags(scopedAnime, tagPreferences), [scopedAnime, tagPreferences]);
+  const mediaTags = useMemo(() => new Set(tagCounts.map((entry) => entry.label)), [tagCounts]);
   const hiddenTagSet = useMemo(() => {
     const hidden = new Set(tagPreferences.hidden);
     Object.entries(tagPreferences.aliases).forEach(([raw, display]) => {
@@ -660,70 +656,71 @@ export default function Home() {
     return hidden;
   }, [tagPreferences]);
   useEffect(() => {
-    if (activeTags.every((tag) => mediaTags.includes(tag))) return;
+    if (activeTags.every((tag) => mediaTags.has(tag))) return;
     const timer = window.setTimeout(() => {
-      setActiveTags((current) => current.filter((tag) => mediaTags.includes(tag)));
+      setActiveTags((current) => current.filter((tag) => mediaTags.has(tag)));
     }, 0);
     return () => window.clearTimeout(timer);
   }, [activeTags, mediaTags]);
-  const musicFacets = useMemo(() => {
-    const music = anime.filter((item) => (item.mediaType || "anime") === "music");
-    const values = (key: "musicAlbum" | "musicArtist" | "lyricist") => Array.from(new Set(music.map((item) => item[key] || "").filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-CN"));
-    return { albums: values("musicAlbum"), artists: values("musicArtist"), lyricists: values("lyricist") };
-  }, [anime]);
+  const taggedAnime = useMemo(() => {
+    if (!activeTags.length && !hiddenTagSet.size) return scopedAnime;
+    return scopedAnime.filter((item) => {
+      if (item.tags.some((tag) => hiddenTagSet.has(tag) || hiddenTagSet.has(tagDisplayName(tag, tagPreferences)))) return false;
+      if (!activeTags.length) return true;
+      const labels = new Set(item.tags.map((tag) => tagDisplayName(tag, tagPreferences)));
+      return activeTags.every((tag) => labels.has(tag));
+    });
+  }, [scopedAnime, activeTags, hiddenTagSet, tagPreferences]);
   const searchIndex = useMemo(() => new Map(anime.map((item) => [item.id,
     `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""}`.toLowerCase(),
   ])), [anime]);
   const normalizedListQuery = deferredListQuery.trim().toLowerCase();
-  const visibleAnime = useMemo(() => anime.filter((item) => {
-    const mediaType = normalizeMediaType(item.mediaType);
-    const collectionScope = activeMedia === "all" ? !includeStandaloneMedia : isCollectionMediaType(activeMedia);
-    const inStatus = !collectionScope || activeStatus === "all" || item.status === activeStatus;
-    const inMedia = activeMedia === "all" ? includeStandaloneMedia || isCollectionMediaType(mediaType) : mediaType === activeMedia;
-    const inCollection = activeCollection === "all" || item.collection === activeCollection;
-    const itemTags = new Set(item.tags.map((tag) => tagDisplayName(tag, tagPreferences)));
-    const inTag = activeTags.every((tag) => itemTags.has(tag));
-    const hiddenByTag = item.tags.some((tag) => hiddenTagSet.has(tag) || hiddenTagSet.has(tagDisplayName(tag, tagPreferences)));
+  const visibleAnime = useMemo(() => taggedAnime.filter((item) => {
     const inSearch = !normalizedListQuery || Boolean(searchIndex.get(item.id)?.includes(normalizedListQuery));
     const inMusicFacet = activeMedia !== "music" || ((musicAlbum === "all" || item.musicAlbum === musicAlbum) && (musicArtist === "all" || item.musicArtist === musicArtist) && (musicLyricist === "all" || item.lyricist === musicLyricist) && (!animeSongsOnly || item.animeSong));
     const inVisualFacet = activeMedia !== "visual" || visualSubtype === "all" || item.visualSubtype === visualSubtype;
     const inVideoFacet = activeMedia !== "video" || videoSubtype === "all" || item.videoSubtype === videoSubtype;
     const passesDroppedFilter = !((activeMedia === "all" || isCollectionMediaType(activeMedia)) && activeStatus === "all" && hideDropped && item.status === "dropped");
     const score = ratingScope === "personal" ? (item.score || 0) : ratingScope === "global" ? (item.globalScore || 0) : Math.max(item.score || 0, item.globalScore || 0);
-    return !hiddenByTag && inStatus && inMedia && inCollection && inTag && inSearch && inMusicFacet && inVisualFacet && inVideoFacet && passesDroppedFilter && score >= scoreFloor;
+    return inSearch && inMusicFacet && inVisualFacet && inVideoFacet && passesDroppedFilter && score >= scoreFloor;
   }).sort((a, b) => {
     if (sortMode === "personal") return (b.score || 0) - (a.score || 0);
     if (sortMode === "global") return (b.globalScore || 0) - (a.globalScore || 0);
     if (sortMode === "progress") return (b.progress / Math.max(b.total, 1)) - (a.progress / Math.max(a.total, 1));
     if (sortMode === "title") return a.title.localeCompare(b.title, "zh-CN");
     return (b.updatedAt || 0) - (a.updatedAt || 0);
-  }), [anime, activeStatus, activeMedia, includeStandaloneMedia, activeCollection, activeTags, normalizedListQuery, searchIndex, musicAlbum, musicArtist, musicLyricist, animeSongsOnly, visualSubtype, videoSubtype, hideDropped, scoreFloor, ratingScope, sortMode, tagPreferences, hiddenTagSet]);
-  const statusCounts = useMemo(() => {
-    const counts: Record<Status | "all", number> = { ...archivedCounts, all: 0 };
-    anime.filter((item) => isCollectionMediaType(normalizeMediaType(item.mediaType))).forEach((item) => { counts[item.status] += 1; });
-    counts.all = anime.length;
-    return counts;
+  }), [taggedAnime, activeStatus, activeMedia, normalizedListQuery, searchIndex, musicAlbum, musicArtist, musicLyricist, animeSongsOnly, visualSubtype, videoSubtype, hideDropped, scoreFloor, ratingScope, sortMode]);
+  const { statusCounts, activeMediaCounts } = useMemo(() => {
+    const statusCounts = { watching: 0, wish: 0, finished: 0, library: 0, dropped: 0, all: anime.length };
+    const activeMediaCounts: Record<MediaType, number> = { anime: 0, movie: 0, tv: 0, game: 0, light_novel: 0, manga: 0, music: 0, visual: 0, video: 0 };
+    for (const item of anime) {
+      const type = normalizeMediaType(item.mediaType);
+      if (isCollectionMediaType(type)) {
+        statusCounts[item.status]++;
+        if (item.status !== "watching") continue;
+      }
+      activeMediaCounts[type]++;
+    }
+    return { statusCounts, activeMediaCounts };
   }, [anime]);
-  const activeMediaCounts = useMemo(() => {
-    const actual: Record<MediaType, number> = { anime: 0, movie: 0, tv: 0, game: 0, light_novel: 0, manga: 0, music: 0, visual: 0, video: 0 };
-    anime.forEach((item) => {
-      const mediaType = normalizeMediaType(item.mediaType);
-      if (!isCollectionMediaType(mediaType) || item.status === "watching") actual[mediaType] += 1;
-    });
-    return actual;
-  }, [anime]);
-  const activeCollectionTotal = (['anime', 'movie', 'tv', 'game', 'light_novel', 'manga'] as MediaType[]).reduce((sum, type) => sum + activeMediaCounts[type], 0);
   const airingBySubjectId = useMemo(() => new Map(airingSchedules.filter((item) => item.subjectId > 0).map((item) => [item.subjectId, item])), [airingSchedules]);
-  const musicTotal = anime.filter((item) => (item.mediaType || "anime") === "music").length;
-  const activeDeviceCount = devices.filter((device) => device.status === "active").length;
-  const totalInvestment = devices.reduce((sum, device) => sum + (device.price || 0), 0);
+  const { activeDeviceCount, totalInvestment, categoryCounts } = useMemo(() => {
+    let activeDeviceCount = 0;
+    let totalInvestment = 0;
+    const categoryCounts = new Map<string, number>();
+    for (const device of devices) {
+      if (device.status === "active") activeDeviceCount++;
+      totalInvestment += device.price || 0;
+      categoryCounts.set(device.category, (categoryCounts.get(device.category) || 0) + 1);
+    }
+    return { activeDeviceCount, totalInvestment, categoryCounts };
+  }, [devices]);
   const visibleDevices = useMemo(() => devices.filter((device) => {
-    const inCategory = deviceCategoryTab === "all" || device.category === deviceCategoryTab;
-    const inSub = deviceSubCategory === "all" || device.subCategory === deviceSubCategory;
-    const inStatus = deviceStatusTab === "all" || device.status === deviceStatusTab;
-    const inSearch = !listQuery.trim() || `${device.name} ${device.subCategory} ${device.tags.join(" ")}`.toLowerCase().includes(listQuery.trim().toLowerCase());
-    return inCategory && inSub && inStatus && inSearch;
-  }), [devices, deviceCategoryTab, deviceSubCategory, deviceStatusTab, listQuery]);
+    if (deviceCategoryTab !== "all" && device.category !== deviceCategoryTab) return false;
+    if (deviceSubCategory !== "all" && device.subCategory !== deviceSubCategory) return false;
+    if (deviceStatusTab !== "all" && device.status !== deviceStatusTab) return false;
+    return !normalizedListQuery || `${device.name} ${device.subCategory} ${device.tags.join(" ")}`.toLowerCase().includes(normalizedListQuery);
+  }), [devices, deviceCategoryTab, deviceSubCategory, deviceStatusTab, normalizedListQuery]);
   const visibleDeviceSubCategories = useMemo(() => {
     const configured = deviceCategoryTab === "all" ? deviceCategories.flatMap((category) => category.subCategories) : deviceSubCategories[deviceCategoryTab] || [];
     const inUse = devices.filter((device) => deviceCategoryTab === "all" || device.category === deviceCategoryTab).map((device) => device.subCategory).filter(Boolean);
@@ -800,7 +797,7 @@ export default function Home() {
   };
   const deleteSelectedAnime = async (ids: number[]) => {
     if (!stateLoaded || mediaLoadError) { setToast("请等待收藏读取成功后再删除；读取失败时请重新加载。"); return false; }
-    const uniqueIds = Array.from(new Set(ids)).filter((id) => anime.some((item) => item.id === id));
+    const uniqueIds = Array.from(new Set(ids)).filter((id) => searchIndex.has(id));
     if (!uniqueIds.length) return false;
     if (!window.confirm(`确定删除选中的 ${uniqueIds.length} 个收藏吗？删除后无法恢复。`)) return false;
     const results = await Promise.allSettled(uniqueIds.map(async (id) => {
@@ -1226,17 +1223,17 @@ export default function Home() {
         {Object.entries(mediaSaveStates).map(([id, error]) => <div key={id} role={error ? "alert" : "status"}><span>{error || "正在保存收藏…"}</span>{error && <button onClick={() => { const failed = failedMediaSaves.current.get(Number(id)); if (failed) void persistAnime(failed.item, failed.original).catch(() => undefined); }}>重试保存</button>}</div>)}
         {Object.values(mediaSaveStates).some(Boolean) && <button onClick={() => window.location.reload()}>刷新核对云端</button>}
       </section>}
-        <CollectionSummary beijingTime={beijingTime} activeCollectionTotal={activeCollectionTotal} activeMediaCounts={activeMediaCounts} activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment} musicTotal={musicTotal} />
+        <CollectionSummary beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts} activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment} />
       {activeView === "acg" ? <MediaLibrary
         anime={anime} visibleAnime={visibleAnime} collections={collections} activeStatus={activeStatus} setActiveStatus={setActiveStatus} statusCounts={statusCounts}
         activeMedia={activeMedia} setActiveMedia={setActiveMedia} includeStandaloneMedia={includeStandaloneMedia} setIncludeStandaloneMedia={setIncludeStandaloneMedia} mediaOrder={mediaOrder} mediaDragIndex={mediaDragIndex} moveMediaTab={moveMediaTab}
         activeCollection={activeCollection} setActiveCollection={setActiveCollection} selectCollection={selectCollection} openCollectionManager={() => setModal("collection_manager")}
         openAdd={() => setModal("add")} openCollection={() => setModal("collection")} openVisualSubtypeManager={openVisualSubtypeManager} acgLayout={acgLayout} setAcgLayout={setAcgLayout} musicLayout={musicLayout} setMusicLayout={setMusicLayout}
-        ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagPreferences={tagPreferences} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortMode={sortMode} setSortMode={setSortMode}
-        musicFacets={musicFacets} musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels} openVideoSubtypeManager={openVideoSubtypeManager}
+        ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagCounts={tagCounts} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortMode={sortMode} setSortMode={setSortMode}
+        musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels} openVideoSubtypeManager={openVideoSubtypeManager}
         onAdjust={(id, delta) => adjust(id, delta, Date.now())} onDetails={openDetails} onRate={(id, score) => rateAnime(id, score, Date.now())} onBatchDelete={deleteSelectedAnime} titleMode={titleMode} openCalendar={openCalendar} toggleCalendarTracking={(entry) => toggleCalendarTracking(entry, Date.now())} airingSchedules={airingSchedules} airingBySubjectId={airingBySubjectId}
       /> : <DeviceLibrary
-        devices={devices} visibleDevices={visibleDevices} activeCount={activeDeviceCount} totalInvestment={totalInvestment} categoryTab={deviceCategoryTab} setCategoryTab={setDeviceCategoryTab} categories={deviceCategories} categoryLabels={deviceCategoryLabels} statusTab={deviceStatusTab} setStatusTab={setDeviceStatusTab} visibleSubCategories={visibleDeviceSubCategories} subCategory={deviceSubCategory} setSubCategory={setDeviceSubCategory} openCategoryManager={openDeviceCategoryManager} layout={deviceLayout} setLayout={setDeviceLayout} openEditor={openDeviceEditor} onDelete={deleteDevice} onReceipt={openReceipt}
+        deviceCount={devices.length} categoryCounts={categoryCounts} visibleDevices={visibleDevices} activeCount={activeDeviceCount} totalInvestment={totalInvestment} categoryTab={deviceCategoryTab} setCategoryTab={setDeviceCategoryTab} categories={deviceCategories} categoryLabels={deviceCategoryLabels} statusTab={deviceStatusTab} setStatusTab={setDeviceStatusTab} visibleSubCategories={visibleDeviceSubCategories} subCategory={deviceSubCategory} setSubCategory={setDeviceSubCategory} openCategoryManager={openDeviceCategoryManager} layout={deviceLayout} setLayout={setDeviceLayout} openEditor={openDeviceEditor} onDelete={deleteDevice} onReceipt={openReceipt}
       />}
     </div>
 

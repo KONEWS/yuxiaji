@@ -6,7 +6,6 @@ export const AIRING_TIMEZONE = "Asia/Tokyo";
 export const AIRING_SOURCE = "bangumi";
 export const ANILIST_AIRING_SOURCE = "anilist";
 export const ANIMESCHEDULE_AIRING_SOURCE = "animeschedule";
-export const CUSTOM_AIRING_SOURCE = "custom";
 
 export type AiringSchedule = {
   subjectId: number;

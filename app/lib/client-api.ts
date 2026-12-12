@@ -238,11 +238,6 @@ export async function removeMedia(id: number) {
   return readJson<{ ok: boolean }>(response);
 }
 
-export async function loadMediaStorageLinks(mediaId: number) {
-  const response = await fetch(`/api/media/storage?mediaId=${encodeURIComponent(String(mediaId))}`, { headers: { accept: "application/json" }, cache: "no-store" });
-  return readJson<{ mediaId: number; storageLinks: MediaStorageLink[] }>(response);
-}
-
 export async function saveMediaStorageLink(mediaId: number, link: MediaStorageLink) {
   const response = await fetch("/api/media/storage", {
     method: link.id ? "PATCH" : "POST",
@@ -392,16 +387,6 @@ export async function uploadMediaImage(file: File) {
   form.append("image", new File([blob], "media-image.webp", { type: "image/webp" }));
   const response = await fetch("/api/media-assets", { method: "POST", body: form });
   return readJson<{ ok: boolean; url: string }>(response);
-}
-
-/** Attach or replace the images belonging to a gallery record. */
-export async function saveGalleryImages(subjectId: number, images: MediaImage[]) {
-  const response = await fetch("/api/gallery/images", {
-    method: "PATCH",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ subjectId, images }),
-  });
-  return readJson<{ ok: boolean; images: MediaImage[] }>(response);
 }
 
 export async function removeGalleryImage(id: number) {
