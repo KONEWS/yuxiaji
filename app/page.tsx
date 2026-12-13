@@ -1264,6 +1264,7 @@ export default function Home() {
       setSecurityAutoOpen(false);
       const url = new URL(window.location.href);
       url.searchParams.delete("security");
+      url.searchParams.delete("mcp");
       url.searchParams.delete("force");
       url.searchParams.delete("baidu");
       if (url.hash === "#backup-cloud") url.hash = "";
@@ -1275,6 +1276,7 @@ export default function Home() {
       accentColor={accentColor} setAccentColor={setAccentColor}
       softness={softness} setSoftness={setSoftness}
       titleMode={titleMode} setTitleMode={setTitleMode}
+      backgroundUrl={backgroundVersion ? customBackgroundUrl(backgroundVersion) : ""}
       uploadBackground={uploadBackground}
       syncSettings={syncSettings}
       toggleSyncSetting={toggleSyncSetting}
