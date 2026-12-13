@@ -5,6 +5,7 @@ import "./yuehua-secondary.css";
 import "./yuehua-components.css";
 import "./music.css";
 import "./gallery.css";
+import "./ziye.css";
 import { YuehuaMotion } from "./components/tracker/yuehua-motion";
 
 export const metadata: Metadata = {
@@ -26,7 +27,9 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="zh-CN"><head>
+  return <html lang="zh-CN" suppressHydrationWarning><head>
+    {/* Apply the local palette before first paint, including on the login page. */}
+    <script dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem("yuexiaji:theme")==="ziye")document.documentElement.dataset.theme="ziye"}catch{}` }} />
     <link rel="shortcut icon" href="/favicon-32.png?v=2" />
     <link rel="icon" href="/favicon-32.png?v=2" sizes="32x32" type="image/png" />
     <link rel="icon" href="/favicon-192.png?v=2" sizes="192x192" type="image/png" />
