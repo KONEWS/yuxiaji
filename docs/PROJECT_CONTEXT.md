@@ -35,7 +35,7 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 主页面、状态协调、加载缓存、保存队列、搜索与筛选 | `app/page.tsx` |
 | 整体外观和主题 | `app/globals.css`、`app/layout.tsx` |
 | 媒体网格/列表、统计 | `app/components/tracker/media-library.tsx`、`collection-summary.tsx` |
-| 画廊图片墙、相册与大图 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
+| 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
 | 媒体添加、详情、画廊图片管理、存储关联、日历 | `app/components/tracker/media-modals.tsx` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
@@ -49,7 +49,9 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 
 收藏状态：`watching`、`wish`、`finished`、`library`、`dropped`。前六类有收藏进度；音乐、画廊、视频作为独立资产展示。画廊最多 60 张展示图片，媒体最多 12 个存储关联。
 
-画廊独立视图按浏览器本地键 `yuexiaji:gallery-layout` 记忆。图片墙按图片分页，相册和列表按作品分页。无图条目保留编辑入口，连续看图跳过无图条目。批量选择按作品 ID 处理，进入选择时图片墙临时切到相册，不改变视图偏好。全部媒体混排仍使用通用卡片。
+画廊仅显示图片墙，按图片分页，不再读取旧布局偏好。无图条目保留编辑入口，连续看图跳过无图条目。详情跟随当前图片切换，组内缩略图可跨分页跳转。选择任一图片按作品 ID 选中整组，批量删除仍作用于整件作品。全部媒体混排仍使用通用卡片。
+
+大图浏览器在详情区域内嵌套作品编辑层，复用 DetailDrawer、最新版本读取和保存冲突检查。保存后只更新当前组，按图片地址恢复所选图片。画廊新增与编辑不提供封面定位。媒体表没有独立创建时间，「最新添加」和「最早添加」按 user_subjects 自增 ID 排序，避免编辑资料改变入库顺序。
 
 主页面先恢复 localStorage 缓存，然后并行加载服务端偏好、媒体和设备；服务端成功响应具有最终优先级。偏好以约 450ms 防抖保存，媒体保存按本地条目排队并映射服务端 ID。排查“保存后回退”“刷新才显示”“Agent 写了但页面没变”时，需要同时检查服务端结果、页面内存及缓存；当前未发现媒体自动轮询或针对 OpenClaw 的实时推送。
 

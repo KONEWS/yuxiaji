@@ -684,6 +684,9 @@ export default function Home() {
     const score = ratingScope === "personal" ? (item.score || 0) : ratingScope === "global" ? (item.globalScore || 0) : Math.max(item.score || 0, item.globalScore || 0);
     return inSearch && inMusicFacet && inVisualFacet && inVideoFacet && passesDroppedFilter && score >= scoreFloor;
   }).sort((a, b) => {
+    // user_subjects.id is AUTOINCREMENT. Unlike updatedAt it stays fixed after edits.
+    if (sortMode === "newest") return b.id - a.id;
+    if (sortMode === "oldest") return a.id - b.id;
     if (sortMode === "personal") return (b.score || 0) - (a.score || 0);
     if (sortMode === "global") return (b.globalScore || 0) - (a.globalScore || 0);
     if (sortMode === "progress") return (b.progress / Math.max(b.total, 1)) - (a.progress / Math.max(a.total, 1));
@@ -843,18 +846,22 @@ export default function Home() {
     setCalendarDay(day);
     setModal("calendar");
   };
-  const openDetails = async (id: number) => {
+  const loadDetail = async (id: number) => {
     const queueId = mediaLocalIds.current.get(id) || id;
-    if (mediaSaveStates[queueId] !== undefined) { setToast("这条收藏还有未确认的修改，请先重试保存，或刷新核对云端内容。"); return; }
+    if (mediaSaveStates[queueId] !== undefined) throw new Error("这条收藏还有未确认的修改，请先重试保存，或刷新核对云端内容。");
     const requestId = ++detailRequest.current;
+    const payload = await loadMedia({ id: String(id) });
+    if (requestId !== detailRequest.current) return;
+    const raw = payload.subjects[0];
+    if (!raw) throw new Error("此收藏已被删除，请刷新收藏库。");
+    const current = normalizeLoadedAnime(raw as Partial<Anime> & Record<string, unknown>);
+    confirmedMedia.current.set(current.id, current);
+    setAnime((items) => items.map((item) => item.id === id ? current : item));
+    return current;
+  };
+  const openDetails = async (id: number) => {
     try {
-      const payload = await loadMedia({ id: String(id) });
-      if (requestId !== detailRequest.current) return;
-      const raw = payload.subjects[0];
-      if (!raw) throw new Error("此收藏已被删除，请刷新收藏库。");
-      const current = normalizeLoadedAnime(raw as Partial<Anime> & Record<string, unknown>);
-      confirmedMedia.current.set(current.id, current);
-      setAnime((items) => items.map((item) => item.id === id ? current : item));
+      if (!await loadDetail(id)) return;
       setDetailId(id); setModal("detail");
     } catch (error) { setToast(error instanceof Error ? error.message : "读取收藏详情失败，请重试。"); }
   };
@@ -1230,6 +1237,15 @@ export default function Home() {
           window.scrollTo({ top: 0, behavior: "instant" });
         }} beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts} activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment} />}
       {activeView === "acg" ? <MediaLibrary
+        galleryEditor={{
+          load: loadDetail, discard: discardDetailEdits, remove: removeAnime,
+          save: async (item, original) => {
+            await persistAnime(item, original);
+            return confirmedMedia.current.get(item.id) || item;
+          },
+          collections, uploadImage: uploadImageAsset, imageUploading: thumbnailUploading,
+          visualSubtypeLabels, videoSubtypeLabels, syncSettings, titleMode,
+        }}
         anime={anime} visibleAnime={visibleAnime} collections={collections} activeStatus={activeStatus} setActiveStatus={setActiveStatus} statusCounts={statusCounts}
         activeMedia={activeMedia} setActiveMedia={setActiveMedia} includeStandaloneMedia={includeStandaloneMedia} setIncludeStandaloneMedia={setIncludeStandaloneMedia} mediaOrder={mediaOrder} mediaDragIndex={mediaDragIndex} moveMediaTab={moveMediaTab}
         activeCollection={activeCollection} setActiveCollection={setActiveCollection} selectCollection={selectCollection} openCollectionManager={() => setModal("collection_manager")}

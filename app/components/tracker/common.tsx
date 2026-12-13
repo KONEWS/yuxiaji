@@ -16,7 +16,7 @@ export function Rating({ score = 0, onRate }: { score?: number; onRate: (score: 
 
 export type RoundedSelectOption<T extends string | number> = { value: T; label: string };
 
-export function RoundedSelect<T extends string | number>({ value, options, onChange, ariaLabel, className = "" }: { value: T; options: RoundedSelectOption<T>[]; onChange: (value: T) => void; ariaLabel: string; className?: string }) {
+export function RoundedSelect<T extends string | number>({ value, options, onChange, ariaLabel, className = "", closeOnScroll = true }: { closeOnScroll?: boolean; value: T; options: RoundedSelectOption<T>[]; onChange: (value: T) => void; ariaLabel: string; className?: string }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const pointerGesture = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -26,22 +26,24 @@ export function RoundedSelect<T extends string | number>({ value, options, onCha
     const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
     const closeOnResize = () => setOpen(false);
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    const closeOnScroll = (event: Event) => {
+    const handleScroll = (event: Event) => {
       const target = event.target;
       if (!(target instanceof Node) || !root.current?.contains(target)) setOpen(false);
     };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", closeOnEscape);
     window.addEventListener("resize", closeOnResize);
-    window.addEventListener("scroll", closeOnScroll, true);
+    if (closeOnScroll) window.addEventListener("scroll", handleScroll, true);
     return () => {
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", closeOnEscape);
       window.removeEventListener("resize", closeOnResize);
-      window.removeEventListener("scroll", closeOnScroll, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
-  }, []);
-  return <div ref={root} className={`rounded-select ${className}`}>
+  }, [closeOnScroll]);
+  return <div ref={root} onKeyDown={event => {
+    if (open && event.key === "Escape") { event.preventDefault(); setOpen(false); }
+  }} className={`rounded-select ${className}`}>
     <button type="button" className="rounded-select-trigger" aria-haspopup="listbox" aria-expanded={open} aria-label={ariaLabel} onClick={() => setOpen((current) => !current)}><span>{selected?.label || "请选择"}</span><i className="rounded-select-chevron" aria-hidden="true" /></button>
     {open && <div
       className="rounded-select-menu"
