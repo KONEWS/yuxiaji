@@ -1,0 +1,135 @@
+/* The first paint follows the palette set in the document head. */
+.moon-shadow { transform: translate(16px, -16px); }
+[data-theme="ziye"] .moon-shadow { transform: translate(0, 0); }
+[data-theme="ziye"] .theme-yuehua .moon-mark { filter: drop-shadow(0 0 6px #e1d9ff80); }
+[data-theme="ziye"] .theme-yuehua .moon-brand:hover .moon-mark { filter: drop-shadow(0 0 9px #ebe3ffba); }
+@media (prefers-reduced-motion: no-preference) {
+  .moon-shadow { transition: transform .46s cubic-bezier(.35, 0, .2, 1); }
+  ::view-transition-old(root), ::view-transition-new(root) {
+    animation-duration: .46s;
+    animation-timing-function: cubic-bezier(.35, 0, .2, 1);
+    pointer-events: none;
+  }
+}
+
+.theme-yuehua .theme-options > button {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  gap: 7px; min-height: 54px; color: var(--muted); font-size: 11px;
+}
+.theme-options b { font-size: 13px; color: var(--ink); }
+.theme-options i {
+  width: 26px; height: 26px; border-radius: 50%; border: 1px solid #a598cc66;
+  background: radial-gradient(circle at 35% 32%, white 15%, #cdefff 42%, #b7a6eb);
+}
+.theme-options button:last-child i {
+  background: radial-gradient(circle at 63% 34%, #686074 34%, transparent 36%),
+    radial-gradient(circle at 48% 46%, #f3eaff 38%, transparent 40%), linear-gradient(145deg, #8d839f, #474251);
+}
+
+html[data-theme="ziye"] {
+  color-scheme: dark;
+  --canvas: #272435;
+  --paper: #413d4c;
+  --gallery-bg: #3b3744;
+  --night-sky: radial-gradient(ellipse 68% 590px at 5% 0%, #4d4366, transparent),
+    radial-gradient(ellipse 60% 720px at 98% 20%, #403956, transparent), var(--canvas);
+  background: var(--canvas);
+}
+[data-theme="ziye"] .theme-yuehua {
+  --ink: #faf8ff; --muted: #e0dce9; --soft: #cbc5d6;
+  --line: #645e71; --line-strong: #898196;
+  --primary-strong: color-mix(in srgb, var(--primary) 12%, #e6d9fa);
+  --tint: color-mix(in srgb, var(--accent) 20%, #423d50);
+  --glass: linear-gradient(135deg, #595365d9, #443f50db 65%, #484453db);
+  --glass-panel: linear-gradient(145deg, #514b5ef7, #393642f7 64%, #413c4cf7);
+  --glass-inset: linear-gradient(125deg, #e7dcfa12, #e3d8f409);
+  --glass-field: #2d2936cc; --glass-border: #e6dcf429;
+  --glint: inset 0 1px #ebdfff14;
+  --glass-shadow: var(--glint), 0 12px 32px #1d192533;
+  --control-border: #7d758c; --control-surface: #534d62;
+  --control-selected: #706581; --control-selected-border: #a99aba;
+  --control-focus: #e0cff9; --control-shadow: var(--glint);
+  --primary-surface: linear-gradient(125deg, #e2d7f2, color-mix(in srgb, var(--primary) 14%, #c8b8df));
+  --primary-ink: #30293a; --primary-border: #ece2fa80; --primary-shadow: var(--glint), 0 3px 16px #2b273355;
+  --danger-ink: #ffb6cc; --danger-border: #904968; --danger-surface: #482139;
+  --selection: linear-gradient(135deg, #807490, #655a77);
+  background: var(--night-sky);
+
+  & .auth-page { background: var(--night-sky); }
+  & .custom-background::after { background: #302b3cbe; }
+  & :is(.topbar, .mobile-nav, .collection-summary, .schedule-panel, .anime-card, .device-card, .music-record) {
+    background: var(--glass); border-color: var(--glass-border); box-shadow: var(--glass-shadow);
+  }
+  & :is(.topbar, .mobile-nav) { background: #36323fee; }
+  & :is(.anime-card, .device-card, .music-record):is(:hover, .batch-selected) { border-color: var(--control-selected-border); }
+  & :is(.overview-copy h1, .week-strip button.active, .week-strip button.active small, .settings-label,
+    .detail-summary, .detail-form label, .form-grid label, .add-modal > label, .collection-modal > label) { color: var(--ink); }
+  & :is(.library-search, .desktop-nav, .mobile-view-tabs, .status-tabs, .view-toggle, .week-strip,
+    .yuehua-segments, .calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .media-type-picker, .bangumi-sync-direction) {
+    background: #2825338f; border-color: var(--glass-border); box-shadow: none;
+  }
+  & .yuehua-sliding::before, & :is(.desktop-nav, .mobile-view-tabs, .week-strip, .media-tabs,
+    .status-tabs, .view-toggle, .collection-chips, .yuehua-segments, .device-category-tabs):not(.yuehua-sliding) > button.active {
+    background: var(--selection); box-shadow: var(--glint); border-color: var(--control-selected-border);
+  }
+  & .yuehua-sliding > button.active { background: transparent; box-shadow: none; border-color: transparent; }
+  & :is(.collection-controls, .collection-row, .tag-library, .sort-filter-bar, .settings-section, .detail-divider,
+    .detail-source, .modal-title, .calendar-day-title, .session-row, .connection-row, .calendar-list-row) { border-color: var(--line); }
+  & :is(.new-collection, .collection-menu-button, .cover-position-heading button, .tag-manage-trigger, .tag-library-chips button, .batch-select-trigger,
+    .sort-filter-bar label, .status-more, .library-tools select, .sort-filter-bar select, .rating, .card-actions .square,
+    .anime-list-actions .square, .device-chips button, .device-status-select, .sync-type-options button, .source-sync-toggle,
+    .save-notices button, .receipt-button, .file-picker, .sync-menu .manage) {
+    background: var(--control-surface); border-color: var(--control-border); color: var(--ink); box-shadow: var(--glint);
+  }
+  & :is(.calendar-list-row.followed, .calendar-list-row:hover, .lookup-results > button:hover, .sync-menu > button:hover,
+    .all-status:hover, .device-category-tabs button:hover, .media-tabs button:hover, .collection-chips button:hover,
+    .status-tabs button:hover, .view-toggle button:hover, .rounded-select-menu button:hover) { background: var(--tint); }
+  & :is(.overlay, .settings-secondary-overlay, .security-overlay, .calendar-overlay, .detail-overlay) { background: #1c1a2499; }
+  & :is(.settings-sheet, .calendar-modal, .security-modal, .sync-menu, .rounded-select-menu, .auth-card,
+    .modal-card, .detail-drawer, .detail-drawer:has(.detail-content[data-media-type="visual"])) {
+    background: var(--glass-panel); box-shadow: var(--glass-shadow), 0 24px 70px #211e2766;
+  }
+  & :is(.detail-drawer > header, .calendar-header, .calendar-toolbar, .detail-content > footer, .submit-row,
+    .cover-position-editor, .calendar-filters, .gallery-image-add-row, .calendar-grid, .lookup-results > p, .music-filter-bar) {
+    background: var(--paper); border-color: var(--line);
+  }
+  & :is(.color-option, .account-row, .source-sync-card, .security-card, .connection-row, .connection-loading,
+    .detail-source-links, .detail-storage-links, .detail-storage-editor, .detail-storage-body > article,
+    .gallery-images-field, .gallery-image-editor article, .subcategory-sort-list > *, .tag-manager-row,
+    .tag-manager-cloud-item, .calendar-grid article, .calendar-week-group > div, .calendar-custom-form,
+    .detail-personal-rating, .source-suggestion, .lookup-results, .tag-merge-banner) { box-shadow: var(--glint); }
+  & :is(.form-grid, .detail-form, .settings-sheet, .security-card, .modal-card, .auth-card, .calendar-modal)
+    :is(input, textarea, select) { border-color: var(--control-border); }
+  & :is(.anime-list-tags span, .device-tags span, .anime-personal-tags span, .detail-tags span, .tag-editor-preview em, .photo-tags, .reset-colors) { color: var(--control-focus); }
+  & :is(.danger-text, .detail-save-error, .batch-delete-button) { color: var(--danger-ink); }
+  & .batch-delete-button { background: var(--danger-surface); border-color: var(--danger-border); }
+  & :is(.anime-list-row, .device-list-row, .schedule-row.current, .calendar-empty) { background: var(--glass-inset); }
+  & :is(.media-tabs button i, .unified-library-tabs .media-mode-button > i, .device-category-tabs button i,
+    .media-badge, .next-episode, .connection-row > i, .sync-type-options button i, .calendar-list-row.followed > button) {
+    background: var(--tint); color: var(--primary-strong);
+  }
+  & :is(.unified-library-tabs .media-mode-button.active, .media-tabs button.active, .device-category-tabs button.active) > i {
+    background: #e1d7ef; color: var(--primary-ink);
+  }
+  & :is(.card-actions .record, .anime-list-actions .record, .detail-status, .anime-poster > .poster-status) {
+    background: var(--primary-surface); color: var(--primary-ink);
+  }
+  & .detail-summary > p, & :is(input, textarea)::placeholder { color: var(--soft); }
+  & :is(.sync-trigger.open, .sync-trigger:hover, .week-strip button:hover, .device-list-row:hover,
+    .anime-list-row:hover, .source-sync-toggle:has(input:checked)) { background: var(--tint); }
+  & .cover-position-ranges input[type="range"] { background: var(--line-strong); }
+  /* Match the mobile card's forced button styles in globals.css. */
+  & .mobile-detail-trigger { background: var(--control-surface) !important; color: var(--ink) !important; }
+  & .progress-track { background: var(--line); }
+  & .rating button:not(.on) { color: #b3a9c2; }
+  & .rating button.on { color: var(--control-focus); }
+  & :is(.sync-type-options button, .source-sync-toggle, .tag-library-chips button, .device-chips button):is(.active, [aria-pressed="true"]) {
+    background: var(--control-selected); border-color: var(--control-selected-border);
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    --glass: var(--paper); --glass-panel: var(--paper);
+  }
+  & .gallery-viewer[open], & .gallery-viewer::backdrop { background: #282530; }
+  & .photo-stack { --panel: #3c3847; --panel-accent: #e1d6f1; }
+  & .viewer-bar button:is([aria-expanded=true], [aria-pressed=true]) { background: var(--control-selected); color: var(--ink); }
+}

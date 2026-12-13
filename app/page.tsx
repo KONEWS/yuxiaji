@@ -8,6 +8,7 @@ import { DeviceLibrary, normalizeDevice as normalizeLibraryDevice } from "./comp
 import { defaultCoverFraming } from "./lib/cover-framing";
 import { MediaLibrary } from "./components/tracker/media-library";
 import { DeviceModal, DeviceSubCategoryModal, ReceiptModal, AddModal, CalendarModal, CollectionManagerModal, CollectionModal, CompletionModal, DetailDrawer, VideoSubtypeModal, VisualSubtypeModal, ConnectivityModal, SyncMenu, SyncModal } from "./components/tracker/lazy-dialogs";
+import { MoonThemeButton } from "./components/tracker/theme";
 import { SettingsModal } from "./components/tracker/settings-modal";
 import { LazyPanel } from "./components/tracker/lazy-panel";
 import { ActionButton } from "./components/tracker/ui";
@@ -1208,7 +1209,7 @@ export default function Home() {
   return <main className={`app-shell font-${font} theme-yuehua ${closingModal ? "secondary-closing" : ""}`} style={{ "--softness": softness / 100, "--primary": primaryColor, "--accent": accentColor } as React.CSSProperties}>
     {backgroundVersion > 0 && <div className="custom-background" style={{ backgroundImage: `url("${customBackgroundUrl(backgroundVersion)}")` }} />}
     <header className="topbar"><div className="topbar-inner">
-      <button className="brand moon-brand" aria-label="月下集首页" title="返回首页" onClick={() => { setActiveView("acg"); setActiveStatus("watching"); setActiveMedia("all"); setIncludeStandaloneMedia(false); setActiveCollection("all"); setActiveTags([]); }}><svg className="moon-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><defs><radialGradient id="yuehua-moon" cx=".35" cy=".3" r=".75"><stop stopColor="#ffffff" /><stop offset=".6" stopColor="#f3f5ff" /><stop offset="1" stopColor="#b5d4f4" /></radialGradient></defs><circle cx="16" cy="16" r="11.5" fill="url(#yuehua-moon)" stroke="#b5cae9" strokeWidth=".5" /><g fill="#a1b3ce" opacity=".18"><circle cx="12" cy="12" r="2.6" /><circle cx="20" cy="18" r="3.4" /><circle cx="12.5" cy="22" r="1.7" /></g></svg></button>
+      <MoonThemeButton />
       <nav className="desktop-nav" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
       <label className="library-search" inert={modal === "settings"}><span>⌕</span><input type="search" name="collection-search" autoComplete="off" value={listQuery} onChange={(event) => {
         // A password manager can update an unfocused field without a search interaction.
