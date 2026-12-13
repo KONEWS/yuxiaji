@@ -40,7 +40,7 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
 | 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方直接显示登录会话，列表在卡片内滚动） |
-| Bangumi 账户与来源同步设置 | 首页「外观设置 → 账号与数据 → 数据源」中的 `app/components/security-panel.tsx` |
+| Bangumi 账户与来源同步设置 | 首页「设置 → 数据源与同步」中的 `app/components/security-panel.tsx` |
 | 前端类型、枚举和规范化 | `app/lib/tracker-types.ts`、`constants.ts`、`tracker-data.ts` |
 | ChatGPT、Claude 及桌面 MCP 内容连接、OAuth 与撤销 | `app/lib/mcp-server.ts`、`mcp-content-tools.ts`、`mcp-oauth.ts`、`docs/CHATGPT_CONTENT_PLUGIN.md` |
 | ChatGPT 音乐封面附图上传 | `app/lib/mcp-file-image.ts`、`mcp-music-cover.ts`；经 OAuth 内部调用，未增加公开 Agent 入口 |
@@ -232,7 +232,7 @@ npx wrangler deploy --config wrangler.jsonc
 ## 12. 共用组件与操作恢复
 
 - 共用组件：`app/components/tracker/ui.tsx` 提供 `ActionButton`、`DialogHeading`、`DialogActions`、`SegmentedControl`。已用于媒体/藏品编辑、合集与子类型管理、设置、同步窗口、连通性窗口和日历中的对应控件。备份普通操作和下载链接共用同一按钮样式，解除绑定和确认恢复沿用危险操作样式。控件保留原生按钮行为、关闭可访问名称、禁用状态与 `aria-pressed`。
-- 外观设置提供默认浅色「月华」和灰紫色「紫夜」。`app/layout.tsx` 在首屏读取本机 `yuexiaji:theme`，`app/components/tracker/theme.tsx` 让左上角月亮与外观设置共用主题选择。满月表示月华，残月表示紫夜，点击月亮切换时保留当前筛选，`app/ziye.css` 复用月华布局和动效。主题选择不写入账户偏好，主辅色仍由原有设置管理。
+- 设置的「外观与显示」提供默认浅色「月华」和灰紫色「紫夜」。`app/layout.tsx` 在首屏读取本机 `yuexiaji:theme`，`app/components/tracker/theme.tsx` 让左上角月亮与主题选项共用主题选择。满月表示月华，残月表示紫夜，点击月亮切换时保留当前筛选，`app/ziye.css` 复用月华布局和动效。主题选择不写入账户偏好，主辅色仍由原有设置管理。
 - `app/yuehua-components.css` 集中按钮/危险操作/焦点/选中状态令牌，旧二级页面也消费相同令牌。原有 `YuehuaMotion` 继续管理选中高亮；没有新增轮询或自动加载收藏。
 - 迁移 `0026_agent_operation_recovery.sql` 仅为 `agent_operations` 增加 `request_hash`、`retry_safe`、`started_at`。历史行默认不能重跑，无摘要历史回执仍兼容重放。
 - 请求摘要包含方法、路径、排序后的查询参数、资源、操作、目标 ID 与规范化 JSON；只存 SHA-256。音乐封面以条目/标题/文件 ID 的摘要作为稳定文件身份，临时下载地址变化不使同一文件重试冲突。画廊上传包含文件 hash、来源及封面标记。超过 160 字符的键拒绝，不截断。
@@ -268,7 +268,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 - 媒体、设备和偏好独立读取，慢请求不再阻塞其他区域；失败保留缓存并显示提示，未读取成功的数据不能保存。接口仍一次读取完整集合，本次仅对前端渲染分页，每页最多 60 条，搜索/排序/批量选择保持完整数据语义。
 - 列表查询使用延后渲染和预计算文本索引；过滤结果或顺序变化时回到第一页。可见卡片使用 content-visibility，键盘焦点和打印保持可见。
-- 详情、添加、日历与备份窗口按需加载。外观设置和账号面板随首页加载，账号数据在面板打开后读取。进入账号面板时隐藏外观设置及其遮罩，收藏列表保留原有筛选与滚动位置。搜索框关闭自动填充且仅接受焦点内的输入，账号表单为凭据提供独立字段。外部搜索取消过期请求；展示缓存合并写入并在空闲时序列化，页面隐藏时刷新。云端保存队列和确认语义不变。
+- 详情、添加、日历与备份窗口按需加载。设置在 900px 及以上使用居中双栏窗口，左侧导航，右侧直接显示外观控件；窄屏使用抽屉，按需展开配色、字体和标题选项。背景、账号安全、数据源与同步、数据备份、MCP 连接器通过 `settings-frame.tsx` 切换单层页面，按需读取数据。窄屏二级页按 Esc 返回上级，宽屏按 Esc 退出设置。收藏列表保留原有筛选与滚动位置。搜索框关闭自动填充且仅接受焦点内的输入，账号表单为凭据提供独立字段。外部搜索取消过期请求；展示缓存合并写入并在空闲时序列化，页面隐藏时刷新。云端保存队列和确认语义不变。
 - 去除首次打开时最多 30 条封面自动回写；封面刷新仍通过明确的同步操作触发。滑动高亮只测量选择/尺寸变化的控件组，滚动不再全页扫描；保留减少动态效果偏好。
 - 音乐使用独立唱片卡片、方形封面、歌手/专辑层级与评分；音乐页全宽展示，不插入番剧日历。保留歌曲列表及已有布局偏好；新默认网格，手机双列。样式放在 app/music.css，沿用月华颜色和控件 token。
 - frontend-performance.test.ts 覆盖缓存合并/故障隔离及分页边界；上传体积测试改用节流的本地 HTTP 传输，仍严格验证 401/413，避免早期拒绝时本地代理产生 ECONNRESET。

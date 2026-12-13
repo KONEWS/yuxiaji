@@ -3,9 +3,8 @@
 import { FormEvent, lazy, useCallback, useEffect, useState } from "react";
 import type { SyncField, SyncProvider, SyncSettings } from "../lib/constants";
 import { ClientApiError } from "../lib/client-api";
-import { ActionButton, DialogHeading, SegmentedControl } from "./tracker/ui";
-import { useDialogBehavior } from "./tracker/use-dialog-behavior";
-import { McpManagementDialog } from "./mcp-management-dialog";
+import { ActionButton } from "./tracker/ui";
+import { SettingsFrame, type SettingsNavigation, type SettingsPage } from "./tracker/settings-frame";
 import { LazyPanel } from "./tracker/lazy-panel";
 
 const BackupPanel = lazy(() => import("./backup-panel").then(({ BackupPanel }) => ({ default: BackupPanel })));
@@ -73,8 +72,8 @@ async function apiRequest(path: string, init?: RequestInit) {
 const syncSources: Array<[SyncProvider, string, string]> = [["bangumi", "Bangumi", "公共目录资料"], ["vndb", "VNDB", "视觉小说资料"]];
 const syncFields: Array<[SyncField, string]> = [["cover", "封面"], ["title", "标题"], ["overview", "简介"], ["score", "评分"]];
 
-export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
-  onClose: () => void;
+export function SecurityPanel({ tab, back, close, sidebar, syncSettings, toggleSyncSetting }: SettingsNavigation & {
+  tab: Extract<SettingsPage, "account" | "integrations" | "backup">;
   syncSettings: SyncSettings;
   toggleSyncSetting: (provider: SyncProvider, field: SyncField) => void;
 }) {
@@ -99,17 +98,7 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
   const [twoFactorAuth, setTwoFactorAuth] = useState({ currentPassword: "", totpCode: "" });
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
 
-  type SettingsTab = "account" | "integrations" | "backup";
-  const [tab, setTab] = useState<SettingsTab>(() => new URLSearchParams(window.location.search).has("baidu") || window.location.hash === "#backup-cloud" ? "backup" : "account");
-  const [backupVisited, setBackupVisited] = useState(tab === "backup");
-  const [integrationsVisited, setIntegrationsVisited] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(() => new URLSearchParams(window.location.search).get("mcp") === "1");
   const [forcePasswordChange] = useState(() => new URLSearchParams(window.location.search).get("force") === "1");
-  const selectTab = (next: SettingsTab) => {
-    setTab(next);
-    if (next === "backup") setBackupVisited(true);
-    if (next === "integrations") setIntegrationsVisited(true);
-  };
   const [bangumi, setBangumi] = useState<BangumiBinding | null>(null);
   const [bangumiToken, setBangumiToken] = useState("");
   const [bangumiValidityDays, setBangumiValidityDays] = useState(7);
@@ -155,7 +144,7 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
   }, [loadAttempt, receiveSecurity]);
 
   useEffect(() => {
-    if (!integrationsVisited || !ready) return;
+    if (tab !== "integrations" || !ready || data.account.mustChangePassword) return;
     let active = true;
     async function loadIntegrations() {
       const [bangumiResult, animeScheduleResult, aniListResult] = await Promise.allSettled([
@@ -176,7 +165,7 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
     }
     void loadIntegrations();
     return () => { active = false; };
-  }, [integrationsVisited, ready]);
+  }, [tab, ready, data.account.mustChangePassword]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -383,25 +372,9 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
     }
   };
 
-  const { dialogRef, requestClose } = useDialogBehavior<HTMLDivElement>({ close: onClose, busy: !canClose });
-  function closeMcp() {
-    setMcpOpen(false);
-    const url = new URL(window.location.href);
-    if (!url.searchParams.has("mcp")) return;
-    url.searchParams.delete("mcp");
-    window.history.replaceState(window.history.state, "", url);
-  }
-
-  return <><div className="overlay security-overlay" inert={mcpOpen} onPointerDown={(event) => {
-    if (event.target === event.currentTarget) requestClose();
-  }}><div ref={dialogRef} tabIndex={-1} className="security-modal" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
-    <section className="security-panel embedded" aria-busy={!ready && !loadError}>
-    <DialogHeading title="账号与数据" id="account-dialog-title" className="security-heading" onClose={requestClose} disabled={!canClose} closeLabel="关闭账号与数据" />
-    <div className="security-navigation">
-      <SegmentedControl<SettingsTab> label="设置分组" value={mustChange ? "account" : tab} onChange={selectTab} disabled={busy || mustChange}
-        options={[{ value: "account", label: "账号安全" }, { value: "integrations", label: "数据源" }, { value: "backup", label: "备份" }]} />
-      <ActionButton className="mcp-entry" disabled={busy || mustChange} onClick={() => setMcpOpen(true)}>MCP 连接器 ›</ActionButton>
-    </div>
+  const page = mustChange ? "account" : tab;
+  return <SettingsFrame sidebar={sidebar} page={page} back={back} close={close} busy={!canClose}>
+    <section className="security-panel" aria-busy={!ready && !loadError}>
     <div className={`security-panel-progress ${ready || loadError ? "ready" : ""}`} aria-hidden="true" />
     {mustChange && <div className="security-force-banner" role="alert">当前正在使用一次性临时密码，请先在「账号与密码」中更新密码后再关闭此窗口。</div>}
     {message && <div className="security-toast" data-tone={messageTone} role="status" aria-live="polite"><span>{message}</span><button type="button" onClick={() => setMessage("")} aria-label="关闭提示">×</button></div>}
@@ -411,7 +384,7 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
       <ActionButton onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新读取</ActionButton>
     </div>}
     <div className="security-content">
-    <div className="security-group account-group" hidden={!mustChange && tab !== "account"}>
+    {page === "account" && <div className="security-group account-group">
       <section className="security-card account-security-card">
         <div className="security-card-title"><div><h2>账号与密码</h2><p>管理管理员登录凭据</p></div><span>管理员</span></div>
         <div className="security-subblock">
@@ -529,8 +502,8 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
         </div>
       </section>
       </div>
-    </div>
-    <div className="security-group sources-group" hidden={mustChange || tab !== "integrations"}>
+    </div>}
+    {page === "integrations" && <div className="security-group sources-group">
       <section className="security-card sync-settings" aria-labelledby="source-sync-title">
         <h2 id="source-sync-title">来源同步设置</h2>
         <p>修改来源 ID 或刷新资料时，只更新勾选的字段。进度、收藏状态和标签保持不变。</p>
@@ -579,15 +552,16 @@ export function SecurityPanel({ onClose, syncSettings, toggleSyncSetting }: {
         <div className="anilist-card-actions"><a className="auth-link" href="https://docs.anilist.co/" target="_blank" rel="noreferrer">查看接口文档 ↗</a></div>
       </section>
 
-    </div>
-    <div className="security-group backup-group" hidden={mustChange || tab !== "backup"}>
-      {backupVisited && <LazyPanel close={requestClose}
+    </div>}
+    {page === "backup" && <div className="security-group backup-group">
+      <LazyPanel close={back}
         fallback={<p role="status">正在加载备份功能…</p>}
         errorFallback={<p role="alert">备份功能加载失败，请刷新后重试。</p>}>
-        <BackupPanel />
-      </LazyPanel>}
+        <BackupPanel onBusyChange={setBusy} />
+      </LazyPanel>
+    </div>}
     </div>
-    </div>
-    <footer className="security-footer"><ActionButton onClick={logout} disabled={busy}>退出登录</ActionButton></footer>
-  </section></div></div>{mcpOpen && <McpManagementDialog close={closeMcp} />}</>;
+    {page === "account" && <footer className="security-footer"><ActionButton onClick={logout} disabled={busy}>退出登录</ActionButton></footer>}
+    </section>
+  </SettingsFrame>;
 }

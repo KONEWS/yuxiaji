@@ -55,7 +55,7 @@ function BackupDownloads({ backup, busy, onRefresh }: { backup: ArchiveSummary; 
 }
 
 /** All writes remain behind the authenticated backup APIs. */
-export function BackupPanel() {
+export function BackupPanel({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const titleId = useId();
   const previewId = useId();
   const jsonInput = useRef<HTMLInputElement>(null);
@@ -145,6 +145,7 @@ export function BackupPanel() {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
+    onBusyChange(true);
     setBusyLabel(label);
     setIsError(false);
     setMessage(label);
@@ -165,7 +166,7 @@ export function BackupPanel() {
       setMessage(failure.message);
     } finally {
       if (operation.current === controller) operation.current = null;
-      if (mounted.current) setBusyLabel("");
+      if (mounted.current) { setBusyLabel(""); onBusyChange(false); }
     }
   }
 

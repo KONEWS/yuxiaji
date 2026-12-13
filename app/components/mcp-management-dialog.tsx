@@ -1,21 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ActionButton, DialogHeading } from "./tracker/ui";
-import { useDialogBehavior } from "./tracker/use-dialog-behavior";
+import { ActionButton } from "./tracker/ui";
+import { SettingsFrame, type SettingsNavigation } from "./tracker/settings-frame";
 
 type Grant = { id: string; clientName: string; createdAt: string; scopes: string[]; status: "completed" | "pending" };
 type Connections = { csrf: string; grants: Grant[] };
 const path = "/connect/chatgpt/manage";
 const scopeLabels: Record<string, string> = { "content:read": "读取", "content:write": "编辑", "content:delete": "删除", offline_access: "持续访问" };
 
-export function McpManagementDialog({ close }: { close: () => void }) {
+export function McpManagementDialog({ back, close, sidebar }: SettingsNavigation) {
   const [list, setList] = useState<Connections | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [revoking, setRevoking] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
-  const { dialogRef, requestClose } = useDialogBehavior({ close, busy: revoking });
   const endpoint = new URL("/mcp", window.location.origin).href;
 
   useEffect(() => {
@@ -49,9 +48,7 @@ export function McpManagementDialog({ close }: { close: () => void }) {
     catch { setCopyStatus("请选中文字后手动复制。"); }
   }
 
-  return <div className="overlay mcp-dialog-overlay" onPointerDown={event => { if (event.target === event.currentTarget) requestClose(); }}>
-    <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="mcp-title" className="modal-card mcp-dialog">
-      <DialogHeading title="MCP 连接器" id="mcp-title" onClose={requestClose} disabled={revoking} closeLabel="关闭 MCP 连接器" />
+  return <SettingsFrame sidebar={sidebar} page="mcp" back={back} close={close} busy={revoking}>
       <div className="mcp-dialog-body">
         <h3>客户端接入</h3>
         <p>添加远程服务器，传输方式选 Streamable HTTP，授权方式选 OAuth 自动注册。</p>
@@ -66,6 +63,5 @@ export function McpManagementDialog({ close }: { close: () => void }) {
           : <ul>{list.grants.map(grant => <li key={grant.id}><div><strong>{grant.clientName}</strong><p>{grant.scopes.map(scope => scopeLabels[scope] || scope).join(" · ")}</p><small>{grant.status === "pending" ? "尚未换取令牌" : "已完成授权"} · {new Date(grant.createdAt).toLocaleString("zh-CN")}</small></div>
             <ActionButton variant="danger" disabled={revoking} onClick={() => revoke(grant)}>撤销授权</ActionButton></li>)}</ul>}
       </div>
-    </section>
-  </div>;
+  </SettingsFrame>;
 }
