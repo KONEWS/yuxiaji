@@ -15,7 +15,6 @@ export type GalleryPhoto = {
 
 export function galleryCollection(items: Anime[], titleMode: string) {
   const photos: GalleryPhoto[] = [];
-  const albums: GalleryPhoto[] = [];
   const wall: GalleryPhoto[] = [];
   for (const item of items) {
     const images = normalizeMediaImages(item.images, item.thumbnail);
@@ -27,11 +26,24 @@ export function galleryCollection(items: Anime[], titleMode: string) {
         src: mediaImageUrl(image), viewerIndex: image ? photos.length : -1,
       };
       wall.push(photo);
-      if (!image || image.isCover) albums.push(photo);
       if (image) photos.push(photo);
     }
   }
-  return { photos, albums, wall };
+  return { photos, wall };
+}
+
+// Refresh only the edited group so a change in wall sorting doesn't move the viewer.
+export function refreshGalleryGroup(photos: GalleryPhoto[], index: number, item: Anime, titleMode: string) {
+  const current = photos[index];
+  const start = index - current.position;
+  const group = galleryCollection([item], titleMode).photos;
+  if (!group.length || item.mediaType !== "visual") return null;
+  const match = group.findIndex(photo => photo.src === current.src);
+  const next = [...photos.slice(0, start), ...group, ...photos.slice(start + current.count)];
+  return {
+    photos: next.map((photo, viewerIndex) => photo.viewerIndex === viewerIndex ? photo : { ...photo, viewerIndex }),
+    index: start + (match === -1 ? Math.min(current.position, group.length - 1) : match),
+  };
 }
 
 // Keep reading order left to right. Choose the row break closest to the target

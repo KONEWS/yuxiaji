@@ -5,7 +5,7 @@ import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
-import { galleryCollection, gallerySizes } from "../app/lib/gallery-layout.ts";
+import { galleryCollection, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, mediaInScope } from "../app/lib/library-filters.ts";
@@ -109,7 +109,7 @@ test("tag counts and lists share the same media, status and collection scope", (
   ]);
 });
 
-test("gallery wall keeps image order while albums open at the selected cover", () => {
+test("gallery wall keeps image order, marks covers and skips empty records in the viewer", () => {
   const items = [
     { id: 8, title: "A", jp: "別名", images: [
       { url: "/cover", sortOrder: 2, isCover: true }, { url: "/first", sortOrder: 1 }, { url: "/first" },
@@ -117,23 +117,38 @@ test("gallery wall keeps image order while albums open at the selected cover", (
     { id: 9, title: "Empty" },
     { id: 10, title: "Legacy", thumbnail: "/legacy" },
   ] as Anime[];
-  const { wall, photos, albums } = galleryCollection(items, "jp");
+  const { wall, photos } = galleryCollection(items, "jp");
   assert.deepEqual(wall.map(p => p.src), ["/first", "/cover", "", "/legacy"]);
-  assert.deepEqual(albums.map(p => p.src), ["/cover", "", "/legacy"]);
-  assert.equal(albums[0].title, "別名");
-  assert.deepEqual(albums.map(p => p.viewerIndex), [1, -1, 2]);
-  assert.equal(photos[albums[0].viewerIndex].position, 1);
+  assert.deepEqual(wall.filter(p => p.image?.isCover).map(p => p.src), ["/cover", "/legacy"]);
+  assert.equal(wall[0].title, "別名");
+  assert.deepEqual(wall.map(p => p.viewerIndex), [0, 1, -1, 2]);
+  assert.equal(photos[wall[1].viewerIndex].position, 1);
   assert.equal(photos[2].title, "Legacy");
   assert.equal(new Set(wall.map(p => p.id)).size, wall.length);
+});
+
+test("editing a group keeps the selected photo and reindexes its neighbors", () => {
+  const work = { id: 2, mediaType: "visual", title: "旧标题", images: [{ url: "/a" }, { url: "/b" }] } as Anime;
+  const { photos } = galleryCollection([{ id: 1, thumbnail: "/previous" } as Anime, work, { id: 3, thumbnail: "/next" } as Anime], "cn");
+  const edited = { ...work, title: "新标题", images: [{ url: "/b" }, { url: "/a" }, { url: "/c" }] };
+  const result = refreshGalleryGroup(photos, 2, edited, "cn")!;
+  assert.equal(result.index, 1);
+  assert.equal(result.photos[result.index].title, "新标题");
+  assert.deepEqual(result.photos.map(photo => photo.src), ["/previous", "/b", "/a", "/c", "/next"]);
+  assert.deepEqual(result.photos.map(photo => photo.viewerIndex), [0, 1, 2, 3, 4]);
+  assert.equal(photos[2].src, "/b");
+  const removed = refreshGalleryGroup(photos, 2, { ...work, images: [{ url: "/a" }] }, "cn")!;
+  assert.equal(removed.photos[removed.index].src, "/a");
+  assert.equal(refreshGalleryGroup(photos, 2, { ...work, images: [] }, "cn"), null);
 });
 
 test("gallery pagination can split a group without losing its place in the viewer", () => {
   const items = [1, 2, 3].map(id => ({
     id, title: String(id), images: Array.from({ length: 38 }, (_, index) => ({ url: `/${id}/${index}` })),
   })) as Anime[];
-  const { wall, photos, albums } = galleryCollection(items, "cn");
+  const { wall, photos } = galleryCollection(items, "cn");
   const next = collectionPage(wall.length, 1);
-  assert.deepEqual(albums.map(p => p.viewerIndex), [0, 38, 76]);
+  assert.deepEqual(photos.filter(p => p.position === 0).map(p => p.viewerIndex), [0, 38, 76]);
   assert.equal(photos[wall[next.start].viewerIndex].src, "/2/22");
   assert.equal(wall[next.start].count, 38);
   assert.equal(wall[next.start - 1].src, "/2/21");
