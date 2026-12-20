@@ -5,6 +5,7 @@ import * as archives from "../../app/api/backup/archives/route.ts";
 import * as archive from "../../app/api/backup/archive/route.ts";
 import * as providers from "../../app/api/backup/providers/route.ts";
 import * as mediaAssets from "../../app/api/media-assets/route.ts";
+import { deleteMediaAsset } from "../../app/lib/media-storage.ts";
 import * as deviceAssets from "../../app/api/device-assets/route.ts";
 import * as avatar from "../../app/api/avatar/route.ts";
 import * as background from "../../app/api/background/route.ts";
@@ -26,6 +27,9 @@ const testWorker = {
         const statements = await request.json();
         return Response.json({ results: await env.DB.batch(statements.map((statement) => typeof statement === "string"
           ? env.DB.prepare(statement) : env.DB.prepare(statement.sql).bind(...(statement.params ?? [])))) });
+      }
+      if (url.pathname === "/__test/delete-media" && request.method === "POST") {
+        return Response.json({ deleted: await deleteMediaAsset((await request.json()).url, env.DEFAULT_USER_ID) });
       }
       if (url.pathname === "/__test/object") {
         const key = url.searchParams.get("key");

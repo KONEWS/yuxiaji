@@ -5,6 +5,7 @@ import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
 import type { Anime } from "../../lib/tracker-types";
 import { refreshGalleryGroup, type GalleryPhoto } from "../../lib/gallery-layout";
+import { previewUrl } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 
 function sourceLink(value?: string) {
@@ -188,7 +189,7 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
           show(index + (dx < 0 ? 1 : -1));
         }
       }}>
-      {broken ? <p role="status">图片加载失败，请在“详情”中编辑作品并检查图片地址。</p> :
+      {broken ? <p role="status">大图加载失败 <button type="button" onClick={() => setFailed("")}>重新加载</button></p> :
         <button type="button" className={zoomed ? "viewer-image zoomed" : "viewer-image"}
           aria-label={zoomed ? "恢复完整图片" : "放大图片"}
           onPointerDown={(event) => {
@@ -219,7 +220,10 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
           <button type="button" key={entry.id} ref={entry === photo ? currentThumb : undefined}
             aria-current={entry === photo ? "true" : undefined}
             aria-label={`查看组内第 ${entry.position + 1} 张`} onClick={() => show(entry.viewerIndex)}>
-            <img src={entry.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+            <img src={previewUrl(entry.src)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+              onError={event => {
+                if (event.currentTarget.getAttribute("src") !== entry.src) event.currentTarget.src = entry.src;
+              }} />
           </button>)}
       </div> : <span>单图作品</span>}
       <button type="button" aria-label="下一张" disabled={index === photos.length - 1} onClick={() => show(index + 1)}>›</button>

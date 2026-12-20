@@ -2,6 +2,7 @@
   "name": "yuexiaji-backup-archive-test",
   "main": "backup-archive-worker.mjs",
   "compatibility_date": "2026-05-15",
+  "images": { "binding": "IMAGES" },
   "compatibility_flags": ["nodejs_compat"],
   "vars": { "YUEXIAJI_OPENLIST_BACKUP_TOKEN": "fixture-backup-token-not-for-real-deployments", "DEFAULT_USER_ID": "backup-archive-owner", "YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY": "fixture-only-not-a-production-credential" },
   "d1_databases": [{ "binding": "DB", "database_name": "backup-archive-test", "database_id": "00000000-0000-0000-0000-000000000072" }],

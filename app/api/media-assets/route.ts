@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { getCurrentUser } from "../../lib/current-user";
 import { guardBrowserApi } from "../../lib/admin-auth";
+import { wallPreview } from "../../lib/media-storage";
 
 const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -38,10 +39,17 @@ export async function GET(request: Request) {
   const guard = await guardBrowserApi(request);
   if (guard) return guard;
   const email = getCurrentUser();
-  const version = assetVersion(new URL(request.url).searchParams.get("v"));
+  const params = new URL(request.url).searchParams;
+  const version = assetVersion(params.get("v"));
   if (!version) return new Response("Not found", { status: 404 });
-  const object = await env.BUCKET.get(await keyFor(email, version));
-  if (!object) return new Response("Not found", { status: 404 });
+  const key = await keyFor(email, version);
+  if (params.get("preview") === "wall") {
+    // Fail open to the same authenticated display image when conversion is unavailable.
+    const preview = await wallPreview(env.BUCKET, env.IMAGES, key).catch(() => null);
+    if (preview) return preview;
+  }
+  const object = await env.BUCKET.get(key);
+  if (!object) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set("etag", object.httpEtag);
