@@ -155,23 +155,35 @@ test("gallery pagination can split a group without losing its place in the viewe
   assert.equal(photos.length, 114);
 });
 
-test("gallery rows fit narrow and wide canvases without stretching the last image", () => {
+test("empty galleries and sparse single rows keep their natural size", () => {
   assert.deepEqual(gallerySizes([], 300, 7), []);
-  const ratios = [.65, 1.8, .5, 1.2, 1, 1, 1, .8, 2, .7, 1.2];
-  for (const width of [292, 362, 734, 976, 1392]) {
-    const gap = width < 600 ? 7 : 12;
-    const sizes = gallerySizes(ratios, width, gap);
-    assert.equal(sizes.length, ratios.length);
-    let used = 0;
-    sizes.forEach(({ width: w, height }, i) => {
-      assert.ok(w > 0 && height > 0 && Math.abs(w / height - ratios[i]) < .001);
-      if (used + gap + w > width) {
-        assert.ok(width - used < 1);
-        used = 0;
-      }
-      used += (used ? gap : 0) + w;
-      assert.ok(used <= width);
-    });
-  }
   assert.ok(gallerySizes([.6], 1392, 12)[0].width < 200);
+  assert.deepEqual(gallerySizes([.6, .7], 1400, 12).map(tile => tile.height), [285, 285]);
+});
+
+test("multi-row galleries fill every row, including pages ending in a landscape or three portraits", () => {
+  const pages = [
+    [.65, 1.8, .5, 1.2, 1, 1, 1, .8, 2, .7, 1.2],
+    [...Array(55).fill(.93), 2.23, .665, .6, .71, 1.855],
+    [...Array(30).fill(.78), ...Array(21).fill(.65), .75, .75, 1.37, .71, .555, .67, .677, .75, .76],
+  ];
+  for (const ratios of pages) {
+    for (const width of [292, 362, 599.75, 734, 976, 1392, 1399.75, 1400]) {
+      const gap = width < 600 ? 7 : 12;
+      const sizes = gallerySizes(ratios, width, gap);
+      assert.equal(sizes.length, ratios.length);
+      let used = 0;
+      for (const [index, tile] of sizes.entries()) {
+        if (used && used + gap + tile.width > width) {
+          assert.ok(width - used < 1);
+          used = 0;
+        }
+        assert.ok(tile.width > 0 && tile.height > 0 && tile.height < 400);
+        assert.ok(Math.abs(tile.width / tile.height - ratios[index]) < .001);
+        used += (used ? gap : 0) + tile.width;
+        assert.ok(used <= width);
+      }
+      assert.ok(width - used < 1, `last row uses ${used} of ${width}px`);
+    }
+  }
 });

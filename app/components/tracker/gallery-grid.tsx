@@ -34,9 +34,9 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
     const element = grid.current!;
-    const update = () => setWidth(element.clientWidth);
-    update();
-    const observer = new ResizeObserver(update);
+    // Rounding the wall up to an integer can wrap the last tile at fractional zoom.
+    setWidth(element.getBoundingClientRect().width);
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
