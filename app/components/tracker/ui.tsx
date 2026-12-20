@@ -24,7 +24,7 @@ export function DialogActions({ className = "", ...props }: HTMLAttributes<HTMLD
   return <div {...props} className={`submit-row yuehua-dialog-actions ${className}`} />;
 }
 
-export type SegmentOption<T extends string> = { value: T; label: ReactNode; disabled?: boolean };
+type SegmentOption<T extends string> = { value: T; label: ReactNode; disabled?: boolean };
 
 /** Selection buttons keep native keyboard access and expose their pressed state. */
 export function SegmentedControl<T extends string>({ value, options, onChange, label, className = "", disabled = false }: {

@@ -5,7 +5,7 @@ import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
 import type { Anime } from "../../lib/tracker-types";
 import { refreshGalleryGroup, type GalleryPhoto } from "../../lib/gallery-layout";
-import type { VisualSubtypeLabels } from "../../lib/constants";
+import type { SubtypeLabels } from "../../lib/constants";
 
 function sourceLink(value?: string) {
   if (!value) return null;
@@ -17,7 +17,7 @@ function sourceLink(value?: string) {
 
 function PhotoDetails({ photo, labels, resolution, edit }: {
   photo: GalleryPhoto;
-  labels: VisualSubtypeLabels;
+  labels: SubtypeLabels;
   resolution: string;
   edit: () => void;
 }) {
@@ -59,7 +59,7 @@ export type GalleryEditor = Pick<ComponentProps<typeof DetailDrawer>,
 };
 
 type ViewerProps = {
-  labels: VisualSubtypeLabels;
+  labels: SubtypeLabels;
   initialDetails: boolean;
   photos: GalleryPhoto[];
   initialIndex: number;

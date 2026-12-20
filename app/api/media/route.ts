@@ -3,20 +3,14 @@ import { getDb } from "../../../db";
 import { userSubjectImages, userSubjects } from "../../../db/schema";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
-import { normalizeMediaMetadata, normalizeVideoSubtype, normalizeVisualSubtype } from "../../lib/constants";
+import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
 import { appendGalleryImage, presentGalleryImage, presentLegacyGalleryImage, deleteGalleryImagesForSubjects, cleanupDeletedGalleryAssets, syncGalleryImages, planGalleryImageSync, MAX_GALLERY_IMAGES, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
 import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "../../lib/media-revisions";
 import { finishAgentOperation, reserveAgentOperation } from "../../lib/agent-operations";
 import { guardBrowserApi } from "../../lib/admin-auth";
 
-const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
 const STATUSES = ["watching", "wish", "finished", "library", "dropped"] as const;
-
-function normalizeType(value: unknown) {
-  if (value === "novel" || value === "book") return "light_novel";
-  return MEDIA_TYPES.includes(value as (typeof MEDIA_TYPES)[number]) ? value as string : "anime";
-}
 
 function parseText(value: unknown, max: number) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -41,10 +35,6 @@ export function mergeTags(...values: unknown[]) {
   return parseTags(values.flatMap((value) => parseTags(value)));
 }
 
-function parseVisualSubtype(value: unknown) {
-  return normalizeVisualSubtype(value as string | null);
-}
-
 export function parseMetadata(value: unknown) {
   if (typeof value === "string") {
     try { return normalizeMediaMetadata(JSON.parse(value)); } catch { return normalizeMediaMetadata(); }
@@ -62,7 +52,7 @@ function parseMetadataPatch(value: unknown): Record<string, unknown> {
 }
 
 export function sanitizeSubject(body: Record<string, unknown>) {
-  const type = normalizeType(body.mediaType ?? body.type);
+  const type = normalizeMediaType(body.mediaType ?? body.type);
   const total = Number(body.total);
   const progress = Number(body.progress);
   const score = Number(body.score);
@@ -106,8 +96,8 @@ export function sanitizeSubject(body: Record<string, unknown>) {
     lyricist: parseText(body.lyricist, 160),
     composer: parseText(body.composer, 160),
     animeSong: Boolean(body.animeSong),
-    visualSubtype: parseVisualSubtype(body.visualSubtype),
-    videoSubtype: normalizeVideoSubtype(body.videoSubtype as string | null),
+    visualSubtype: normalizeMediaSubtype(body.visualSubtype),
+    videoSubtype: normalizeMediaSubtype(body.videoSubtype),
     thumbnail: ["visual", "video"].includes(type) ? parseText(body.thumbnail || body.image, 500) : "",
     sourceUrl: parseText(body.sourceUrl, 1000),
     pixivPid: parseText(body.pixivPid, 80),
@@ -208,7 +198,7 @@ export async function GET(request: Request) {
   try {
     const conditions = [eq(userSubjects.userKey, key)];
     if (id !== null) conditions.push(eq(userSubjects.id, Number(id)));
-    if (type) conditions.push(eq(userSubjects.type, normalizeType(type)));
+    if (type) conditions.push(eq(userSubjects.type, normalizeMediaType(type)));
     if (status && STATUSES.includes(status as (typeof STATUSES)[number])) conditions.push(eq(userSubjects.status, status));
     if (collection) conditions.push(eq(userSubjects.collection, collection));
     if (tag) conditions.push(or(like(userSubjects.tags, `%${tag.slice(0, 80)}%`), like(userSubjects.characterTags, `%${tag.slice(0, 80)}%`))!);

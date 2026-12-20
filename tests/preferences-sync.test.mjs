@@ -51,6 +51,21 @@ test("first partial preference write initializes defaults and rejects invalid bo
   assert.deepEqual(state.collections, []);
 });
 
+test("gallery labels keep built-ins while video labels preserve ordering and removals", async () => {
+  const labels = { custom_2: "  自定义  ", "bad name": "无效", other: "其他", empty: " ", custom_1: "合集" };
+  await setup("/api/state", { visualSubtypeLabels: labels, videoSubtypeLabels: labels });
+  const { visualSubtypeLabels, videoSubtypeLabels } = (await api("/api/state")).body.state;
+  assert.equal(visualSubtypeLabels.illustration, "插画");
+  assert.equal(visualSubtypeLabels.custom_2, "自定义");
+  assert.equal(visualSubtypeLabels["bad name"], undefined);
+  assert.equal(visualSubtypeLabels.empty, undefined);
+  assert.deepEqual(Object.entries(videoSubtypeLabels), [["custom_2", "自定义"], ["other", "其他"], ["custom_1", "合集"]]);
+  await setup("/api/state", { visualSubtypeLabels: {}, videoSubtypeLabels: {} });
+  const defaults = (await api("/api/state")).body.state;
+  assert.equal(defaults.videoSubtypeLabels.mad_amv, "MAD/AMV");
+  assert.equal(defaults.visualSubtypeLabels.wallpaper, "壁纸");
+});
+
 test("partial and concurrent preference edits preserve unrelated configuration and media", async () => {
   const original = {
     collections: ["收藏夹"], bangumiSyncTypes: ["light_novel"], mediaOrder: ["music", "anime"],

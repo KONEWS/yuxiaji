@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { gallerySizes, type GalleryPhoto } from "../../lib/gallery-layout";
-import type { VisualSubtypeLabels } from "../../lib/constants";
+import type { SubtypeLabels } from "../../lib/constants";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
 
@@ -10,7 +10,7 @@ type GalleryProps = {
   editor: GalleryEditor;
   entries: GalleryPhoto[];
   photos: GalleryPhoto[];
-  labels: VisualSubtypeLabels;
+  labels: SubtypeLabels;
   onDetails: (id: number) => void;
   selectionMode: boolean;
   selectedIds: Set<number>;

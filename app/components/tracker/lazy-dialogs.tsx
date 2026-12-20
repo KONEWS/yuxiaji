@@ -11,8 +11,7 @@ export const CollectionManagerModal = lazy(() => import("./media-modals").then((
 export const CollectionModal = lazy(() => import("./media-modals").then((module) => ({ default: module.CollectionModal })));
 export const CompletionModal = lazy(() => import("./media-modals").then((module) => ({ default: module.CompletionModal })));
 export const DetailDrawer = lazy(() => import("./media-modals").then((module) => ({ default: module.DetailDrawer })));
-export const VideoSubtypeModal = lazy(() => import("./media-modals").then((module) => ({ default: module.VideoSubtypeModal })));
-export const VisualSubtypeModal = lazy(() => import("./media-modals").then((module) => ({ default: module.VisualSubtypeModal })));
+export const SubtypeModal = lazy(() => import("./media-modals").then((module) => ({ default: module.SubtypeModal })));
 export const ConnectivityModal = lazy(() => import("./integration-modals").then((module) => ({ default: module.ConnectivityModal })));
 export const SyncMenu = lazy(() => import("./integration-modals").then((module) => ({ default: module.SyncMenu })));
 export const SyncModal = lazy(() => import("./integration-modals").then((module) => ({ default: module.SyncModal })));

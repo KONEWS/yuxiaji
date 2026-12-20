@@ -36,7 +36,8 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 整体外观和主题 | `app/globals.css`、`app/layout.tsx` |
 | 媒体网格/列表、统计 | `app/components/tracker/media-library.tsx`、`collection-summary.tsx` |
 | 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
-| 媒体添加、详情、画廊图片管理、存储关联、日历 | `app/components/tracker/media-modals.tsx` |
+| 媒体添加、详情、画廊图片管理、存储关联、画廊与视频子分类 | `app/components/tracker/media-modals.tsx` |
+| 放送预览与日历 | `app/components/tracker/media-library.tsx`、`media-modals.tsx` 共用 `common.tsx` 的 `CalendarPoster` 和 `app/lib/calendar-tracking.ts` 的 `calendarEntries` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
 | 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方直接显示登录会话，列表在卡片内滚动） |
@@ -48,6 +49,8 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 媒体类型：`anime`、`movie`、`tv`、`game`、`light_novel`、`manga`、`music`、`visual`、`video`。`book`/`novel` 在部分 API 中归一为 `light_novel`。`Anime` 是历史类型名，实际承载多种媒体。`visual` 表示画廊。
 
 收藏状态：`watching`、`wish`、`finished`、`library`、`dropped`。前六类有收藏进度；音乐、画廊、视频作为独立资产展示。画廊最多 60 张展示图片，媒体最多 12 个存储关联。
+
+画廊与视频共用 `SubtypeModal`。`app/lib/constants.ts` 统一校验子分类 ID 和名称，分别保留两种保存规则。画廊在内置分类上覆盖名称，视频使用已保存的顺序和删除结果，空配置恢复默认值。
 
 画廊仅显示图片墙，按图片分页，不再读取旧布局偏好。无图条目保留编辑入口，连续看图跳过无图条目。详情跟随当前图片切换，组内缩略图可跨分页跳转。选择任一图片按作品 ID 选中整组，批量删除仍作用于整件作品。全部媒体混排仍使用通用卡片。
 

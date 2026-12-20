@@ -3,22 +3,17 @@
 import { ActionButton, DialogActions, DialogHeading, SegmentedControl } from "./ui";
 import { useDialogBehavior } from "./use-dialog-behavior";
 import { normalizeEditableProgress } from "../../lib/media-progress";
-import { isTrackedCalendarEntry } from "../../lib/calendar-tracking";
+import { calendarEntries } from "../../lib/calendar-tracking";
 
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { checkTagAliasChange, ClientApiError, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, removeCustomAiring, removeMediaStorageLink, saveCustomAiring, saveMediaStorageLink, syncAiringSchedules, type MediaStorageLink } from "../../lib/client-api";
 import { normalizeMediaSource } from "../../lib/media-source";
-import { isLongRunningSchedule } from "../../lib/anime-airing-time";
-import { mediaMeta, mediaSettings, splitTags, week } from "../../lib/tracker-data";
-import { normalizeMediaMetadata, normalizeVideoSubtype, normalizeVisualSubtype, type SyncSettings, type VideoSubtypeLabels, type VisualSubtypeLabels } from "../../lib/constants";
-import { MAX_GALLERY_IMAGES, mediaImageUrl, normalizeMediaImages, type AddForm, type AiringSchedule, type Anime, type BangumiDetail, type CalendarDay, type CalendarEntry, type MediaImage, type MediaType, type SearchResult, type TagEntry, type TagPreferences, type WeekDay } from "../../lib/tracker-types";
-import { CoverImage, CoverPositionEditor, Rating, RoundedSelect } from "./common";
+import { week } from "../../lib/anime-airing-time";
+import { mediaMeta, mediaSettings, statusLabels, splitTags } from "../../lib/tracker-data";
+import { normalizeMediaMetadata, normalizeMediaSubtype, type SyncSettings, type SubtypeLabels, type SubtypeMedia } from "../../lib/constants";
+import { MAX_GALLERY_IMAGES, mediaImageUrl, normalizeMediaImages, type AddForm, type AiringSchedule, type Anime, type BangumiDetail, type CalendarDay, type CalendarEntry, type MediaImage, type MediaType, type SearchResult, type TagEntry, type TagPreferences } from "../../lib/tracker-types";
+import { CalendarPoster, CoverImage, CoverPositionEditor, Rating, RoundedSelect } from "./common";
 import { defaultCoverFraming, type CoverFraming } from "../../lib/cover-framing";
-
-function CalendarPoster({ item }: { item: CalendarEntry }) {
-  const src = item.coverUrl || highResCoverUrl(item.coverQuery);
-  return <CoverImage key={src} className="calendar-poster" src={src} alt={`${item.title}封面`} placeholder={item.title.slice(0, 1)} />;
-}
 
 type CoverPositionChange = ComponentProps<typeof CoverPositionEditor>["onChange"];
 
@@ -168,11 +163,11 @@ function primarySupplementalProvider(item: Pick<Anime, "source" | "subjectId" | 
   return hasPrimarySource ? undefined : DETAIL_SOURCE_PROVIDERS.find((provider) => item.metadata?.sources?.[provider]);
 }
 
-function AddModal({ query, setQuery, search, searching, searchError = "", searchAttempted = false, results, choose, form, setForm, collections, close, submit, uploadImage, thumbnailUploading, visualSubtypeLabels, openVisualSubtypeManager, videoSubtypeLabels, openVideoSubtypeManager }: {
+function AddModal({ query, setQuery, search, searching, searchError = "", searchAttempted = false, results, choose, form, setForm, collections, close, submit, uploadImage, thumbnailUploading, visualSubtypeLabels, videoSubtypeLabels, openSubtypeManager }: {
   query: string; setQuery: (value: string) => void; searching: boolean; searchError?: string; searchAttempted?: boolean; results: SearchResult[];
   choose: (result: SearchResult) => void | Promise<void>; form: AddForm;
   setForm: React.Dispatch<React.SetStateAction<AddForm>>;
-  collections: string[]; search: () => void; close: () => void; submit: () => Promise<void>; uploadImage: (file?: File) => Promise<string | null>; thumbnailUploading: boolean; visualSubtypeLabels: VisualSubtypeLabels; openVisualSubtypeManager: (returnTo?: "add" | "library") => void; videoSubtypeLabels: VideoSubtypeLabels; openVideoSubtypeManager: (returnTo?: "add" | "library") => void;
+  collections: string[]; search: () => void; close: () => void; submit: () => Promise<void>; uploadImage: (file?: File) => Promise<string | null>; thumbnailUploading: boolean; visualSubtypeLabels: SubtypeLabels; openSubtypeManager: (media: SubtypeMedia) => void; videoSubtypeLabels: SubtypeLabels;
 }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -230,8 +225,8 @@ function AddModal({ query, setQuery, search, searching, searchError = "", search
        <label className="wide">所属合集<RoundedSelect value={form.collection} onChange={(value) => setForm({ ...form, collection: value })} options={[{ value: "", label: "不加入合集" }, ...collections.map((name) => ({ value: name, label: name }))]} ariaLabel="所属合集" /></label><label className="wide">标签<input value={form.tags} onChange={(event) => setForm({ ...form, tags: event.target.value })} placeholder="用逗号分隔，例如：热血，周更，想二刷" /></label>
       {isFilm && <><label>导演<input value={form.metadata.director} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, director: event.target.value } })} /></label><label>演员<input value={form.metadata.actors.join("，")} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, actors: event.target.value.split(/[,，、\s]+/).map((actor) => actor.trim()).filter(Boolean) } })} placeholder="用逗号分隔" /></label><label>年份<input type="number" min="1800" max="3000" value={form.metadata.year || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, year: Number(event.target.value) || undefined } })} /></label><label>地区<input value={form.metadata.region} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, region: event.target.value } })} /></label><label>季数<input type="number" min="1" max="100" value={form.metadata.seasons || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, seasons: Number(event.target.value) || undefined } })} /></label><label>集数<input type="number" min="1" max="10000" value={form.metadata.episodes || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, episodes: Number(event.target.value) || undefined } })} /></label></>}
       {isMusic && <><label>专辑<input value={form.musicAlbum} onChange={(event) => setForm({ ...form, musicAlbum: event.target.value })} placeholder="单曲所属专辑" /></label><label>歌手<input value={form.musicArtist} onChange={(event) => setForm({ ...form, musicArtist: event.target.value })} placeholder="演唱者" /></label><label>作词<input value={form.lyricist} onChange={(event) => setForm({ ...form, lyricist: event.target.value })} placeholder="作词人" /></label><label>作曲<input value={form.composer} onChange={(event) => setForm({ ...form, composer: event.target.value })} placeholder="作曲人" /></label><label>年份<input type="number" min="1800" max="3000" value={form.metadata.year || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, year: Number(event.target.value) || undefined } })} placeholder="发行年份" /></label><label className="wide">来源信息<input value={form.source} onChange={(event) => setForm({ ...form, source: event.target.value })} placeholder="例如：个人录入、实体唱片" /></label><label className="check-field"><input type="checkbox" checked={form.animeSong} onChange={(event) => setForm({ ...form, animeSong: event.target.checked })} />动漫歌曲</label></>}
-      {isVideo && <><CoverField value={form.image} previewValue={form.image || form.thumbnail} label="封面图片" placeholder="粘贴封面图片地址" previewAlt="视频封面预览" inputId="add-video-cover-input" uploading={thumbnailUploading} framing={form.metadata} onChange={setCoverImage} onPositionChange={setCoverPosition} onUpload={uploadCoverImage} /><label>缩略图<input type="url" value={form.thumbnail} onChange={(event) => setForm({ ...form, thumbnail: event.target.value, metadata: form.image ? form.metadata : normalizeMediaMetadata({ ...form.metadata, ...defaultCoverFraming }) })} placeholder="粘贴缩略图地址（可选）" /></label><label>来源信息<input value={form.source} onChange={(event) => setForm({ ...form, source: event.target.value })} placeholder="例如：YouTube、个人收藏" /></label><label>来源链接<input type="url" value={form.sourceUrl} onChange={(event) => setForm({ ...form, sourceUrl: event.target.value })} placeholder="视频页面或原始来源链接" /></label><label>平台<input value={form.metadata.platform || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, platform: event.target.value } })} placeholder="例如：YouTube、Bilibili" /></label><label>创作者<input value={form.metadata.creator || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, creator: event.target.value } })} placeholder="作者或频道" /></label><label>时长<input value={form.metadata.duration || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, duration: event.target.value } })} placeholder="例如：03:42" /></label><label>视频子分类<div className="inline-field"><RoundedSelect value={form.videoSubtype} onChange={(value) => setForm({ ...form, videoSubtype: normalizeVideoSubtype(value) })} options={Object.entries(videoSubtypeLabels).map(([id, label]) => ({ value: id, label }))} ariaLabel="视频子分类" /><button type="button" className="inline-manage-button" onClick={() => openVideoSubtypeManager("add")}>管理</button></div></label></>}
-      {isVisual ? <><GalleryImagesField images={normalizeMediaImages(form.images, form.thumbnail)} inputId="add-gallery-images-input" uploading={thumbnailUploading} uploadImage={uploadImage} onChange={(images) => setForm((current) => { const normalized = normalizeMediaImages(images); return { ...current, images: normalized, thumbnail: mediaImageUrl(normalized.find((image) => image.isCover) || normalized[0]) }; })} /><label>画廊子类型<div className="inline-field"><RoundedSelect value={form.visualSubtype} onChange={(value) => setForm({ ...form, visualSubtype: normalizeVisualSubtype(value) })} options={Object.entries(visualSubtypeLabels).map(([id, label]) => ({ value: id, label }))} ariaLabel="画廊子类型" /><button type="button" className="inline-manage-button" onClick={() => openVisualSubtypeManager("add")}>管理</button></div></label><label>作者<input value={form.author} onChange={(event) => setForm({ ...form, author: event.target.value })} placeholder="作者名" /></label><label>Pixiv PID<input value={form.pixivPid} onChange={(event) => setForm({ ...form, pixivPid: event.target.value })} placeholder="可选" /></label><label>Twitter / X 来源<input value={form.twitterSource} onChange={(event) => setForm({ ...form, twitterSource: event.target.value })} placeholder="可选链接" /></label><label className="wide">来源链接<input type="url" value={form.sourceUrl} onChange={(event) => setForm({ ...form, sourceUrl: event.target.value })} placeholder="Pixiv、个人站点或其他来源" /></label></> : !isVideo && <CoverField value={form.image} label="封面图片" placeholder="搜索选择后会自动填入，也可粘贴图片地址" previewAlt="封面预览" inputId="add-media-cover-input" uploading={thumbnailUploading} framing={form.metadata} onChange={setCoverImage} onPositionChange={setCoverPosition} onUpload={uploadCoverImage} />}
+      {isVideo && <><CoverField value={form.image} previewValue={form.image || form.thumbnail} label="封面图片" placeholder="粘贴封面图片地址" previewAlt="视频封面预览" inputId="add-video-cover-input" uploading={thumbnailUploading} framing={form.metadata} onChange={setCoverImage} onPositionChange={setCoverPosition} onUpload={uploadCoverImage} /><label>缩略图<input type="url" value={form.thumbnail} onChange={(event) => setForm({ ...form, thumbnail: event.target.value, metadata: form.image ? form.metadata : normalizeMediaMetadata({ ...form.metadata, ...defaultCoverFraming }) })} placeholder="粘贴缩略图地址（可选）" /></label><label>来源信息<input value={form.source} onChange={(event) => setForm({ ...form, source: event.target.value })} placeholder="例如：YouTube、个人收藏" /></label><label>来源链接<input type="url" value={form.sourceUrl} onChange={(event) => setForm({ ...form, sourceUrl: event.target.value })} placeholder="视频页面或原始来源链接" /></label><label>平台<input value={form.metadata.platform || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, platform: event.target.value } })} placeholder="例如：YouTube、Bilibili" /></label><label>创作者<input value={form.metadata.creator || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, creator: event.target.value } })} placeholder="作者或频道" /></label><label>时长<input value={form.metadata.duration || ""} onChange={(event) => setForm({ ...form, metadata: { ...form.metadata, duration: event.target.value } })} placeholder="例如：03:42" /></label><label>视频子分类<div className="inline-field"><RoundedSelect value={form.videoSubtype} onChange={(value) => setForm({ ...form, videoSubtype: normalizeMediaSubtype(value) })} options={Object.entries(videoSubtypeLabels).map(([id, label]) => ({ value: id, label }))} ariaLabel="视频子分类" /><button type="button" className="inline-manage-button" onClick={() => openSubtypeManager("video")}>管理</button></div></label></>}
+      {isVisual ? <><GalleryImagesField images={normalizeMediaImages(form.images, form.thumbnail)} inputId="add-gallery-images-input" uploading={thumbnailUploading} uploadImage={uploadImage} onChange={(images) => setForm((current) => { const normalized = normalizeMediaImages(images); return { ...current, images: normalized, thumbnail: mediaImageUrl(normalized.find((image) => image.isCover) || normalized[0]) }; })} /><label>画廊子类型<div className="inline-field"><RoundedSelect value={form.visualSubtype} onChange={(value) => setForm({ ...form, visualSubtype: normalizeMediaSubtype(value) })} options={Object.entries(visualSubtypeLabels).map(([id, label]) => ({ value: id, label }))} ariaLabel="画廊子类型" /><button type="button" className="inline-manage-button" onClick={() => openSubtypeManager("visual")}>管理</button></div></label><label>作者<input value={form.author} onChange={(event) => setForm({ ...form, author: event.target.value })} placeholder="作者名" /></label><label>Pixiv PID<input value={form.pixivPid} onChange={(event) => setForm({ ...form, pixivPid: event.target.value })} placeholder="可选" /></label><label>Twitter / X 来源<input value={form.twitterSource} onChange={(event) => setForm({ ...form, twitterSource: event.target.value })} placeholder="可选链接" /></label><label className="wide">来源链接<input type="url" value={form.sourceUrl} onChange={(event) => setForm({ ...form, sourceUrl: event.target.value })} placeholder="Pixiv、个人站点或其他来源" /></label></> : !isVideo && <CoverField value={form.image} label="封面图片" placeholder="搜索选择后会自动填入，也可粘贴图片地址" previewAlt="封面预览" inputId="add-media-cover-input" uploading={thumbnailUploading} framing={form.metadata} onChange={setCoverImage} onPositionChange={setCoverPosition} onUpload={uploadCoverImage} />}
       <label className="wide">{isVideo ? "简介" : "备注"}<textarea value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder={isVideo ? "视频描述" : "观看理由、角色或片段…"} /></label>
     </div>
     {saveError && <p className="detail-save-error" role="alert">{saveError}</p>}
@@ -239,8 +234,17 @@ function AddModal({ query, setQuery, search, searching, searchError = "", search
   </fieldset></div>;
 }
 
-function VisualSubtypeModal({ labels, close, save }: { labels: VisualSubtypeLabels; close: () => void; save: (labels: VisualSubtypeLabels) => void }) {
-  const [draft, setDraft] = useState<VisualSubtypeLabels>(() => ({ ...labels }));
+function SubtypeModal({ media, labels, close, save }: {
+  media: SubtypeMedia;
+  labels: SubtypeLabels;
+  close: () => void;
+  save: (labels: SubtypeLabels) => void;
+}) {
+  const isGallery = media === "visual";
+  const name = isGallery ? "画廊" : "视频";
+  const category = isGallery ? "子类型" : "子分类";
+  const titleId = media + "-subtype-title";
+  const [draft, setDraft] = useState(labels);
   const [newName, setNewName] = useState("");
   const dragIndex = useRef<number | null>(null);
   const ids = Object.keys(draft);
@@ -266,37 +270,33 @@ function VisualSubtypeModal({ labels, close, save }: { labels: VisualSubtypeLabe
     if (id === "other" || ids.length <= 1) return;
     setDraft((current) => { const next = { ...current }; delete next[id]; return next; });
   };
-  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}><section className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby="visual-subtype-title"><DialogHeading eyebrow="画廊" title="管理画廊子类型" id="visual-subtype-title" onClose={close} closeLabel="关闭" /><p className="manager-hint">拖动排序、修改名称或删除子类型；“其他”作为默认兜底分类保留。</p><div className="subcategory-sort-list">{ids.map((id, index) => <div key={id} className="visual-subtype-editor" draggable onDragStart={() => { dragIndex.current = index; }} onDragEnd={() => { dragIndex.current = null; }} onDragOver={(event) => event.preventDefault()} onDrop={() => move(index)}><span aria-hidden="true">☰</span><input value={draft[id]} onChange={(event) => setDraft((current) => ({ ...current, [id]: event.target.value }))} maxLength={30} aria-label={`${draft[id]}名称`} /><small>拖动排序</small><ActionButton type="button" className="manager-delete-button" onClick={() => remove(id)} disabled={id === "other"} aria-label={`删除${draft[id]}`} title={id === "other" ? "默认分类不可删除" : "删除子类型"}>×</ActionButton></div>)}</div><div className="subcategory-add"><input value={newName} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") add(); }} placeholder="新子类型名称" /><button type="button" onClick={add}>＋ 添加</button></div><DialogActions><ActionButton onClick={close}>取消</ActionButton><ActionButton variant="primary" onClick={() => save(draft)}>保存修改</ActionButton></DialogActions></section></div>;
-}
-
-function VideoSubtypeModal({ labels, close, save }: { labels: VideoSubtypeLabels; close: () => void; save: (labels: VideoSubtypeLabels) => void }) {
-  const [draft, setDraft] = useState<VideoSubtypeLabels>(() => ({ ...labels }));
-  const [newName, setNewName] = useState("");
-  const dragIndex = useRef<number | null>(null);
-  const ids = Object.keys(draft);
-  const move = (targetIndex: number) => {
-    const from = dragIndex.current;
-    dragIndex.current = null;
-    if (from === null || from === targetIndex) return;
-    setDraft((current) => {
-      const order = Object.keys(current);
-      const [moved] = order.splice(from, 1);
-      if (moved) order.splice(targetIndex, 0, moved);
-      return Object.fromEntries(order.map((id) => [id, current[id]]));
-    });
-  };
-  const add = () => {
-    const label = newName.trim().slice(0, 30);
-    if (!label) return;
-    const id = `custom_${Date.now().toString(36)}`;
-    setDraft((current) => ({ ...current, [id]: label }));
-    setNewName("");
-  };
-  const remove = (id: string) => {
-    if (id === "other" || ids.length <= 1) return;
-    setDraft((current) => { const next = { ...current }; delete next[id]; return next; });
-  };
-  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}><section className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby="video-subtype-title"><DialogHeading eyebrow="视频" title="管理视频子分类" id="video-subtype-title" onClose={close} closeLabel="关闭" /><p className="manager-hint">拖动排序、修改名称或删除视频子分类；“其他”作为默认兜底分类保留。</p><div className="subcategory-sort-list">{ids.map((id, index) => <div key={id} className="visual-subtype-editor" draggable onDragStart={() => { dragIndex.current = index; }} onDragEnd={() => { dragIndex.current = null; }} onDragOver={(event) => event.preventDefault()} onDrop={() => move(index)}><span aria-hidden="true">☰</span><input value={draft[id]} onChange={(event) => setDraft((current) => ({ ...current, [id]: event.target.value }))} maxLength={30} aria-label={`${draft[id]}名称`} /><small>拖动排序</small><ActionButton type="button" className="manager-delete-button" onClick={() => remove(id)} disabled={id === "other"} aria-label={`删除${draft[id]}`} title={id === "other" ? "默认分类不可删除" : "删除子分类"}>×</ActionButton></div>)}</div><div className="subcategory-add"><input value={newName} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") add(); }} placeholder="新子分类名称" /><button type="button" onClick={add}>＋ 添加</button></div><DialogActions><ActionButton onClick={close}>取消</ActionButton><ActionButton variant="primary" onClick={() => save(draft)}>保存修改</ActionButton></DialogActions></section></div>;
+  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <section className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <DialogHeading eyebrow={name} title={"管理" + name + category} id={titleId} onClose={close} />
+      <p className="manager-hint">拖动排序、修改名称或删除{isGallery ? "子类型" : "视频子分类"}；“其他”作为默认兜底分类保留。</p>
+      <div className="subcategory-sort-list">
+        {ids.map((id, index) => <div key={id} className="visual-subtype-editor" draggable
+          onDragStart={() => { dragIndex.current = index; }} onDragEnd={() => { dragIndex.current = null; }}
+          onDragOver={(event) => event.preventDefault()} onDrop={() => move(index)}>
+          <span aria-hidden="true">☰</span>
+          <input value={draft[id]} onChange={(event) => setDraft((current) => ({ ...current, [id]: event.target.value }))}
+            maxLength={30} aria-label={draft[id] + "名称"} />
+          <small>拖动排序</small>
+          <ActionButton className="manager-delete-button" onClick={() => remove(id)} disabled={id === "other"}
+            aria-label={"删除" + draft[id]} title={id === "other" ? "默认分类不可删除" : "删除" + category}>×</ActionButton>
+        </div>)}
+      </div>
+      <div className="subcategory-add">
+        <input value={newName} onChange={(event) => setNewName(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") add(); }} placeholder={"新" + category + "名称"} />
+        <button type="button" onClick={add}>＋ 添加</button>
+      </div>
+      <DialogActions>
+        <ActionButton onClick={close}>取消</ActionButton>
+        <ActionButton variant="primary" onClick={() => save(draft)}>保存修改</ActionButton>
+      </DialogActions>
+    </section>
+  </div>;
 }
 
 function CollectionModal({ name, setName, close, submit }: { name: string; setName: (value: string) => void; close: () => void; submit: () => void }) {
@@ -421,7 +421,7 @@ function TagManagerModal({ entries, activeTags, setActiveTags, close, setPrefere
   </section></div>;
 }
 
-function DetailDrawer({ embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: { embedded?: boolean; item: Anime; collections: string[]; close: () => void; save: (item: Anime, original?: Anime) => Promise<void>; remove: (id: number) => void; uploadImage: (file?: File) => Promise<string | null>; imageUploading: boolean; visualSubtypeLabels?: VisualSubtypeLabels; videoSubtypeLabels?: VideoSubtypeLabels; syncSettings: SyncSettings }) {
+function DetailDrawer({ embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: { embedded?: boolean; item: Anime; collections: string[]; close: () => void; save: (item: Anime, original?: Anime) => Promise<void>; remove: (id: number) => void; uploadImage: (file?: File) => Promise<string | null>; imageUploading: boolean; visualSubtypeLabels?: SubtypeLabels; videoSubtypeLabels?: SubtypeLabels; syncSettings: SyncSettings }) {
   type ExternalDetail = BangumiDetail & { overview?: string; coverImage?: string; originalTitle?: string; genres?: string[]; source?: string };
   const [originalItem] = useState<Anime>(() => item);
   const [draft, setDraft] = useState<Anime>(() => item);
@@ -647,7 +647,7 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
       const finalSubjectId = nextDraft.subjectId;
       const { total, progress } = normalizeEditableProgress(finalMediaType, nextDraft.total, nextDraft.progress);
       const metadata = normalizeMediaMetadata({ ...nextDraft.metadata, sources: { ...(nextDraft.metadata?.sources || {}), ...sourceIdDrafts }, ...(finalIsVndb && detailVndbId ? { vndbId: detailVndbId, vndbUrl: `https://vndb.org/${detailVndbId}`, provider: "vndb" } : {}), videoSource: finalIsVideo ? nextDraft.metadata?.videoSource || nextDraft.source || "" : nextDraft.metadata?.videoSource });
-      await save({ ...nextDraft, image: finalIsVisual ? undefined : nextDraft.image, subjectId: finalIsVisual || finalIsFilm || finalIsVideo ? undefined : finalIsVndb ? (detailVndbId ? Number(detailVndbId.slice(1)) : undefined) : finalSubjectId, source: finalIsVideo ? "manual" : normalizeMediaSource(nextDraft.source, finalIsVisual || finalIsFilm ? "manual" : finalIsVndb ? "vndb" : finalSubjectId ? "bangumi" : "manual"), videoSubtype: finalIsVideo ? normalizeVideoSubtype(nextDraft.videoSubtype) : "other", metadata, tags: splitTags(tagText), characterTags: [], progress, status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status, total, updatedAt: Date.now() }, originalItem);
+      await save({ ...nextDraft, image: finalIsVisual ? undefined : nextDraft.image, subjectId: finalIsVisual || finalIsFilm || finalIsVideo ? undefined : finalIsVndb ? (detailVndbId ? Number(detailVndbId.slice(1)) : undefined) : finalSubjectId, source: finalIsVideo ? "manual" : normalizeMediaSource(nextDraft.source, finalIsVisual || finalIsFilm ? "manual" : finalIsVndb ? "vndb" : finalSubjectId ? "bangumi" : "manual"), videoSubtype: finalIsVideo ? normalizeMediaSubtype(nextDraft.videoSubtype) : "other", metadata, tags: splitTags(tagText), characterTags: [], progress, status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status, total, updatedAt: Date.now() }, originalItem);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "保存失败，草稿已保留，请重试");
     } finally {
@@ -673,7 +673,7 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
       {!embedded && <>
       <section className="detail-hero">
         <div className={isVisual ? "detail-gallery-cover" : "detail-cover-frame"}><CoverImage key={isVisual ? visualCover : cover} className={`detail-cover ${isVisual ? "gallery-detail-cover" : ""}`} src={isVisual ? visualCover : cover} alt={`${draft.title}封面`} placeholder={draft.title.slice(0, 2)} framing={isVisual ? {} : draft.metadata || {}} fit={isVisual ? "contain" : "cover"} />{isVisual && galleryImages.length > 1 && <span className="gallery-cover-count">共 {galleryImages.length} 张</span>}</div>
-        <div>{!isMusic && !isVisual && !isVideo && <span className="detail-status">{{ watching: "进行中", wish: "未开始", finished: "已完成", library: "搁置", dropped: "抛弃" }[draft.status]}</span>}<span className={`detail-media media-${mediaType}`}>{isVisual ? visualSubtypeLabels?.[draft.visualSubtype || "other"] || "画廊" : mediaMeta.find(([id]) => id === mediaType)?.[1]}</span><h3>{draft.title}</h3>{isVisual && draft.author && <p>{draft.author}</p>}{draft.jp && <p>{draft.jp}</p>}{draft.next && <div className="detail-next"><b>{draft.next}</b><small>更新提醒已开启</small></div>}</div>
+        <div>{!isMusic && !isVisual && !isVideo && <span className="detail-status">{statusLabels[draft.status]}</span>}<span className={`detail-media media-${mediaType}`}>{isVisual ? visualSubtypeLabels?.[draft.visualSubtype || "other"] || "画廊" : mediaMeta.find(([id]) => id === mediaType)?.[1]}</span><h3>{draft.title}</h3>{isVisual && draft.author && <p>{draft.author}</p>}{draft.jp && <p>{draft.jp}</p>}{draft.next && <div className="detail-next"><b>{draft.next}</b><small>更新提醒已开启</small></div>}</div>
       </section>
       <section className="detail-personal-rating"><div><b>个人评分</b><span>你的收藏优先显示这一项</span></div><Rating score={draft.score} onRate={(score) => setDraft({ ...draft, score })} /></section>
       <div className="detail-divider" />
@@ -696,8 +696,8 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
         {mediaType === "light_novel" && <label>书籍类型<RoundedSelect value={draft.metadata?.bookKind || "light_novel"} onChange={(value) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, bookKind: value }) })} options={[{ value: "light_novel", label: "轻小说" }, { value: "book", label: "普通书籍" }]} ariaLabel="书籍类型" /></label>}
          {(mediaType === "movie" || mediaType === "tv") && <><label>导演<input value={draft.metadata?.director || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, director: event.target.value }) })} /></label><label>演员<input value={(draft.metadata?.actors || []).join("，")} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, actors: event.target.value }) })} placeholder="用逗号分隔" /></label><label>年份<input type="number" min="1800" max="3000" value={draft.metadata?.year || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, year: Number(event.target.value) || undefined }) })} /></label><label>地区<input value={draft.metadata?.region || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, region: event.target.value }) })} /></label><label>季数<input type="number" min="1" max="100" value={draft.metadata?.seasons || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, seasons: Number(event.target.value) || undefined }) })} /></label><label>集数<input type="number" min="1" max="10000" value={draft.metadata?.episodes || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, episodes: Number(event.target.value) || undefined }) })} /></label></>}
         {isMusic && <><label>专辑<input value={draft.musicAlbum || ""} onChange={(event) => setDraft({ ...draft, musicAlbum: event.target.value })} /></label><label>歌手<input value={draft.musicArtist || ""} onChange={(event) => setDraft({ ...draft, musicArtist: event.target.value })} /></label><label>作词<input value={draft.lyricist || ""} onChange={(event) => setDraft({ ...draft, lyricist: event.target.value })} /></label><label>作曲<input value={draft.composer || ""} onChange={(event) => setDraft({ ...draft, composer: event.target.value })} /></label><label>年份<input type="number" min="1800" max="3000" value={draft.metadata?.year || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, year: Number(event.target.value) || undefined }) })} /></label><label className="wide">来源信息<input value={draft.source || ""} onChange={(event) => setDraft({ ...draft, source: event.target.value })} placeholder="例如：个人录入、实体唱片" /></label><label className="check-field"><input type="checkbox" checked={Boolean(draft.animeSong)} onChange={(event) => setDraft({ ...draft, animeSong: event.target.checked })} />动漫歌曲</label></>}
-        {isVisual && <><label>画廊子类型<RoundedSelect closeOnScroll={!embedded} value={draft.visualSubtype || "other"} onChange={(value) => setDraft({ ...draft, visualSubtype: normalizeVisualSubtype(value) })} options={Object.entries(visualSubtypeLabels || {}).map(([id, label]) => ({ value: id, label }))} ariaLabel="画廊子类型" /></label><label>Pixiv PID<input value={draft.pixivPid || ""} onChange={(event) => setDraft({ ...draft, pixivPid: event.target.value })} /></label><label>Twitter / X 来源<input value={draft.twitterSource || ""} onChange={(event) => setDraft({ ...draft, twitterSource: event.target.value })} /></label><label className="wide">来源链接<input type="url" value={draft.sourceUrl || ""} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} /></label></>}
-        {isVideo && <><label>平台<input value={draft.metadata?.platform || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, platform: event.target.value }) })} /></label><label>创作者<input value={draft.metadata?.creator || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, creator: event.target.value }) })} /></label><label>时长<input value={draft.metadata?.duration || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, duration: event.target.value }) })} placeholder="例如：03:42" /></label><label>视频子分类<RoundedSelect value={draft.videoSubtype || "other"} onChange={(value) => setDraft({ ...draft, videoSubtype: normalizeVideoSubtype(value) })} options={Object.entries(videoSubtypeLabels || {}).map(([id, label]) => ({ value: id, label: String(label) }))} ariaLabel="视频子分类" /></label><label>来源信息<input value={draft.metadata?.videoSource || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, videoSource: event.target.value }) })} /></label><label>来源链接<input type="url" value={draft.sourceUrl || ""} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} /></label></>}
+        {isVisual && <><label>画廊子类型<RoundedSelect closeOnScroll={!embedded} value={draft.visualSubtype || "other"} onChange={(value) => setDraft({ ...draft, visualSubtype: normalizeMediaSubtype(value) })} options={Object.entries(visualSubtypeLabels || {}).map(([id, label]) => ({ value: id, label }))} ariaLabel="画廊子类型" /></label><label>Pixiv PID<input value={draft.pixivPid || ""} onChange={(event) => setDraft({ ...draft, pixivPid: event.target.value })} /></label><label>Twitter / X 来源<input value={draft.twitterSource || ""} onChange={(event) => setDraft({ ...draft, twitterSource: event.target.value })} /></label><label className="wide">来源链接<input type="url" value={draft.sourceUrl || ""} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} /></label></>}
+        {isVideo && <><label>平台<input value={draft.metadata?.platform || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, platform: event.target.value }) })} /></label><label>创作者<input value={draft.metadata?.creator || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, creator: event.target.value }) })} /></label><label>时长<input value={draft.metadata?.duration || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, duration: event.target.value }) })} placeholder="例如：03:42" /></label><label>视频子分类<RoundedSelect value={draft.videoSubtype || "other"} onChange={(value) => setDraft({ ...draft, videoSubtype: normalizeMediaSubtype(value) })} options={Object.entries(videoSubtypeLabels || {}).map(([id, label]) => ({ value: id, label: String(label) }))} ariaLabel="视频子分类" /></label><label>来源信息<input value={draft.metadata?.videoSource || ""} onChange={(event) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, videoSource: event.target.value }) })} /></label><label>来源链接<input type="url" value={draft.sourceUrl || ""} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} /></label></>}
         {isVisual ? (embedded ? null : imageField) : <><CoverField value={imageValue} previewValue={cover} label="封面图片" placeholder="粘贴图片地址" previewAlt="封面预览" inputId="detail-image-input" uploading={imageUploading} framing={draft.metadata} onChange={setImageValue} onUpload={chooseImage} onPositionChange={setCoverPosition} />{isVideo && <label className="wide">缩略图<input type="url" value={draft.thumbnail || ""} onChange={(event) => setDraft({ ...draft, thumbnail: event.target.value, metadata: draft.image ? draft.metadata : normalizeMediaMetadata({ ...draft.metadata, ...defaultCoverFraming }) })} placeholder="粘贴缩略图地址（可选）" /></label>}</>}
         {!isVisual && !isVideo && <label>{isFilm ? "TMDB 评分" : isVndb ? "VNDB 评分" : hasExternalMatch ? "Bangumi 评分" : "外部评分"}<input type="number" min="0" max="10" step="0.1" value={draft.globalScore || ""} onChange={(event) => setDraft({ ...draft, globalScore: Number(event.target.value) || undefined })} placeholder="0 - 10" /></label>}
         <label>所属合集<RoundedSelect closeOnScroll={!embedded} value={draft.collection || ""} onChange={(value) => setDraft({ ...draft, collection: value })} options={[{ value: "", label: "不加入合集" }, ...collections.map((name) => ({ value: name, label: name }))]} ariaLabel="所属合集" /></label>
@@ -728,24 +728,33 @@ function CompletionModal({ item, close, confirm }: { item?: Anime; close: () => 
   </section></div>;
 }
 
-function CalendarGridCard({ item, titleMode, toggle }: { item: CalendarEntry; titleMode: string; toggle: (item: CalendarEntry) => void }) {
-  return <article className={item.followed ? "followed" : ""}>
-    <CalendarPoster item={item} />
-    <div><h4>{titleMode === "jp" && item.jp ? item.jp : item.title}</h4><span className="source-tag">{item.source}</span><small>{item.meta}</small><button onClick={() => toggle(item)}>{item.followed ? "取消追更" : "＋ 加入追番"}</button></div>
-  </article>;
-}
-
-type CalendarDisplayEntry = CalendarEntry & { schedule?: AiringSchedule };
+const providers = ["bangumi", "anilist", "animeschedule"] as const;
+const sourceLabels: Record<string, string> = { bangumi: "Bangumi", anilist: "AniList", animeschedule: "AnimeSchedule", custom: "自定义" };
 
 function sourceName(value: string) {
-  return value.split("+").map((source) => ({ bangumi: "Bangumi", anilist: "AniList", animeschedule: "AnimeSchedule", custom: "自定义" } as Record<string, string>)[source] || source).join(" + ");
+  return value.split("+").map((source) => sourceLabels[source] || source).join(" + ");
 }
 
-function CalendarListRow({ item, titleMode, toggle, editCustom }: { item: CalendarDisplayEntry; titleMode: string; toggle: (item: CalendarEntry) => void; editCustom?: (item: AiringSchedule) => void }) {
-  return <article className={`calendar-list-row ${item.followed ? "followed" : ""}`}>
+function CalendarCard({ item, titleMode, toggle, list, editCustom }: {
+  item: CalendarEntry & { schedule: AiringSchedule };
+  titleMode: string;
+  toggle: (item: CalendarEntry) => void;
+  list: boolean;
+  editCustom: (item: AiringSchedule) => void;
+}) {
+  const follow = <button onClick={() => toggle(item)}>{item.followed ? "取消追更" : "＋ 加入追番"}</button>;
+  return <article className={`${list ? "calendar-list-row " : ""}${item.followed ? "followed" : ""}`}>
     <CalendarPoster item={item} />
-    <div className="calendar-list-copy"><h4>{titleMode === "jp" && item.jp ? item.jp : item.title}</h4><span className="source-tag">{item.source}</span><small>{item.meta}</small></div>
-    <div className="calendar-row-actions">{item.schedule?.source.includes("custom") && editCustom && <button onClick={() => editCustom(item.schedule!)}>编辑放送</button>}<button onClick={() => toggle(item)}>{item.followed ? "取消追更" : "＋ 加入追番"}</button></div>
+    <div className={list ? "calendar-list-copy" : undefined}>
+      <h4>{titleMode === "jp" && item.jp ? item.jp : item.title}</h4>
+      <span className="source-tag">{sourceName(item.source || "bangumi")}</span>
+      <small>{item.meta}</small>
+      {!list && follow}
+    </div>
+    {list && <div className="calendar-row-actions">
+      {item.source.includes("custom") && <button onClick={() => editCustom(item.schedule)}>编辑放送</button>}
+      {follow}
+    </div>}
   </article>;
 }
 
@@ -759,40 +768,42 @@ function localDateTimeInput(value: string | null) {
   return local.toISOString().slice(0, 16);
 }
 
-function CalendarModal({ initialDay, close, titleMode, anime, airingSchedules, toggle, refreshSchedules }: { initialDay: CalendarDay; close: () => void; titleMode: string; anime: Anime[]; airingSchedules?: AiringSchedule[]; toggle: (item: CalendarEntry) => void; refreshSchedules: () => Promise<void> }) {
+function CalendarModal({ initialDay, close, titleMode, anime, airingSchedules, toggle, refreshSchedules }: { initialDay: CalendarDay; close: () => void; titleMode: string; anime: Anime[]; airingSchedules: AiringSchedule[]; toggle: (item: CalendarEntry) => void; refreshSchedules: () => Promise<void> }) {
   const [activeDay, setActiveDay] = useState<CalendarDay>(initialDay);
   const [onlyMine, setOnlyMine] = useState(false);
   const [hideLong, setHideLong] = useState(false);
   const [source, setSource] = useState("all");
-  const [sourceSchedules, setSourceSchedules] = useState<AiringSchedule[]>(airingSchedules || []);
+  const [sourceSchedules, setSourceSchedules] = useState<AiringSchedule[]>([]);
   const [sourceBusy, setSourceBusy] = useState("");
   const [sourceMessage, setSourceMessage] = useState("");
   const [syncProgress, setSyncProgress] = useState(0);
   const [customOpen, setCustomOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState<CustomAiringDraft>(emptyCustomAiring);
-  const activeSchedules = source === "all" ? airingSchedules || [] : sourceSchedules;
-  async function loadSource(nextSource = source) {
-    const payload = await loadAiringSchedules({ source: nextSource === "all" ? undefined : nextSource });
+  const activeSchedules = source === "all" ? airingSchedules : sourceSchedules;
+  async function loadSource(nextSource: string) {
+    if (nextSource === "all") return;
+    const payload = await loadAiringSchedules({ source: nextSource });
     setSourceSchedules(payload.schedules || []);
   }
   async function selectSource(nextSource: string) {
     setSource(nextSource); setSourceBusy("loading"); setSourceMessage("");
     try { await loadSource(nextSource); } catch (error) { setSourceMessage(error instanceof Error ? error.message : "读取放送来源失败"); } finally { setSourceBusy(""); }
   }
-  const providerLabels: Record<"bangumi" | "anilist" | "animeschedule", string> = { bangumi: "Bangumi", anilist: "AniList", animeschedule: "AnimeSchedule" };
-  const syncSeason = activeSchedules[0]?.season || airingSchedules?.[0]?.season;
-  const syncYear = activeSchedules[0]?.year || airingSchedules?.[0]?.year;
-  async function syncSource(provider: "bangumi" | "anilist" | "animeschedule") {
+  async function refreshCalendar() {
+    await refreshSchedules();
+    await loadSource(source);
+  }
+  const syncSeason = activeSchedules[0]?.season || airingSchedules[0]?.season;
+  const syncYear = activeSchedules[0]?.year || airingSchedules[0]?.year;
+  async function syncSource(provider: (typeof providers)[number]) {
     setSourceBusy(provider); setSourceMessage(""); setSyncProgress(0);
     try {
       const result = await syncAiringSchedules({ season: syncSeason, year: syncYear, source: provider }, (value) => setSyncProgress(value.progress));
-      await refreshSchedules();
-      await loadSource(source);
-      setSourceMessage(`${providerLabels[provider]} 同步完成：${result.synced} 条`);
+      await refreshCalendar();
+      setSourceMessage(`${sourceLabels[provider]} 同步完成：${result.synced} 条`);
     } catch (error) { setSourceMessage(error instanceof Error ? error.message : "放送同步失败"); } finally { setSourceBusy(""); }
   }
   async function syncAllSources() {
-    const providers: Array<"bangumi" | "anilist" | "animeschedule"> = ["bangumi", "anilist", "animeschedule"];
     const completed: string[] = [];
     const failed: string[] = [];
     setSourceBusy("all"); setSourceMessage(""); setSyncProgress(0);
@@ -800,19 +811,18 @@ function CalendarModal({ initialDay, close, titleMode, anime, airingSchedules, t
       for (const [index, provider] of providers.entries()) {
         const start = Math.round((index / providers.length) * 100);
         const end = Math.round(((index + 1) / providers.length) * 100);
-        setSourceMessage(`正在获取 ${providerLabels[provider]}…`);
+        setSourceMessage(`正在获取 ${sourceLabels[provider]}…`);
         try {
           const result = await syncAiringSchedules({ season: syncSeason, year: syncYear, source: provider }, (value) => {
             const progress = Math.max(0, Math.min(100, Number(value.progress) || 0));
             setSyncProgress(Math.round(start + ((end - start) * progress) / 100));
           });
-          completed.push(`${providerLabels[provider]} ${result.synced} 条`);
+          completed.push(`${sourceLabels[provider]} ${result.synced} 条`);
         } catch (error) {
-          failed.push(`${providerLabels[provider]}：${error instanceof Error ? error.message : "同步失败"}`);
+          failed.push(`${sourceLabels[provider]}：${error instanceof Error ? error.message : "同步失败"}`);
         }
       }
-      await refreshSchedules();
-      await loadSource(source);
+      await refreshCalendar();
       setSyncProgress(100);
       setSourceMessage(failed.length ? `已完成 ${completed.join("、") || "无"}；失败 ${failed.join("；")}` : `全部来源获取完成：${completed.join("、")}`);
     } finally {
@@ -828,48 +838,35 @@ function CalendarModal({ initialDay, close, titleMode, anime, airingSchedules, t
     setSourceBusy("custom"); setSourceMessage("");
     try {
       await saveCustomAiring({ ...customDraft, subjectId: Number(customDraft.subjectId) || undefined, nextEpisode: Number(customDraft.nextEpisode) || undefined, nextAirAt: customDraft.nextAirAt || undefined, season: activeSchedules[0]?.season, year: activeSchedules[0]?.year });
-      await refreshSchedules(); await loadSource(source);
+      await refreshCalendar();
       setSourceMessage(customDraft.id ? "自定义放送已更新" : "自定义放送已添加"); setCustomDraft(emptyCustomAiring()); setCustomOpen(false);
     } catch (error) { setSourceMessage(error instanceof Error ? error.message : "保存自定义放送失败"); } finally { setSourceBusy(""); }
   }
   async function deleteCustom() {
     if (!customDraft.id || !window.confirm("确认删除这条自定义放送吗？")) return;
     setSourceBusy("custom"); setSourceMessage("");
-    try { await removeCustomAiring(customDraft.id); await refreshSchedules(); await loadSource(source); setSourceMessage("自定义放送已删除"); setCustomDraft(emptyCustomAiring()); setCustomOpen(false); } catch (error) { setSourceMessage(error instanceof Error ? error.message : "删除自定义放送失败"); } finally { setSourceBusy(""); }
+    try { await removeCustomAiring(customDraft.id); await refreshCalendar(); setSourceMessage("自定义放送已删除"); setCustomDraft(emptyCustomAiring()); setCustomOpen(false); } catch (error) { setSourceMessage(error instanceof Error ? error.message : "删除自定义放送失败"); } finally { setSourceBusy(""); }
   }
-  const liveRows: CalendarDisplayEntry[] = activeSchedules.map((item) => {
-    const images = item.metadata?.images;
-    const image = images && typeof images === "object" ? (images as Record<string, unknown>).large || (images as Record<string, unknown>).common || (images as Record<string, unknown>).medium : "";
-    const sourceIds = item.metadata?.sourceIds && typeof item.metadata.sourceIds === "object" ? Object.fromEntries(Object.entries(item.metadata.sourceIds).map(([key, value]) => [key, String(value)])) : undefined;
-    return {
-      title: item.title,
-      jp: item.jpTitle,
-      subjectId: item.subjectId,
-      sourceIds,
-      coverQuery: item.jpTitle || item.title,
-      coverUrl: typeof image === "string" ? image.replace(/^http:\/\//i, "https://") : undefined,
-      meta: `${item.airTime || "时间待定"} · 下一集 ${item.nextEpisode ?? "待定"}`,
-      followed: isTrackedCalendarEntry({ title: item.title, jp: item.jpTitle, subjectId: item.subjectId, sourceIds, source: item.source }, anime),
-      source: sourceName(item.source || "bangumi"),
-      day: ["", "一", "二", "三", "四", "五", "六", "日"][item.weekday] as WeekDay,
-      long: isLongRunningSchedule(item.metadata, item.nextEpisode),
-      schedule: item,
-    };
-  }).filter((item) => item.day);
-  const calendarRows = liveRows;
-  const visible = calendarRows.filter((item) => (activeDay === "all" || item.day === activeDay) && (!onlyMine || item.followed) && (!hideLong || !item.long));
+  const rows = useMemo(() => calendarEntries(activeSchedules, anime, activeDay), [activeSchedules, anime, activeDay]);
+  const visible = rows.filter((item) => (!onlyMine || item.followed) && (!hideLong || !item.long));
+  const renderCard = (item: (typeof rows)[number]) => <CalendarCard key={`${item.source}:${item.subjectId ?? item.title}:${item.day}`}
+    item={item} titleMode={titleMode} toggle={toggle} list={activeDay === "all"} editCustom={editCustom} />;
   const heading = activeDay === "all" ? "整周放送" : `星期${activeDay}`;
   const seasonNames: Record<string, string> = { winter: "冬季", spring: "春季", summer: "夏季", fall: "秋季" };
-  const season = activeSchedules[0]?.season || airingSchedules?.[0]?.season || "summer";
-  const year = activeSchedules[0]?.year || airingSchedules?.[0]?.year || new Date().getFullYear();
+  const season = syncSeason || "summer";
+  const year = syncYear || new Date().getFullYear();
   return <div className="overlay calendar-overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}><section className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-title">
     <DialogHeading className="calendar-header" eyebrow={`${year} · ${seasonNames[season] || season}`} title="本季放送日历" id="calendar-title" onClose={close} />
-    <div className="calendar-toolbar"><SegmentedControl<CalendarDay> className="calendar-tabs" label="放送日期" value={activeDay} onChange={setActiveDay} options={[{ value: "all", label: "整周放送" }, ...week.map(day => ({ value: day as WeekDay, label: `星期${day}` }))]} /><div className="calendar-filters"><label className={onlyMine ? "active" : ""}><input type="checkbox" checked={onlyMine} onChange={(event) => setOnlyMine(event.target.checked)} /> 只看我的追番</label><label className={hideLong ? "active" : ""}><input type="checkbox" checked={hideLong} onChange={(event) => setHideLong(event.target.checked)} /> 隐藏长期连载</label></div></div>
-    <div className="calendar-source-panel"><SegmentedControl className="calendar-source-tabs" label="放送数据来源" value={source} disabled={Boolean(sourceBusy)} onChange={id => void selectSource(id)} options={[["all", "全部来源"], ["bangumi", "Bangumi 官方"], ["anilist", "AniList 补充"], ["animeschedule", "AnimeSchedule"], ["custom", "用户自定义"]].map(([value, label]) => ({ value, label }))} /><div className="calendar-source-actions"><button disabled={Boolean(sourceBusy)} onClick={() => void syncSource("bangumi")}>{sourceBusy === "bangumi" ? `Bangumi ${syncProgress}%` : "同步 Bangumi"}</button><button disabled={Boolean(sourceBusy)} onClick={() => void syncSource("anilist")}>{sourceBusy === "anilist" ? `AniList ${syncProgress}%` : "同步 AniList"}</button><button disabled={Boolean(sourceBusy)} onClick={() => void syncSource("animeschedule")}>{sourceBusy === "animeschedule" ? `AnimeSchedule ${syncProgress}%` : "同步 AnimeSchedule"}</button><button className="primary" disabled={Boolean(sourceBusy)} onClick={() => { setCustomDraft(emptyCustomAiring()); setCustomOpen((value) => !value); }}>＋ 自定义放送</button><button className="primary" disabled={Boolean(sourceBusy)} onClick={() => void syncAllSources()}>{sourceBusy === "all" ? `一键获取 ${syncProgress}%` : "一键获取全部"}</button></div></div>
+    <div className="calendar-toolbar"><SegmentedControl<CalendarDay> className="calendar-tabs" label="放送日期" value={activeDay} onChange={setActiveDay} options={[{ value: "all", label: "整周放送" }, ...week.map(day => ({ value: day, label: `星期${day}` }))]} /><div className="calendar-filters"><label className={onlyMine ? "active" : ""}><input type="checkbox" checked={onlyMine} onChange={(event) => setOnlyMine(event.target.checked)} /> 只看我的追番</label><label className={hideLong ? "active" : ""}><input type="checkbox" checked={hideLong} onChange={(event) => setHideLong(event.target.checked)} /> 隐藏长期连载</label></div></div>
+    <div className="calendar-source-panel"><SegmentedControl className="calendar-source-tabs" label="放送数据来源" value={source} disabled={Boolean(sourceBusy)} onChange={id => void selectSource(id)} options={[["all", "全部来源"], ["bangumi", "Bangumi 官方"], ["anilist", "AniList 补充"], ["animeschedule", "AnimeSchedule"], ["custom", "用户自定义"]].map(([value, label]) => ({ value, label }))} /><div className="calendar-source-actions">
+      {providers.map((provider) => <button key={provider} disabled={Boolean(sourceBusy)} onClick={() => void syncSource(provider)}>
+        {sourceBusy === provider ? `${sourceLabels[provider]} ${syncProgress}%` : `同步 ${sourceLabels[provider]}`}
+      </button>)}
+      <button className="primary" disabled={Boolean(sourceBusy)} onClick={() => { setCustomDraft(emptyCustomAiring()); setCustomOpen((value) => !value); }}>＋ 自定义放送</button><button className="primary" disabled={Boolean(sourceBusy)} onClick={() => void syncAllSources()}>{sourceBusy === "all" ? `一键获取 ${syncProgress}%` : "一键获取全部"}</button></div></div>
     {customOpen && <div className="calendar-custom-form"><label>标题<input value={customDraft.title} onChange={(event) => setCustomDraft({ ...customDraft, title: event.target.value })} placeholder="动画名称" /></label><label>日文标题<input value={customDraft.jpTitle} onChange={(event) => setCustomDraft({ ...customDraft, jpTitle: event.target.value })} placeholder="可选" /></label><label>Bangumi Subject ID<input inputMode="numeric" value={customDraft.subjectId} onChange={(event) => setCustomDraft({ ...customDraft, subjectId: event.target.value })} placeholder="用于关联收藏，可选" /></label><label>星期<select value={customDraft.weekday} onChange={(event) => setCustomDraft({ ...customDraft, weekday: Number(event.target.value) })}>{week.map((day, index) => <option key={day} value={index + 1}>星期{day}</option>)}</select></label><label>更新时间<input type="time" value={customDraft.airTime} onChange={(event) => setCustomDraft({ ...customDraft, airTime: event.target.value })} /></label><label>下一集<input inputMode="numeric" value={customDraft.nextEpisode} onChange={(event) => setCustomDraft({ ...customDraft, nextEpisode: event.target.value })} placeholder="集数" /></label><label>下一集时间<input type="datetime-local" value={customDraft.nextAirAt} onChange={(event) => setCustomDraft({ ...customDraft, nextAirAt: event.target.value })} /></label><div className="calendar-custom-actions">{customDraft.id && <button className="danger-text" disabled={Boolean(sourceBusy)} onClick={() => void deleteCustom()}>删除</button>}<button disabled={Boolean(sourceBusy)} onClick={() => { setCustomOpen(false); setCustomDraft(emptyCustomAiring()); }}>取消</button><button className="primary" disabled={Boolean(sourceBusy) || !customDraft.title.trim()} onClick={() => void saveCustom()}>{customDraft.id ? "保存修改" : "添加放送"}</button></div></div>}
     {sourceMessage && <p className="calendar-source-message" role="status">{sourceMessage}</p>}
-    <div className="calendar-body"><div className="calendar-day-title"><div><h3>{heading}</h3><p>当前条件下有 {visible.length} 部动画</p></div><span>{source === "all" ? "Bangumi + AniList + AnimeSchedule + 自定义" : sourceName(source)}</span></div>{activeDay === "all" ? <div className="calendar-week-groups">{week.map((day) => { const items = visible.filter((item) => item.day === day); return <section className="calendar-week-group" key={day}><header><h4>星期{day}</h4><span>{items.length} 部</span></header><div>{items.length ? items.map((item) => <CalendarListRow key={`${item.source}:${item.subjectId ?? item.title}:${item.day}`} item={item} titleMode={titleMode} toggle={toggle} editCustom={editCustom} />) : <p className="calendar-group-empty">当天暂无更新</p>}</div></section>; })}</div> : <div className="calendar-grid">{visible.map((item) => <CalendarGridCard key={`${item.source}:${item.subjectId ?? item.title}:${item.day}`} item={item} titleMode={titleMode} toggle={toggle} />)}{!visible.length && <div className="calendar-empty"><b>没有符合条件的动画</b><p>可以切换星期，或取消一个筛选条件。</p></div>}</div>}</div>
+    <div className="calendar-body"><div className="calendar-day-title"><div><h3>{heading}</h3><p>当前条件下有 {visible.length} 部动画</p></div><span>{source === "all" ? "Bangumi + AniList + AnimeSchedule + 自定义" : sourceName(source)}</span></div>{activeDay === "all" ? <div className="calendar-week-groups">{week.map((day) => { const items = visible.filter((item) => item.day === day); return <section className="calendar-week-group" key={day}><header><h4>星期{day}</h4><span>{items.length} 部</span></header><div>{items.length ? items.map(renderCard) : <p className="calendar-group-empty">当天暂无更新</p>}</div></section>; })}</div> : <div className="calendar-grid">{visible.map(renderCard)}{!visible.length && <div className="calendar-empty"><b>没有符合条件的动画</b><p>可以切换星期，或取消一个筛选条件。</p></div>}</div>}</div>
   </section></div>;
 }
 
-export { AddModal, CollectionManagerModal, CollectionModal, DetailDrawer, CompletionModal, CalendarModal, TagManagerModal, VideoSubtypeModal, VisualSubtypeModal };
+export { AddModal, CollectionManagerModal, CollectionModal, DetailDrawer, CompletionModal, CalendarModal, TagManagerModal, SubtypeModal };
