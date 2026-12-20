@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { getCurrentUser } from "../../lib/current-user";
 import { guardBrowserApi } from "../../lib/admin-auth";
-import { wallPreview } from "../../lib/media-storage";
+import { storeUploadedWallPreview, wallPreview } from "../../lib/media-storage";
 
 const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -74,7 +74,9 @@ export async function POST(request: Request) {
     if (!detectedType || detectedType !== declaredType) return Response.json({ error: "图片内容与 MIME 类型不匹配" }, { status: 415 });
     const version = crypto.randomUUID();
     const payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    await env.BUCKET.put(await keyFor(email, version), payload, { httpMetadata: { contentType: detectedType } });
+    const key = await keyFor(email, version);
+    await env.BUCKET.put(key, payload, { httpMetadata: { contentType: detectedType } });
+    if (form.get("purpose") === "gallery") await storeUploadedWallPreview(env.BUCKET, env.IMAGES, key, payload);
     return Response.json({ ok: true, url: `/api/media-assets?v=${version}` });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "上传失败" }, { status: 500 });

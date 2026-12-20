@@ -369,7 +369,7 @@ export async function uploadDeviceAsset(file: File, purpose: "receipt" | "cover"
 }
 
 /** Resize a user-selected image before upload; the original file is never stored. */
-export async function uploadMediaImage(file: File) {
+export async function uploadMediaImage(file: File, purpose?: "gallery") {
   if (!file.type.startsWith("image/")) throw new Error("请选择图片文件");
   if (file.size > 20 * 1024 * 1024) throw new Error("原始图片不能超过 20 MB");
   const bitmap = await createImageBitmap(file);
@@ -387,6 +387,7 @@ export async function uploadMediaImage(file: File) {
   if (blob.size > 5 * 1024 * 1024) throw new Error("压缩后的缩略图不能超过 5 MB");
   const form = new FormData();
   form.append("image", new File([blob], "media-image.webp", { type: "image/webp" }));
+  if (purpose === "gallery") form.append("purpose", purpose);
   const response = await fetch("/api/media-assets", { method: "POST", body: form });
   return readJson<{ ok: boolean; url: string }>(response);
 }

@@ -25,6 +25,9 @@ globalThis.fetch = async (input, init) => {
 };
 const fixtureImages = { input: () => ({ transform: (options) => ({ output: async (output) => {
   imageTransforms++;
+  if (options.width === 512 && options.height === 640 && options.fit === "scale-down" && output.format === "image/webp" && output.quality === 76) {
+    return { response: () => new Response(fixtureImage) };
+  }
   if (options.width !== 1600 || options.fit !== "scale-down" || output.format !== "image/webp" || output.quality !== 82) throw new Error("Invalid transform contract");
   return { response: () => new Response(fixtureImage) };
 } }) }) };

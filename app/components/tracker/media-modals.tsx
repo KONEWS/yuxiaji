@@ -85,12 +85,14 @@ function StorageLinksField({ mediaId, initialLinks, onChange }: { mediaId: numbe
   </div>;
 }
 
+type ImageUploader = (file?: File, purpose?: "gallery") => Promise<string | null>;
+
 function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage }: {
   images: MediaImage[];
   inputId: string;
   uploading: boolean;
   onChange: (images: MediaImage[]) => void;
-  uploadImage: (file?: File) => Promise<string | null>;
+  uploadImage: ImageUploader;
 }) {
   const [urlDraft, setUrlDraft] = useState("");
   const [batchUploading, setBatchUploading] = useState(false);
@@ -116,7 +118,7 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage 
     const urls: string[] = [];
     try {
       for (const file of files.slice(0, Math.max(0, MAX_GALLERY_IMAGES - normalized.length))) {
-        const url = await uploadImage(file);
+        const url = await uploadImage(file, "gallery");
         if (url) urls.push(url);
       }
       if (urls.length) appendUrls(urls);
@@ -167,7 +169,7 @@ function AddModal({ query, setQuery, search, searching, searchError = "", search
   query: string; setQuery: (value: string) => void; searching: boolean; searchError?: string; searchAttempted?: boolean; results: SearchResult[];
   choose: (result: SearchResult) => void | Promise<void>; form: AddForm;
   setForm: React.Dispatch<React.SetStateAction<AddForm>>;
-  collections: string[]; search: () => void; close: () => void; submit: () => Promise<void>; uploadImage: (file?: File) => Promise<string | null>; thumbnailUploading: boolean; visualSubtypeLabels: SubtypeLabels; openSubtypeManager: (media: SubtypeMedia) => void; videoSubtypeLabels: SubtypeLabels;
+  collections: string[]; search: () => void; close: () => void; submit: () => Promise<void>; uploadImage: ImageUploader; thumbnailUploading: boolean; visualSubtypeLabels: SubtypeLabels; openSubtypeManager: (media: SubtypeMedia) => void; videoSubtypeLabels: SubtypeLabels;
 }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -421,7 +423,7 @@ function TagManagerModal({ entries, activeTags, setActiveTags, close, setPrefere
   </section></div>;
 }
 
-function DetailDrawer({ embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: { embedded?: boolean; item: Anime; collections: string[]; close: () => void; save: (item: Anime, original?: Anime) => Promise<void>; remove: (id: number) => void; uploadImage: (file?: File) => Promise<string | null>; imageUploading: boolean; visualSubtypeLabels?: SubtypeLabels; videoSubtypeLabels?: SubtypeLabels; syncSettings: SyncSettings }) {
+function DetailDrawer({ embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: { embedded?: boolean; item: Anime; collections: string[]; close: () => void; save: (item: Anime, original?: Anime) => Promise<void>; remove: (id: number) => void; uploadImage: ImageUploader; imageUploading: boolean; visualSubtypeLabels?: SubtypeLabels; videoSubtypeLabels?: SubtypeLabels; syncSettings: SyncSettings }) {
   type ExternalDetail = BangumiDetail & { overview?: string; coverImage?: string; originalTitle?: string; genres?: string[]; source?: string };
   const [originalItem] = useState<Anime>(() => item);
   const [draft, setDraft] = useState<Anime>(() => item);
