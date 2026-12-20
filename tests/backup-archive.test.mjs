@@ -169,6 +169,43 @@ beforeEach(async () => {
   ]);
 });
 
+async function uploadBrowserAsset(bytes, purpose) {
+  const form = new FormData();
+  form.set("image", new Blob([bytes], { type: "image/png" }), "upload.png");
+  if (purpose) form.set("purpose", purpose);
+  const post = new Request("http://localhost/api/media-assets", { method: "POST", body: form });
+  const uploaded = await request("/api/media-assets", {
+    method: "POST", headers: { "content-type": post.headers.get("content-type") }, body: await post.arrayBuffer(),
+  });
+  const result = await uploaded.json();
+  assert.equal(uploaded.status, 200, JSON.stringify(result));
+  const version = new URL(result.url, "http://localhost").searchParams.get("v");
+  const key = `media-assets/${ownerHash}/gallery/${version}.wall-v1.webp`;
+  return { url: result.url, preview: await request("/__test/object?key=" + encodeURIComponent(key)) };
+}
+
+test("browser gallery uploads store a WebP before the first wall request, while regular covers skip it", async () => {
+  const bytes = sources[0].bytes;
+  const { url, preview } = await uploadBrowserAsset(bytes, "gallery");
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("content-type"), "image/webp");
+  const stored = Buffer.from(await preview.arrayBuffer());
+  assert.equal(stored.toString("ascii", 8, 12), "WEBP");
+  assert.deepEqual(Buffer.from(await (await request(url + "&preview=wall")).arrayBuffer()), stored);
+  assert.deepEqual(Buffer.from(await (await request(url)).arrayBuffer()), bytes);
+  assert.equal((await uploadBrowserAsset(bytes)).preview.status, 404);
+});
+
+test("a failed wall conversion preserves the browser upload and allows a later retry", async () => {
+  const truncated = sources[0].bytes.subarray(0, 8);
+  const { url, preview } = await uploadBrowserAsset(truncated, "gallery");
+  assert.equal(preview.status, 404);
+  assert.deepEqual(Buffer.from(await (await request(url)).arrayBuffer()), truncated);
+  const version = new URL(url, "http://localhost").searchParams.get("v");
+  await putObject(`media-assets/${ownerHash}/gallery/${version}`, sources[0].bytes);
+  assert.equal((await request(url + "&preview=wall")).headers.get("content-type"), "image/webp");
+});
+
 test("wall previews require a session, reuse private WebP derivatives and leave display files intact", async () => {
   const source = sources[0];
   const path = source.url + "&preview=wall";

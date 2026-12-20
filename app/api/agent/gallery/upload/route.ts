@@ -6,7 +6,7 @@ import { authenticateAgent, isAgentIdentity, requireAgentPermission } from "../.
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../../lib/agent-operations";
 import { appendGalleryImage, presentGalleryImage } from "../../../../lib/gallery-images";
 import { duplicateUploadWarning, findUploadDuplicate } from "../../../../lib/upload-duplicates";
-import { mediaAssetObjectKey } from "../../../../lib/media-storage";
+import { mediaAssetObjectKey, storeUploadedWallPreview, wallPreviewKey } from "../../../../lib/media-storage";
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
@@ -16,16 +16,6 @@ const MIME_ALIASES: Record<string, string> = {
   "image/pjpeg": "image/jpeg",
   "image/x-png": "image/png",
 };
-
-type ImagesBinding = {
-  input(stream: ReadableStream): {
-    transform(options: Record<string, unknown>): {
-      output(options: { format: "image/webp"; quality: number }): Promise<{ response(): Response }>;
-    };
-  };
-};
-
-type RuntimeEnv = typeof env & { IMAGES?: ImagesBinding };
 
 function bytesStartWith(bytes: Uint8Array, signature: number[]) {
   return signature.every((value, index) => bytes[index] === value);
@@ -71,7 +61,7 @@ function assetIdFromUrl(url: string) {
   return version && /^\d+$/.test(version) ? Number(version) : null;
 }
 
-export async function uploadGalleryImage(request: Request, images = (env as RuntimeEnv).IMAGES) {
+export async function uploadGalleryImage(request: Request, images = env.IMAGES) {
   const identity = authenticateAgent(request);
   if (!isAgentIdentity(identity)) return identity;
 
@@ -178,19 +168,21 @@ export async function uploadGalleryImage(request: Request, images = (env as Runt
       })
       : null;
     const duplicate = Boolean(attached?.duplicate);
-    let restored = false;
+    let restoredKey = "";
     if (duplicate) {
       const previousKey = await mediaAssetObjectKey(attached!.image.thumbnail, identity.userKey);
       if (previousKey && !await env.BUCKET.head(previousKey)) {
         // A historical image row can outlive its R2 object. Repair that URL
         // instead of deleting the fresh upload and returning a broken image.
         await env.BUCKET.put(previousKey, thumbnailBytes, { httpMetadata: { contentType: "image/webp" } });
-        restored = true;
+        restoredKey = previousKey;
       }
-      const bucket = env.BUCKET as unknown as { delete?: (key: string) => Promise<void> };
-      await bucket.delete?.(objectKey);
+      await env.BUCKET.delete(objectKey);
       objectKey = "";
     }
+    const restored = Boolean(restoredKey);
+    const savedKey = objectKey || restoredKey;
+    if (savedKey) await storeUploadedWallPreview(env.BUCKET, images, savedKey, thumbnailBytes);
     const responseUrl = attached?.image.thumbnail || thumbnailUrl;
     const payload = {
       ...responsePayload(identity, assetIdFromUrl(responseUrl), objectKey, galleryId, responseUrl, hash),
@@ -203,7 +195,6 @@ export async function uploadGalleryImage(request: Request, images = (env as Runt
     return agentJson(payload, 201);
   } catch (error) {
     if (objectKey) {
-      const bucket = env.BUCKET as unknown as { delete?: (key: string) => Promise<void> };
       try {
         const db = getDb();
         const [imageReferences, subjectReferences] = await Promise.all([
@@ -216,7 +207,7 @@ export async function uploadGalleryImage(request: Request, images = (env as Runt
             eq(userSubjects.thumbnail, thumbnailUrl),
           )).limit(1),
         ]);
-        if (!imageReferences.length && !subjectReferences.length) await bucket.delete?.(objectKey);
+        if (!imageReferences.length && !subjectReferences.length) await env.BUCKET.delete([objectKey, wallPreviewKey(objectKey)]);
       } catch { /* Keep the object when reference status is uncertain. */ }
     }
     const payload = { error: "图片上传失败", details: error instanceof Error ? error.message : String(error) };

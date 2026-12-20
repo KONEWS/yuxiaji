@@ -45,15 +45,30 @@ export async function wallPreview(bucket: R2Bucket, images: ImagesBinding | unde
   if (!images) return null;
   const source = await bucket.get(key);
   if (!source) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-  const result = await images.input(source.body)
+  const bytes = await generateWallPreview(bucket, images, key, source.body);
+  return bytes ? new Response(bytes, { headers }) : null;
+}
+
+// Reuse the display bytes before the upload returns, without reading them back from R2.
+export async function storeUploadedWallPreview(bucket: R2Bucket, images: ImagesBinding | undefined, key: string, bytes: ArrayBuffer) {
+  if (!images) return;
+  try {
+    await generateWallPreview(bucket, images, key, new Blob([bytes]).stream());
+  } catch {
+    // A preview is optional. The first wall request can retry a failed conversion.
+  }
+}
+
+async function generateWallPreview(bucket: R2Bucket, images: ImagesBinding, key: string, source: ReadableStream) {
+  const result = await images.input(source)
     .transform({ width: 512, height: 640, fit: "scale-down" })
     .output({ format: "image/webp", quality: 76 });
   const response = await result.response();
   if (!response.ok) return null;
   const bytes = await response.arrayBuffer();
   if (!bytes.byteLength) return null;
-  await bucket.put(previewKey, bytes, { httpMetadata: { contentType: "image/webp" } }).catch(() => null);
-  return new Response(bytes, { headers });
+  await bucket.put(wallPreviewKey(key), bytes, { httpMetadata: { contentType: "image/webp" } }).catch(() => null);
+  return bytes;
 }
 
 /** Delete a thumbnail previously uploaded through /api/media-assets. */

@@ -1063,11 +1063,11 @@ export default function Home() {
     if (query.trim().length < 2 && !isDirectId) { setToast("请输入 Bangumi/VNDB ID 或至少两个字再搜索"); return; }
     setSearchVersion((version) => version + 1);
   };
-  const uploadImageAsset = async (file?: File): Promise<string | null> => {
+  const uploadImageAsset = async (file?: File, purpose?: "gallery"): Promise<string | null> => {
     if (!file) return null;
     setThumbnailUploading(true);
     try {
-      const payload = await uploadMediaImage(file);
+      const payload = await uploadMediaImage(file, purpose);
       setToast("图片已压缩并上传");
       return payload.url;
     } catch (error) {

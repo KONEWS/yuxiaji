@@ -233,7 +233,8 @@ test("Nova, Hikari, Codex and ChatGPT share exact-file warnings while separate r
   assert.equal(first.response.status, 201);
   assert.equal(first.body.duplicate, undefined);
   const transformsBefore = (await (await fetchLocal("/__test/image-downloads")).json()).transforms;
-  const countBefore = (await (await fetchLocal("/__test/assets")).json()).length;
+  const assetsBefore = await (await fetchLocal("/__test/assets")).json();
+  assert.ok(assetsBefore.includes(first.body.objectKey + ".wall-v1.webp"));
   for (const agent of ["hikari", "codex"]) {
     const duplicate = await galleryUpload(bytes, `gallery-repeat-${agent}`, gallery.id, `test-${agent}-token`, "renamed.webp");
     assert.equal(duplicate.response.status, 200);
@@ -247,7 +248,7 @@ test("Nova, Hikari, Codex and ChatGPT share exact-file warnings while separate r
     assert.deepEqual(replay.body.warnings, duplicate.body.warnings);
   }
   assert.equal((await (await fetchLocal("/__test/image-downloads")).json()).transforms, transformsBefore);
-  assert.equal((await (await fetchLocal("/__test/assets")).json()).length, countBefore);
+  assert.deepEqual(await (await fetchLocal("/__test/assets")).json(), assetsBefore);
   const music = successful(await call("create_media", { type: "music", title: "Shared album cover", idempotencyKey: "shared-cover-create" })).media;
   const cover = successful(await call("upload_music_cover", { id: music.id, expectedTitle: music.title, idempotencyKey: "shared-cover-upload", file: { file_id: "shared-cover", download_url: "https://files.oaiusercontent.com/different.webp?secret=never-echo" } }));
   assert.equal(cover.duplicate, true);
@@ -272,6 +273,7 @@ test("standalone uploads warn across agents, ignore deleted objects and do not m
   const bytes = new Uint8Array([...webpBytes, 3]);
   const first = await galleryUpload(bytes, "standalone-first", null);
   assert.equal(first.response.status, 201);
+  assert.ok((await (await fetchLocal("/__test/assets")).json()).includes(first.body.objectKey + ".wall-v1.webp"));
   assert.equal(first.body.duplicate, undefined);
   const different = await galleryUpload(new Uint8Array([...webpBytes, 4]), "standalone-different", null);
   assert.equal(different.body.duplicate, undefined);
@@ -306,6 +308,9 @@ test("a missing gallery object is repaired instead of returning a duplicate with
   const gallery = successful(await call("create_media", { type: "visual", title: "Missing image", idempotencyKey: "missing-gallery-create" })).media;
   const bytes = new Uint8Array([...webpBytes, 7]);
   const first = await galleryUpload(bytes, "missing-gallery-first", gallery.id);
+  const originalAssets = await (await fetchLocal("/__test/assets")).json();
+  assert.ok(originalAssets.includes(first.body.objectKey + ".wall-v1.webp"));
+  await jsonRequest("/__test/delete-asset", { key: first.body.objectKey + ".wall-v1.webp" });
   await jsonRequest("/__test/delete-asset", { key: first.body.objectKey });
   assert.equal((await fetchLocal(first.body.thumbnailUrl, { headers: { cookie: adminCookie } })).status, 404);
   const repaired = await galleryUpload(bytes, "missing-gallery-repair", gallery.id);
@@ -314,6 +319,7 @@ test("a missing gallery object is repaired instead of returning a duplicate with
   assert.equal(repaired.body.restored, true);
   assert.equal(repaired.body.thumbnailUrl, first.body.thumbnailUrl);
   assert.equal(repaired.body.images.length, 1);
+  assert.deepEqual(await (await fetchLocal("/__test/assets")).json(), originalAssets);
   assert.equal((await fetchLocal(first.body.thumbnailUrl, { headers: { cookie: adminCookie } })).status, 200);
 });
 
