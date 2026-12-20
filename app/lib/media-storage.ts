@@ -42,9 +42,15 @@ export async function wallPreview(bucket: R2Bucket, images: ImagesBinding | unde
   const cached = await bucket.get(previewKey);
   const headers = { "content-type": "image/webp", "cache-control": "private, max-age=31536000, immutable" };
   if (cached) return new Response(cached.body, { headers });
-  if (!images) return null;
   const source = await bucket.get(key);
   if (!source) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  // Agent-prepared assets never use Images, even after a lost preview.
+  // Do not cache the larger fallback in place of a subsequently repaired file.
+  if (!images || source.customMetadata?.wallPreview === "provided") {
+    const fallback = new Headers({ "cache-control": "private, no-store" });
+    source.writeHttpMetadata(fallback);
+    return new Response(source.body, { headers: fallback });
+  }
   const bytes = await generateWallPreview(bucket, images, key, source.body);
   return bytes ? new Response(bytes, { headers }) : null;
 }

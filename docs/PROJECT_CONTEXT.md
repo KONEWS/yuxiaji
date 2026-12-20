@@ -120,7 +120,7 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 | --- | --- |
 | `/api/agent/media` | 通用媒体 GET/POST/PATCH/DELETE；单条 GET 用内部 `id`，返回 `subject`/`subjects`；POST 带 `id` 会更新 |
 | `/api/agent/gallery` | 强制 `visual` 的画廊接口；返回 `gallery`/`galleries`，按 Pixiv/来源 URL/metadata imageHash 检查重复 |
-| `/api/agent/gallery/upload` | POST multipart；字段 `image`、幂等键，可选 `galleryId`/`id`、`sourceUrl`、`isCover` |
+| `/api/agent/gallery/upload` | POST multipart，旧版传 `image`，新版传 `uploadMode=prepared-v1`、`display`、`wallPreview`、`sourceSha256`。均需幂等键，可选 `galleryId`/`id`、`sourceUrl`、`isCover` |
 | `/api/agent/video` | 强制 `video`；返回 `video`/`videos`，兼容 cover/description/url/subtype 等别名 |
 | `/api/agent/devices` | 设备读写，Hikari 无权使用 |
 | `/api/agent/tags` | 标签读取和管理；Hikari 只读 |
@@ -306,5 +306,5 @@ npx wrangler deploy --config wrangler.jsonc
 - `gallery-grid.tsx` 按图片墙条目分页，每页最多 60 项。跨页的 12 张以内作品整体移到下一页。`app/lib/gallery-layout.ts` 按整页宽高比和分组选择换行位置，优先让同组图片同行，保持原顺序并保留小数像素。整页只有一行时限制图片高度。
 - `gallery-previews.ts` 复用进行中的请求，最多保留 120 条解码记录。媒体首页预取画廊组件和默认排序前两页的站内预览。进入画廊后先按筛选与排序预解码后两页，再以低优先级、最多 5 路并发预取其余站内预览到浏览器私有缓存，跳过的前页最后补齐。省流量或页面隐藏时停止派发，画廊重新可见后继续。检测到蜂窝网络或 3G 及以下时只预取近页。翻页、修改筛选或离开画廊会停止旧队列。当前页优先整页解码后显示，1.2 秒后若仅余少数慢图就固定版式，最迟 4 秒放行。预览失败回退展示图，仍失败时可手动重试。
 - 网页新增或编辑画廊时，浏览器从展示图画布等比缩小生成 512 × 640 以内的 WebP 预览（质量 0.76），随 `image`、`purpose=gallery` 一起以 `wallPreview` 上传到 `/api/media-assets`。服务端检查 WebP 文件头、长度（最多 1 MiB）和尺寸，合格时直接存为展示对象旁的 `.wall-v1.webp`，不调用 Images。旧网页、浏览器编码失败或预览校验未通过时才由 Images 补生成。普通封面忽略预览字段。
-- Agent 画廊独立上传、追加和修复缺失文件仍由 Images 从展示图生成预览（512 × 640 以内，WebP 质量 76），同条目跳过的重复上传不额外转换。
-- 预览失败不影响展示图上传。登录后访问 `/api/media-assets?v=…&preview=wall` 优先读取 R2 已有预览，缺失时尝试补生成，转换失败回退展示图。浏览器私有缓存。展示图删除时同时清理预览，备份、编辑和大图仍使用展示图 URL。
+- Agent 旧版上传仍由 Images 生成展示图与预览。新版 [prepared-v1](../SELF_HOSTING.md#agent-画廊上传) 由 Agent 本地生成两张静态 WebP。网站检查文件结构、尺寸、比例和大小，将两份文件原样存入 R2，不调用 Images。原图的 SHA-256 由已认证 Agent 声明，网站无法复算原图摘要。幂等校验还包含网站分别计算的两张图的摘要。同条目重复上传可补齐缺失的预览，展示图丢失时沿用原地址修复。
+- 登录后访问 `/api/media-assets?v=…&preview=wall` 优先读取 R2 已有预览。新版 Agent 存入的展示图带 R2 自定义元数据 `wallPreview=provided`，缺预览时返回展示图并标记 `private, no-store`，无需 Images。网页和旧版存量展示图仍可按需转换，失败时回退展示图。展示图删除时同时清理预览，备份、编辑和大图仍使用展示图 URL。

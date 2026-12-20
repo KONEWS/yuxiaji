@@ -53,8 +53,26 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 
 归档已上传但登记请求超时时，先查 `GET /api/agent/operations?idempotencyKey=...`，再用原请求与原幂等键重试登记。对带 `verified` 状态、归档操作键和清单摘要的创建请求，网站按媒体、provider、操作键查找已登记的链接。清单和请求中的归档字段一致时复用关联并补齐未确认的回执，返回 HTTP 200 和 `reconciled: true`。同一归档并发登记只创建一条链接。清单变化、有多条旧记录或已有字段不匹配时返回 409，需先读回原关联核对。
 
-Agent 画廊上传文件上限为 20 MiB。Vinext 对 multipart API 请求也先执行 progressive-action
-解析，所以 `next.config.ts` 设置 21 MiB 框架上限以容纳表单开销；接口自身仍拒绝超过 20 MiB 的文件。
+### Agent 画廊上传
+
+使用原有 Bearer 认证，向 `/api/agent/gallery/upload` 发送 multipart POST。GET 只返回 405，可以查看 JSON 的 `uploadModes` 是否包含 `prepared-v1`。两种模式均须提供 `idempotencyKey`（1 至 160 个字符），可选 `galleryId`、`sourceUrl`、`isCover`。省略画廊 ID 时为独立上传。
+
+旧版继续传 `image`，单文件上限 20 MiB，由 Images 转换。Vinext 对 multipart API 请求也先执行 progressive-action 解析，`next.config.ts` 保留 21 MiB 框架上限以容纳表单开销。
+
+新版每张原图单独发送一次请求，下表各字段恰好一次，不传 `image`。网站不会自动切回旧版。
+
+| 字段 | 内容 |
+| --- | --- |
+| `uploadMode` | `prepared-v1` |
+| `sourceSha256` | 原始文件未经解码或处理的完整字节的 SHA-256，64 位十六进制。网站按此值查重，不能用展示图的摘要替代 |
+| `display` | 静态 `image/webp` 文件，等比缩小，宽 ≤ 1600、高 ≤ 16383，质量建议 82，最多 5 MiB |
+| `wallPreview` | 从相同构图等比缩小的静态 `image/webp` 文件，宽 ≤ 512、高 ≤ 640，不放大，质量建议 76，最多 1 MiB |
+
+先应用原图方向，保留透明通道。建议对两个编码结果做本地解码检查。原图按现有流程归档，网站不接收新版原图。生成失败或网站返回 400、413、415、422 时检查并修正请求，不改传旧版。成功返回 200 或 201，核对 `ok`、`uploadMode`、`imageHash`、`thumbnailUrl`，保留重复警告。
+
+请求超时先查询 `GET /api/agent/operations?idempotencyKey=…`。重试要复用同一幂等键、业务字段和两张图的确切字节。原图摘要、展示图、预览图任一改变都会影响请求摘要。遇到 409 时核对操作状态与目标条目，不换键盲重试。新上传的展示图带 R2 自定义元数据 `wallPreview=provided`，复制或迁移对象时应保留此标记，以便预览缺失时直接回退展示图。
+
+### 其他 Agent 接口
 
 `GET /api/agent/anime/airing?source=animeschedule` 供 Nova/Hikari 读取 AnimeSchedule 日程。
 服务端优先使用网站集成设置中已加密的 Application Token，再使用 Worker 配置；客户端无需复制该 Token。

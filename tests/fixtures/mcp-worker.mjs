@@ -7,6 +7,7 @@ import { uploadMusicCover } from "../../app/lib/mcp-music-cover.ts";
 import { transformCoverImage } from "../../app/lib/mcp-file-image.ts";
 import * as assets from "../../app/api/media-assets/route.ts";
 import { uploadGalleryImage } from "../../app/api/agent/gallery/upload/route.ts";
+import { wallPreview } from "../../app/lib/media-storage.ts";
 import * as twoFactor from "../../app/api/auth/2fa/route.ts";
 
 // This entrypoint and its setup endpoints only run in a nonpersistent local
@@ -36,6 +37,7 @@ const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/__test/image-downloads") return Response.json({ count: imageDownloads, transforms: imageTransforms });
+    if (url.pathname === "/__test/wall") return wallPreview(env.BUCKET, fixtureImages, url.searchParams.get("key"));
     if (url.pathname === "/__test/assets") return Response.json((await env.BUCKET.list()).objects.map(({ key }) => key));
     if (url.pathname === "/__test/delete-asset") {
       const { key } = await request.json();
@@ -72,7 +74,7 @@ const worker = {
     const oauth = await handleMcpOAuth(request);
     if (oauth) return oauth;
     if (url.pathname === "/mcp") return handleMcpRequest(request, { musicCoverUploader: (req) => uploadMusicCover(req, (bytes) => transformCoverImage(bytes, fixtureImages)) });
-    if (url.pathname === "/api/agent/gallery/upload") return uploadGalleryImage(request, fixtureImages);
+    if (url.pathname === "/api/agent/gallery/upload") return uploadGalleryImage(request, url.searchParams.has("withoutImages") ? null : fixtureImages);
     const routes = { "/api/agent/media": media, "/api/agent/devices": devices, "/api/media-assets": assets };
     return routes[url.pathname]?.[request.method]?.(request) ?? new Response("Not found", { status: 404 });
   },

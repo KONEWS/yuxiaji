@@ -99,6 +99,15 @@ test("renders the login page in the Cloudflare Worker runtime", async () => {
   assert.match(html, /href="\/assets\/[^\"]+\.css"/i);
 });
 
+test("gallery upload advertises prepared-v1 without accepting GET writes or anonymous POSTs", async () => {
+  const capabilities = await fetchLocal("/api/agent/gallery/upload");
+  assert.equal(capabilities.status, 405);
+  assert.deepEqual((await capabilities.json()).uploadModes, ["legacy", "prepared-v1"]);
+  const form = new FormData();
+  form.set("uploadMode", "prepared-v1");
+  assert.equal((await uploadRequest(form)).status, 401);
+});
+
 test("responses carry baseline security headers", async () => {
   const response = await fetchLocal("/login", { headers: { accept: "text/html" } });
   await response.text();
