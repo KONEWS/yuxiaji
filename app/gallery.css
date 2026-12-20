@@ -17,8 +17,22 @@
 .gallery-toolbar > button:last-child { margin-left: auto; }
 .gallery-batch { font-size: 12px; color: var(--muted); }
 .gallery-batch span { margin-right: auto; }
-.gallery-library .collection-pagination { padding: 8px 0 14px; gap: 8px; }
-.gallery-library .collection-pagination span { font-variant-numeric: tabular-nums; }
+.gallery-library .collection-pagination { padding: 8px 0 14px; gap: 8px; flex-wrap: nowrap; }
+.gallery-library .collection-pagination .quiet-button { flex: none; }
+.page-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.page-numbers {
+  display: flex; align-items: center; gap: 2px; padding: 3px; min-width: 0;
+  border: 1px solid var(--line); border-radius: 99px; background: var(--paper);
+}
+.page-numbers button {
+  height: 32px; min-width: 0; width: 34px; padding: 0; border: 0; border-radius: 99px;
+  background: transparent; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.page-numbers span { width: 20px; text-align: center; }
+.page-numbers button:hover { background: var(--tint); }
+.page-numbers button[aria-current] {
+  background: var(--primary-surface); color: var(--primary-ink); box-shadow: var(--primary-shadow); font-weight: 700;
+}
 .gallery-wall { margin: 4px 0 20px; display: flex; flex-wrap: wrap; }
 .gallery-tile { min-width: 0; position: relative; border-radius: 13px; overflow: hidden; background: var(--gallery-bg); }
 .gallery-tile button { display: flex; width: 100%; border: none; background: none; padding: 0; text-align: left; }
@@ -267,8 +281,10 @@ html:has(.gallery-viewer[open]) { overflow: hidden; }
   .gallery-toolbar .rounded-select { min-width: 0; flex: 1; }
   .gallery-toolbar .quiet-button { padding: 0 10px; }
   .gallery-library .collection-pagination { gap: 5px; padding: 3px 0 10px; }
-  .gallery-library .collection-pagination span { font-size: 10px; }
-  .gallery-library .collection-pagination button { padding: 0 10px; }
+  .gallery-library .collection-pagination .quiet-button { width: 38px; padding: 0; font-size: 0; }
+  .gallery-library .collection-pagination .quiet-button::before { content: "‹"; font-size: 22px; }
+  .gallery-library .collection-pagination .quiet-button:last-child::before { content: "›"; }
+  .page-numbers button { height: 36px; width: 36px; }
   .gallery-tile { border-radius: 9px; }
   .gallery-wall .gallery-caption { display: none; }
   .gallery-tile .gallery-count { top: 5px; right: 5px; font-size: 10px; padding: 3px 6px; }

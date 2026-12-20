@@ -3,7 +3,7 @@ import { test } from "node:test";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
-import { collectionPage } from "../app/lib/collection-page.ts";
+import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { galleryCollection, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 import type { Anime } from "../app/lib/tracker-types";
@@ -57,6 +57,16 @@ test("collection pages cover every result once and never mount more than 60", ()
     shown.push(...items);
   }
   assert.deepEqual(shown, ids);
+});
+
+test("gallery pager shows nine desktop pages and keeps both ends around the current mobile page", () => {
+  const at = (index: number) => collectionPage(481, index);
+  assert.deepEqual(pageNumbers(at(0), 9), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(pageNumbers(at(0), 7), [0, 1, 2, 3, 4, null, 8]);
+  assert.deepEqual(pageNumbers(at(4), 7), [0, null, 3, 4, 5, null, 8]);
+  assert.deepEqual(pageNumbers(at(8), 7), [0, null, 4, 5, 6, 7, 8]);
+  assert.deepEqual(pageNumbers(collectionPage(61, 0), 7), [0, 1]);
+  assert.deepEqual(pageNumbers(collectionPage(6000, 50), 9), [0, null, 48, 49, 50, 51, 52, null, 99]);
 });
 
 test("collection pages clamp after filtering and handle empty and exact-size results", () => {
