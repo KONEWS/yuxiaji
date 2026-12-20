@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
+import { imageSize } from "image-size";
 import { getCurrentUser } from "../../lib/current-user";
 import { guardBrowserApi } from "../../lib/admin-auth";
-import { storeUploadedWallPreview, wallPreview } from "../../lib/media-storage";
+import { storeUploadedWallPreview, wallPreview, wallPreviewKey } from "../../lib/media-storage";
 
 const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -26,6 +27,16 @@ function detectImageType(bytes: Uint8Array) {
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50])) return "image/webp";
   return null;
+}
+
+async function browserPreviewBytes(file: FormDataEntryValue | null) {
+  if (!(file instanceof File) || file.type !== "image/webp" || file.size < 30 || file.size > 1024 * 1024) return null;
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (detectImageType(bytes) !== "image/webp" || new DataView(buffer).getUint32(4, true) + 8 !== bytes.length) return null;
+  const { width, height, type } = imageSize(bytes);
+  if (type !== "webp") return null;
+  return width > 0 && width <= 512 && height > 0 && height <= 640 ? buffer : null;
 }
 
 function assetVersion(value: string | null) {
@@ -57,7 +68,7 @@ export async function GET(request: Request) {
   return new Response(object.body, { headers });
 }
 
-/** Accepts only the browser-generated thumbnail, never the original selected file. */
+/** Accepts the browser-generated display image and optional gallery preview. */
 export async function POST(request: Request) {
   const guard = await guardBrowserApi(request);
   if (guard) return guard;
@@ -76,7 +87,15 @@ export async function POST(request: Request) {
     const payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     const key = await keyFor(email, version);
     await env.BUCKET.put(key, payload, { httpMetadata: { contentType: detectedType } });
-    if (form.get("purpose") === "gallery") await storeUploadedWallPreview(env.BUCKET, env.IMAGES, key, payload);
+    if (form.get("purpose") === "gallery") {
+      const preview = await browserPreviewBytes(form.get("wallPreview")).catch(() => null);
+      if (preview) {
+        await env.BUCKET.put(wallPreviewKey(key), preview, { httpMetadata: { contentType: "image/webp" } }).catch(() => null);
+      } else {
+        // Older clients and browsers without WebP encoding still get an upload-time preview.
+        await storeUploadedWallPreview(env.BUCKET, env.IMAGES, key, payload);
+      }
+    }
     return Response.json({ ok: true, url: `/api/media-assets?v=${version}` });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "上传失败" }, { status: 500 });

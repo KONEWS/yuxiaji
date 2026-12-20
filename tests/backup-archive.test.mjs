@@ -169,10 +169,11 @@ beforeEach(async () => {
   ]);
 });
 
-async function uploadBrowserAsset(bytes, purpose) {
+async function uploadBrowserAsset(bytes, purpose, wallPreview) {
   const form = new FormData();
   form.set("image", new Blob([bytes], { type: "image/png" }), "upload.png");
   if (purpose) form.set("purpose", purpose);
+  if (wallPreview) form.set("wallPreview", wallPreview, "wall.webp");
   const post = new Request("http://localhost/api/media-assets", { method: "POST", body: form });
   const uploaded = await request("/api/media-assets", {
     method: "POST", headers: { "content-type": post.headers.get("content-type") }, body: await post.arrayBuffer(),
@@ -184,7 +185,34 @@ async function uploadBrowserAsset(bytes, purpose) {
   return { url: result.url, preview: await request("/__test/object?key=" + encodeURIComponent(key)) };
 }
 
-test("browser gallery uploads store a WebP before the first wall request, while regular covers skip it", async () => {
+test("gallery uploads reuse the browser WebP byte for byte, while regular covers ignore it", async () => {
+  const previewBytes = Buffer.from(await (await request(sources[1].url + "&preview=wall")).arrayBuffer());
+  const webp = new Blob([previewBytes], { type: "image/webp" });
+  const { url, preview } = await uploadBrowserAsset(sources[0].bytes, "gallery", webp);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("content-type"), "image/webp");
+  assert.deepEqual(Buffer.from(await preview.arrayBuffer()), previewBytes);
+  assert.deepEqual(Buffer.from(await (await request(url + "&preview=wall")).arrayBuffer()), previewBytes);
+  assert.deepEqual(Buffer.from(await (await request(url)).arrayBuffer()), sources[0].bytes);
+  assert.equal((await uploadBrowserAsset(sources[0].bytes, undefined, webp)).preview.status, 404);
+});
+
+test("invalid browser previews fall back to the display image for server conversion", async () => {
+  const expected = Buffer.from(await (await request(sources[0].url + "&preview=wall")).arrayBuffer());
+  const other = Buffer.from(await (await request(sources[1].url + "&preview=wall")).arrayBuffer());
+  assert.notDeepEqual(other, expected);
+  for (const bad of [
+    new Blob([other], { type: "image/png" }),
+    new Blob([sources[1].bytes], { type: "image/webp" }),
+    new Blob([other.subarray(0, -2)], { type: "image/webp" }),
+    new Blob([new Uint8Array(1024 * 1024 + 1)], { type: "image/webp" }),
+  ]) {
+    const { preview } = await uploadBrowserAsset(sources[0].bytes, "gallery", bad);
+    assert.deepEqual(Buffer.from(await preview.arrayBuffer()), expected);
+  }
+});
+
+test("legacy gallery uploads store a WebP before the first wall request, while regular covers skip it", async () => {
   const bytes = sources[0].bytes;
   const { url, preview } = await uploadBrowserAsset(bytes, "gallery");
   assert.equal(preview.status, 200);
