@@ -29,7 +29,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .font-serif { font-family: "Songti SC", "Noto Serif SC", Georgia, serif; }
 
 .app-shell { min-height: 100vh; position: relative; isolation: isolate; background: rgba(246,248,249,.94); }
-.custom-background { position: fixed; inset: 0; z-index: -2; background-position: center; background-size: cover; opacity: calc(1 - var(--softness)); }
+.custom-background { position: fixed; inset: 0; z-index: -2; overflow: hidden; pointer-events: none; opacity: calc(1 - var(--softness)); }
+.custom-background .background-picture { background: transparent; }
+[data-mirror-x="true"] { --flip-x: -1; }
+[data-mirror-y="true"] { --flip-y: -1; }
+[data-mirror-x] .cover-framing-image { transform: scale(var(--flip-x, 1), var(--flip-y, 1)); }
 .custom-background::after { content: ""; position: absolute; inset: 0; background: rgba(246,248,249,.55); }
 
 .topbar { height: 68px; position: sticky; top: 0; z-index: 40; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.95); backdrop-filter: blur(14px); }

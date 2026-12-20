@@ -1,9 +1,23 @@
-import { eq } from "drizzle-orm";
+import { eq, getTableColumns } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { userState } from "../../../db/schema";
 import { getCurrentUser } from "../../lib/current-user";
 import { guardBrowserApi } from "../../lib/admin-auth";
 import { normalizeSyncSettings, normalizeVideoSubtypeLabels, normalizeVisualSubtypeLabels } from "../../lib/constants";
+import { normalizeBackgroundTransform } from "../../lib/cover-framing";
+
+const fields = {
+  collections: "collectionsJson", bangumiSyncTypes: "bangumiSyncTypesJson",
+  syncSettings: "syncSettingsJson", mediaOrder: "mediaOrderJson",
+  deviceSubCategories: "deviceSubcategoriesJson", deviceCategoryLabels: "deviceCategoryLabelsJson",
+  visualSubtypeLabels: "visualSubtypeLabelsJson", videoSubtypeLabels: "videoSubtypeLabelsJson",
+  avatarImage: "avatarImage", font: "font", softness: "softness", backgroundVersion: "backgroundVersion", backgroundTransform: "backgroundTransformJson",
+  primaryColor: "primaryColor", accentColor: "accentColor", titleMode: "titleMode",
+} as const;
+
+// Only project preferences. Some old rows still contain a complete library in anime_json.
+const columns = getTableColumns(userState);
+const preferences = Object.fromEntries(Object.values(fields).map(name => [name, columns[name]])) as Pick<typeof columns, (typeof fields)[keyof typeof fields]>;
 
 function parseArray(value: string, fallback: unknown[] = []) {
   try {
@@ -29,7 +43,7 @@ export async function GET(request: Request) {
   const key = getCurrentUser();
   try {
     const db = getDb();
-    const [row] = await db.select().from(userState).where(eq(userState.userKey, key)).limit(1);
+    const [row] = await db.select(preferences).from(userState).where(eq(userState.userKey, key)).limit(1);
     if (!row) return Response.json({ state: null }, { headers: { "cache-control": "no-store" } });
     return Response.json({
       state: {
@@ -45,6 +59,7 @@ export async function GET(request: Request) {
         font: row.font,
         softness: row.softness,
         backgroundVersion: row.backgroundVersion,
+        backgroundTransform: normalizeBackgroundTransform(parseObject(row.backgroundTransformJson)),
         primaryColor: row.primaryColor,
         accentColor: row.accentColor,
         titleMode: row.titleMode,
@@ -83,6 +98,7 @@ export async function POST(request: Request) {
       font?: string;
       softness?: number;
       backgroundVersion?: number;
+      backgroundTransform?: unknown;
       primaryColor?: string;
       accentColor?: string;
       titleMode?: string;
@@ -104,6 +120,7 @@ export async function POST(request: Request) {
       avatarImage: typeof payload.avatarImage === "string" && payload.avatarImage.trim().startsWith("/api/avatar") ? payload.avatarImage.trim().slice(0, 600) : "",
       font: ["modern", "round", "serif"].includes(payload.font || "") ? payload.font! : "modern",
       softness: Math.min(94, Math.max(35, Number(payload.softness) || 72)),
+      backgroundTransformJson: JSON.stringify(normalizeBackgroundTransform(payload.backgroundTransform)),
       backgroundVersion: Math.max(0, Number(payload.backgroundVersion) || 0),
       primaryColor: color(payload.primaryColor, "#66CCFF"),
       accentColor: color(payload.accentColor, "#8B8CD8"),
@@ -112,14 +129,6 @@ export async function POST(request: Request) {
     };
     // Update only supplied preferences, in one upsert. Reading and merging the
     // entire row first would let another tab's unrelated changes be overwritten.
-    const fields = {
-      collections: "collectionsJson", bangumiSyncTypes: "bangumiSyncTypesJson",
-      syncSettings: "syncSettingsJson", mediaOrder: "mediaOrderJson",
-      deviceSubCategories: "deviceSubcategoriesJson", deviceCategoryLabels: "deviceCategoryLabelsJson",
-      visualSubtypeLabels: "visualSubtypeLabelsJson", videoSubtypeLabels: "videoSubtypeLabelsJson",
-      avatarImage: "avatarImage", font: "font", softness: "softness", backgroundVersion: "backgroundVersion",
-      primaryColor: "primaryColor", accentColor: "accentColor", titleMode: "titleMode",
-    } as const;
     const changes = Object.fromEntries(Object.entries(fields)
       .filter(([field]) => Object.hasOwn(payload, field))
       .map(([, column]) => [column, next[column]]));

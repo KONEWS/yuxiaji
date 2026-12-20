@@ -10,10 +10,10 @@ import {
 type Measurement = CoverDimensions & { src: string };
 type CoverImageProps = {
   src: string; alt: string; className: string; placeholder: string; style?: CSSProperties;
-  framing?: CoverFraming; fit?: CoverFit; onMeasure?: (dimensions: Measurement) => void;
+  eager?: boolean; framing?: CoverFraming; fit?: CoverFit; onMeasure?: (dimensions: Measurement) => void;
 };
 
-export function CoverImage({ src, alt, className, placeholder, style, framing, fit = "cover", onMeasure }: CoverImageProps) {
+export function CoverImage({ src, alt, className, placeholder, style, framing, fit = "cover", onMeasure, eager }: CoverImageProps) {
   const [failedSrc, setFailedSrc] = useState("");
   const [size, setSize] = useState<Measurement | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -51,7 +51,7 @@ export function CoverImage({ src, alt, className, placeholder, style, framing, f
   } : { inset: 0, width: "100%", height: "100%", objectFit: fit };
   return <span className={`${className} cover-framing-frame`} ref={frameRef} style={style}>
     <img ref={imageRef} className="cover-framing-image" src={src} alt={alt} draggable={false}
-      loading={onMeasure ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer"
+      loading={eager || onMeasure ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer"
       style={pictureStyle} onLoad={measure} onError={() => setFailedSrc(src)} />
   </span>;
 }
@@ -72,10 +72,10 @@ function framePoint(frame: HTMLDivElement, clientX: number, clientY: number): Co
 }
 
 const center = { x: 0, y: 0 };
-export function CoverPositionEditor({ src, x, y, zoom, offsetX, offsetY, onChange, contain = false, alt = "封面位置预览" }: {
+export function CoverPositionEditor({ src, x, y, zoom, offsetX, offsetY, onChange, contain = false, alt = "封面位置预览", subject = "封面", onReset, mirrored = false }: {
   src: string; x?: number; y?: number; zoom?: number; offsetX?: number; offsetY?: number;
   onChange: (x: number, y: number, zoom: number, offsetX: number, offsetY: number) => void;
-  contain?: boolean; alt?: string;
+  contain?: boolean; alt?: string; subject?: "封面" | "背景"; onReset?: () => void; mirrored?: boolean;
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, CoverPoint>());
@@ -131,11 +131,11 @@ export function CoverPositionEditor({ src, x, y, zoom, offsetX, offsetY, onChang
   const panY = layout ? clampCoverOffset(layout.centerY / layout.spanY * 100) : 0;
   const panTo = (coverOffsetX: number, coverOffsetY: number) => publish({ ...defaultCoverFraming, coverZoom, coverOffsetX, coverOffsetY });
   return <section className="cover-position-editor">
-    <div className="cover-position-heading"><b>封面构图</b><div className="cover-position-heading-actions">
-      <button type="button" onClick={() => zoomAt(coverZoom - 10)} disabled={!dimensions || coverZoom <= MIN_COVER_ZOOM} aria-label="缩小封面">−</button>
+    <div className="cover-position-heading"><b>{subject}构图</b><div className="cover-position-heading-actions">
+      <button type="button" onClick={() => zoomAt(coverZoom - 10)} disabled={!dimensions || coverZoom <= MIN_COVER_ZOOM} aria-label={"缩小" + subject}>−</button>
       <span aria-live="polite">{coverZoom}%</span>
-      <button type="button" onClick={() => zoomAt(coverZoom + 10)} disabled={!dimensions || coverZoom >= MAX_COVER_ZOOM} aria-label="放大封面">＋</button>
-      <button type="button" onClick={() => publish(defaultCoverFraming)} disabled={framing.coverPositionX === 50 && framing.coverPositionY === 50 && coverZoom === 100 && !framing.coverOffsetX && !framing.coverOffsetY}>重置</button>
+      <button type="button" onClick={() => zoomAt(coverZoom + 10)} disabled={!dimensions || coverZoom >= MAX_COVER_ZOOM} aria-label={"放大" + subject}>＋</button>
+      <button type="button" onClick={onReset ?? (() => publish(defaultCoverFraming))} disabled={!mirrored && framing.coverPositionX === 50 && framing.coverPositionY === 50 && coverZoom === 100 && !framing.coverOffsetX && !framing.coverOffsetY}>重置</button>
     </div></div>
     <div ref={stage} className={`cover-position-stage ${contain ? "contain" : ""}`}
       onPointerDown={(event) => {
@@ -160,9 +160,9 @@ export function CoverPositionEditor({ src, x, y, zoom, offsetX, offsetY, onChang
     ><CoverImage className="cover-position-preview" src={src} alt={alt} placeholder="图片未加载" framing={framing} fit={fit} onMeasure={setSize} /></div>
     <div className="cover-position-ranges">
       <small>拖动图片调整位置，滚轮或双指调整大小。</small>
-      <label><span>横向 <b>{panX}%</b></span><input type="range" min={-MAX_COVER_OFFSET} max={MAX_COVER_OFFSET} step="0.1" value={panX} disabled={!dimensions} onChange={event => panTo(Number(event.target.value), panY)} aria-label="封面横向位置" /></label>
-      <label><span>纵向 <b>{panY}%</b></span><input type="range" min={-MAX_COVER_OFFSET} max={MAX_COVER_OFFSET} step="0.1" value={panY} disabled={!dimensions} onChange={event => panTo(panX, Number(event.target.value))} aria-label="封面纵向位置" /></label>
-      <label><span>缩放 <b>{coverZoom}%</b></span><input type="range" min={MIN_COVER_ZOOM} max={MAX_COVER_ZOOM} step="1" value={coverZoom} disabled={!dimensions} onChange={event => zoomAt(Number(event.target.value))} aria-label="封面缩放" /></label>
+      <label><span>横向 <b>{panX}%</b></span><input type="range" min={-MAX_COVER_OFFSET} max={MAX_COVER_OFFSET} step="0.1" value={panX} disabled={!dimensions} onChange={event => panTo(Number(event.target.value), panY)} aria-label={subject + "横向位置"} /></label>
+      <label><span>纵向 <b>{panY}%</b></span><input type="range" min={-MAX_COVER_OFFSET} max={MAX_COVER_OFFSET} step="0.1" value={panY} disabled={!dimensions} onChange={event => panTo(panX, Number(event.target.value))} aria-label={subject + "纵向位置"} /></label>
+      <label><span>缩放 <b>{coverZoom}%</b></span><input type="range" min={MIN_COVER_ZOOM} max={MAX_COVER_ZOOM} step="1" value={coverZoom} disabled={!dimensions} onChange={event => zoomAt(Number(event.target.value))} aria-label={subject + "缩放"} /></label>
     </div>
   </section>;
 }

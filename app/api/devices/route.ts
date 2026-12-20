@@ -90,7 +90,7 @@ export async function GET(request: Request) {
     if (status && DEVICE_STATUSES.includes(status)) conditions.push(eq(userDevices.status, status));
     const db = getDb();
     const rows = await db.select().from(userDevices).where(and(...conditions)).orderBy(desc(userDevices.updatedAt));
-    const allRows = await db.select({ status: userDevices.status, price: userDevices.price }).from(userDevices).where(eq(userDevices.userKey, key));
+    const allRows = conditions.length === 1 ? rows : await db.select({ status: userDevices.status, price: userDevices.price }).from(userDevices).where(eq(userDevices.userKey, key));
     const devices = rows.map(presentDevice);
     const active = allRows.filter((device) => device.status === "active").length;
     const totalInvestment = allRows.reduce((sum, device) => sum + (device.price || 0), 0);

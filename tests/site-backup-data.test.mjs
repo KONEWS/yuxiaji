@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { after, before, beforeEach, test } from "node:test";
 import wrangler from "wrangler";
@@ -119,6 +120,20 @@ test("site export captures all business tables, historical tags and settings wit
   const serialized = JSON.stringify(backup);
   for (const excluded of ["excluded-password-hash", "admin_account", "admin_sessions", "other-owner", "其他账户"]) assert.equal(serialized.includes(excluded), false, excluded);
   assert.equal(await fingerprint(backup), await fingerprint({ ...backup, exportedAt: "2026-11-24T12:00:00.000Z" }));
+});
+
+test("restores background placement and accepts original v1 fingerprints without that field", async () => {
+  const backup = await snapshot();
+  const transform = JSON.stringify({ coverZoom: 150, coverOffsetX: -18, mirrorY: true });
+  backup.tables.user_state[0].background_transform_json = transform;
+  assert.equal((await api("/__test/site/restore", { backup, expectedCurrent: await snapshot() })).status, 200);
+  assert.equal((await snapshot()).tables.user_state[0].background_transform_json, transform);
+  delete backup.tables.user_state[0].background_transform_json;
+  const { format, version, tables, counts } = backup;
+  const oldFingerprint = createHash("sha256").update(JSON.stringify({ format, version, tables, counts })).digest("hex");
+  assert.equal(await fingerprint(backup), oldFingerprint);
+  assert.equal((await api("/__test/site/restore", { backup, expectedCurrent: await snapshot() })).status, 200);
+  assert.equal((await snapshot()).tables.user_state[0].background_transform_json, "{}");
 });
 
 test("backup preserves supported legacy X handles and fractional preferences", async () => {

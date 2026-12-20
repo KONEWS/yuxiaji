@@ -51,6 +51,21 @@ test("first partial preference write initializes defaults and rejects invalid bo
   assert.deepEqual(state.collections, []);
 });
 
+test("background framing is bounded, independent of the file and retained on partial updates", async () => {
+  const original = { coverZoom: 175, coverOffsetX: -9.25, coverOffsetY: 17, mirrorX: true, mirrorY: false };
+  await setup("/api/state", { backgroundVersion: 123, backgroundTransform: original });
+  await setup("/api/state", { softness: 60 });
+  const saved = (await api("/api/state")).body.state;
+  assert.equal(saved.backgroundVersion, 123);
+  assert.deepEqual(saved.backgroundTransform, original);
+  await setup("/api/state", { backgroundTransform: { coverZoom: 900, coverOffsetX: -500, coverOffsetY: {}, mirrorX: "true", mirrorY: true, extra: "ignore" } });
+  const clamped = (await api("/api/state")).body.state;
+  assert.deepEqual(clamped.backgroundTransform, { coverZoom: 500, coverOffsetX: -50, coverOffsetY: 0, mirrorX: false, mirrorY: true });
+  assert.equal(clamped.backgroundVersion, 123);
+  await setup("/api/state", { backgroundTransform: {} });
+  assert.deepEqual((await api("/api/state")).body.state.backgroundTransform, { coverZoom: 100, coverOffsetX: 0, coverOffsetY: 0, mirrorX: false, mirrorY: false });
+});
+
 test("gallery labels keep built-ins while video labels preserve ordering and removals", async () => {
   const labels = { custom_2: "  自定义  ", "bad name": "无效", other: "其他", empty: " ", custom_1: "合集" };
   await setup("/api/state", { visualSubtypeLabels: labels, videoSubtypeLabels: labels });
@@ -142,4 +157,19 @@ test("a newly imported book uses volumes for both progress and total", async () 
   assert.deepEqual(await query("SELECT type,progress,total FROM user_subjects WHERE subject_id=104"), [
     { type: "light_novel", progress: 7, total: 20 },
   ]);
+});
+
+test("recent activity avoids repeated timestamp writes and session state is still checked", async () => {
+  const stamp = Date.now() - 5000;
+  await sql([`UPDATE admin_sessions SET last_used_at=${stamp}`]);
+  assert.equal((await api("/api/state")).status, 200);
+  assert.equal((await query("SELECT last_used_at FROM admin_sessions"))[0].last_used_at, stamp);
+  await sql(["UPDATE admin_sessions SET last_used_at=1"]);
+  assert.equal((await api("/api/state")).status, 200);
+  assert.ok((await query("SELECT last_used_at FROM admin_sessions"))[0].last_used_at > stamp);
+  await sql(["UPDATE admin_sessions SET pending=1"]);
+  assert.equal((await api("/api/state")).status, 401);
+  await sql(["UPDATE admin_sessions SET pending=0, expires_at=1"]);
+  assert.equal((await api("/api/state")).status, 401);
+  assert.equal((await query("SELECT count(*) AS total FROM admin_sessions"))[0].total, 0);
 });

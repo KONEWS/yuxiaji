@@ -135,28 +135,21 @@ export async function GET(request: Request) {
     const conditions = [eq(animeAiringSchedule.season, season), eq(animeAiringSchedule.year, year)];
     if (source && source !== "all") conditions.push(eq(animeAiringSchedule.source, source));
     if (weekday) conditions.push(eq(animeAiringSchedule.weekday, weekday));
-    const selectedRows = await getDb().select().from(animeAiringSchedule).where(and(...conditions)).orderBy(asc(animeAiringSchedule.weekday), asc(animeAiringSchedule.nextAirAt), asc(animeAiringSchedule.title));
+    const db = getDb();
+    const [selectedRows, collectionRows] = await db.batch([
+      db.select().from(animeAiringSchedule).where(and(...conditions))
+        .orderBy(asc(animeAiringSchedule.weekday), asc(animeAiringSchedule.nextAirAt), asc(animeAiringSchedule.title)),
+      db.select({
+        id: userSubjects.id, subjectId: userSubjects.subjectId,
+        title: userSubjects.title, progress: userSubjects.progress,
+      }).from(userSubjects).where(and(eq(userSubjects.userKey, getCurrentUser(request)), eq(userSubjects.type, "anime"))),
+    ]);
     const hydratedRows = await hydrateFallbackTitles(selectedRows);
     const rows = source && source !== "all" ? hydratedRows : mergeRows(hydratedRows);
-    const key = getCurrentUser(request);
-    const subjectIds = Array.from(new Set(rows.map((row) => row.subjectId).filter((id) => Number.isInteger(id) && id > 0)));
-    // Query the user's anime collection using the two stable ownership fields,
-    // then match subject ids in memory. This avoids the large dynamic IN clause
-    // that has produced unreliable D1 queries in the Worker runtime while
-    // keeping the join semantics explicit and aligned with the schema.
-    const collectionRows = await getDb().select({
-      id: userSubjects.id,
-      subjectId: userSubjects.subjectId,
-      title: userSubjects.title,
-      progress: userSubjects.progress,
-    }).from(userSubjects).where(and(
-      eq(userSubjects.userKey, key),
-      eq(userSubjects.type, "anime"),
-    ));
-    const subjectIdSet = new Set(subjectIds);
-    const collected = collectionRows.filter((item) => item.subjectId !== null && subjectIdSet.has(item.subjectId));
-    const collectedBySubject = new Map<number, typeof collected[number]>();
-    collected.forEach((item) => { if (item.subjectId && !collectedBySubject.has(item.subjectId)) collectedBySubject.set(item.subjectId, item); });
+    const collectedBySubject = new Map<number, typeof collectionRows[number]>();
+    for (const item of collectionRows) {
+      if (item.subjectId && item.subjectId > 0 && !collectedBySubject.has(item.subjectId)) collectedBySubject.set(item.subjectId, item);
+    }
     return Response.json({
       season,
       year,

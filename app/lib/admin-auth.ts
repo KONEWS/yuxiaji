@@ -232,7 +232,7 @@ export function clearSessionCookie() { return cookieHeader(SESSION_COOKIE, "", 0
 export async function createSession(request: Request, accountId: number, durationSeconds: number, pending = false) {
   // Validate the singleton account at creation time, but do not copy any
   // account flags into the Session row. Those flags are read by
-  // validateAdminSession on every request.
+  // getAdminSession on every request.
   if (!await loadAdminAccount(accountId)) throw new Error("管理员账户不存在");
   const token = randomToken(32);
   const now = new Date();
@@ -245,43 +245,47 @@ export async function createSession(request: Request, accountId: number, duratio
   return { token, session, cookie: cookieHeader(pending ? CHALLENGE_COOKIE : SESSION_COOKIE, token, durationSeconds) };
 }
 
-async function loadSession(request: Request, includePending = false) {
-  const raw = cookieValue(request, includePending ? CHALLENGE_COOKIE : SESSION_COOKIE);
-  if (!raw) return null;
-  const now = new Date();
-  const conditions = [eq(adminSessions.sessionTokenHash, await sha256(raw)), eq(adminSessions.pending, includePending)];
-  const [session] = await getDb().select().from(adminSessions).where(and(...conditions)).limit(1);
-  if (!session) return null;
-  const expires = session.expiresAt instanceof Date ? session.expiresAt : new Date(Number(session.expiresAt));
-  if (expires.getTime() <= now.getTime()) {
-    await getDb().delete(adminSessions).where(eq(adminSessions.id, session.id));
-    return null;
-  }
-  return session;
+async function removeExpiredSession(session: typeof adminSessions.$inferSelect) {
+  await getDb().delete(adminSessions).where(eq(adminSessions.id, session.id));
+  return null;
 }
 
-/**
- * Validate a browser Session and then fetch the current account row. The
- * Session contains only a token hash and timestamps; flags such as
- * `mustChangePassword` are deliberately read fresh on every request.
- */
-export async function validateAdminSession(request: Request) {
-  const session = await loadSession(request, false);
-  if (!session) return null;
-  const account = await loadAdminAccount(1);
-  if (!account) return null;
-  await getDb().update(adminSessions).set({ lastUsedAt: new Date() }).where(eq(adminSessions.id, session.id));
-  // Re-read after session validation so callers cannot accidentally retain an
-  // account object created before a concurrent password/setup update.
-  const freshAccount = await loadAdminAccount(account.id);
-  return freshAccount ? { account: freshAccount, session } : null;
-}
-
+// Always check the live account and session together. Only the activity
+// timestamp is coalesced, never the expiry, revocation or password flags.
 export async function getAdminSession(request: Request) {
-  return validateAdminSession(request);
+  const raw = cookieValue(request, SESSION_COOKIE);
+  if (!raw) return null;
+  const db = getDb();
+  const lookup = db.select({ session: adminSessions, account: adminAccount })
+    .from(adminSessions).innerJoin(adminAccount, eq(adminAccount.id, 1))
+    .where(and(eq(adminSessions.sessionTokenHash, await sha256(raw)), eq(adminSessions.pending, false))).limit(1);
+  const [current] = await lookup;
+  if (!current) return null;
+  const { session } = current;
+  const now = new Date();
+  if (session.expiresAt <= now) return removeExpiredSession(session);
+  if (now.getTime() - session.lastUsedAt.getTime() < 60_000) return current;
+
+  // Concurrent requests may have already touched this session. Recheck the
+  // account and session in the same batch as the conditional activity write.
+  const [, [fresh]] = await db.batch([
+    db.update(adminSessions).set({ lastUsedAt: now }).where(and(
+      eq(adminSessions.id, session.id), eq(adminSessions.lastUsedAt, session.lastUsedAt), eq(adminSessions.pending, false),
+    )),
+    lookup,
+  ]);
+  if (!fresh) return null;
+  return fresh.session.expiresAt <= new Date() ? removeExpiredSession(fresh.session) : fresh;
 }
 
-export async function getPendingChallenge(request: Request) { return loadSession(request, true); }
+export async function getPendingChallenge(request: Request) {
+  const raw = cookieValue(request, CHALLENGE_COOKIE);
+  if (!raw) return null;
+  const [session] = await getDb().select().from(adminSessions)
+    .where(and(eq(adminSessions.sessionTokenHash, await sha256(raw)), eq(adminSessions.pending, true))).limit(1);
+  if (!session) return null;
+  return session.expiresAt <= new Date() ? removeExpiredSession(session) : session;
+}
 
 export async function reserveTwoFactorAttempt(sessionId: number, maxAttempts = 5) {
   // Pending challenges are never shown in the device list, so deviceName can

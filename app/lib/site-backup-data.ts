@@ -63,7 +63,7 @@ const TABLE_COLUMNS = {
     collections_json: json("array"), bangumi_sync_types_json: json("array"), sync_settings_json: json("object"),
     media_order_json: json("array"), device_subcategories_json: json("object"), device_category_labels_json: json("object"),
     visual_subtype_labels_json: json("object"), video_subtype_labels_json: json("object"), avatar_image: url(), font: text(),
-    softness: number(0, 100), background_version: number(), primary_color: text(64), accent_color: text(64), title_mode: text(), updated_at: timestamp,
+    softness: number(0, 100), background_version: number(), background_transform_json: { ...json("object"), max: 512 }, primary_color: text(64), accent_color: text(64), title_mode: text(), updated_at: timestamp,
   },
   anime_airing_schedule: {
     id: integer(1), subject_id: integer(), title: text(), jp_title: text(), weekday: integer(1, 7), air_time: text(), timezone: text(),
@@ -214,7 +214,7 @@ function validateRelations(tables: SiteBackup["tables"]) {
 }
 
 /** Reject unknown tables/columns and malformed relationships before any write. */
-export function parseSiteBackup(value: unknown, normalizeTags = false): SiteBackup {
+export function parseSiteBackup(value: unknown, forRestore = false): SiteBackup {
   if (!record(value)) throw new SiteBackupError("全站备份必须是 JSON 对象");
   exactKeys(value, ["format", "version", "exportedAt", "tables", "counts"], "全站备份");
   if (value.format !== SITE_BACKUP_FORMAT || value.version !== SITE_BACKUP_VERSION) throw new SiteBackupError("不支持的全站备份格式或版本");
@@ -234,9 +234,17 @@ export function parseSiteBackup(value: unknown, normalizeTags = false): SiteBack
     tables[table] = raw.map((item, index) => {
       const context = `${table} 第 ${index + 1} 条`;
       if (!record(item)) throw new SiteBackupError(`${context} 格式无效`);
-      exactKeys(item, keys, context);
+      // Old v1 archives must keep their original field order and fingerprint.
+      // Supply the new default only when preparing the actual restore.
+      const legacyBackground = table === "user_state" && !Object.hasOwn(item, "background_transform_json");
+      const presentKeys = legacyBackground ? keys.filter(key => key !== "background_transform_json") : keys;
+      exactKeys(item, presentKeys, context);
       const row: SiteBackupRow = {};
-      for (const key of keys) row[key] = readCell(item[key], specs[key], `${context}.${key}`, normalizeTags);
+      for (const key of keys) {
+        if (legacyBackground && key === "background_transform_json") {
+          if (forRestore) row[key] = "{}";
+        } else row[key] = readCell(item[key], specs[key], `${context}.${key}`, forRestore);
+      }
       if (Object.hasOwn(row, "id")) {
         if (ids.has(row.id)) throw new SiteBackupError(`${table} 包含重复 ID`);
         ids.add(row.id);

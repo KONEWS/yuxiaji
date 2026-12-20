@@ -5,7 +5,8 @@ import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUr
 import { DEFAULT_AVATAR_INITIAL, defaultDeviceCategoryLabels, defaultDeviceSubCategories, defaultSyncSettings, defaultTagPreferences, deviceCategoriesForPreferences, isCollectionMediaType, normalizeDeviceCategoryLabels, normalizeDeviceSubCategories, normalizeMediaMetadata, normalizeMediaType, normalizeSyncSettings, normalizeTagPreferences, normalizeMediaSubtype, normalizeVideoSubtypeLabels, normalizeVisualSubtypeLabels, tagDisplayName, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap, type SyncField, type SyncProvider, type SyncSettings, type TagPreferences, type SubtypeLabels, type SubtypeMedia } from "./lib/constants";
 import { CollectionSummary } from "./components/tracker/collection-summary";
 import { DeviceLibrary, normalizeDevice } from "./components/tracker/device-library";
-import { defaultCoverFraming } from "./lib/cover-framing";
+import { CoverImage } from "./components/tracker/common";
+import { defaultBackgroundTransform, defaultCoverFraming, normalizeBackgroundTransform, type BackgroundTransform } from "./lib/cover-framing";
 import { MediaLibrary } from "./components/tracker/media-library";
 import { DeviceModal, DeviceSubCategoryModal, ReceiptModal, AddModal, CalendarModal, CollectionManagerModal, CollectionModal, CompletionModal, DetailDrawer, SubtypeModal, ConnectivityModal, SyncMenu, SyncModal } from "./components/tracker/lazy-dialogs";
 import { MoonThemeButton } from "./components/tracker/theme";
@@ -39,10 +40,17 @@ type CachedTrackerState = {
   font?: string;
   softness?: number;
   backgroundVersion?: number;
+  backgroundTransform?: BackgroundTransform;
   primaryColor?: string;
   accentColor?: string;
   titleMode?: string;
 };
+
+function protectUnsavedChanges() {
+  const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+  window.addEventListener("beforeunload", protect);
+  return () => window.removeEventListener("beforeunload", protect);
+}
 
 function readClientCache<T>(key: string): T | null {
   if (typeof window === "undefined") return null;
@@ -278,6 +286,8 @@ export default function Home() {
   const [avatarUrl, setAvatarUrl] = useState("");
   const [titleMode, setTitleMode] = useState("cn");
   const [backgroundVersion, setBackgroundVersion] = useState(0);
+  const [backgroundTransform, setBackgroundTransform] = useState(defaultBackgroundTransform);
+  const [backgroundUploading, setBackgroundUploading] = useState(false);
   const [beijingTime, setBeijingTime] = useState("北京时间");
   const [stateLoaded, setStateLoaded] = useState(false);
   const [toast, setToast] = useState("");
@@ -336,12 +346,6 @@ export default function Home() {
     updateClock();
     const timer = window.setInterval(updateClock, 30_000);
     return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    loadAiringSchedules().then((payload) => { if (active) setAiringSchedules(Array.isArray(payload.schedules) ? payload.schedules : []); }).catch(() => { if (active) setAiringSchedules([]); });
-    return () => { active = false; };
   }, []);
 
   const refreshAiringSchedules = async () => {
@@ -418,7 +422,8 @@ export default function Home() {
       if (typeof saved.avatarImage === "string" && (saved.avatarImage.startsWith("/api/avatar") || saved.avatarImage.startsWith("data:image/"))) setAvatarUrl(saved.avatarImage);
       if (["modern", "round", "serif"].includes(saved.font || "")) setFont(saved.font!);
       if (typeof saved.softness === "number" && Number.isFinite(saved.softness)) setSoftness(Math.min(94, Math.max(35, saved.softness)));
-      if (typeof saved.backgroundVersion === "number" && Number.isFinite(saved.backgroundVersion)) setBackgroundVersion(Math.max(0, saved.backgroundVersion));
+      setBackgroundTransform(normalizeBackgroundTransform(saved.backgroundTransform));
+      setBackgroundVersion(typeof saved.backgroundVersion === "number" && Number.isFinite(saved.backgroundVersion) ? Math.max(0, saved.backgroundVersion) : 0);
       if (typeof saved.primaryColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.primaryColor)) setPrimaryColor(saved.primaryColor.toUpperCase());
       if (typeof saved.accentColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.accentColor)) setAccentColor(saved.accentColor.toUpperCase());
       if (saved.titleMode === "cn" || saved.titleMode === "jp") setTitleMode(saved.titleMode);
@@ -426,6 +431,14 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    const media = loadMedia({}, controller.signal);
+    const preferences = loadTrackerState<CachedTrackerState>(controller.signal);
+    const deviceList = loadDevices({}, controller.signal);
+    void loadAiringSchedules({}, controller.signal).then((payload) => {
+      if (active) setAiringSchedules(Array.isArray(payload.schedules) ? payload.schedules : []);
+    }).catch(() => { if (active) setAiringSchedules([]); });
+
     const cachedMedia = readClientCache<unknown[]>(MEDIA_CACHE_KEY);
     if (Array.isArray(cachedMedia)) {
       try {
@@ -449,19 +462,17 @@ export default function Home() {
       applyState(cachedState);
     }
 
-    const controller = new AbortController();
     // Each response becomes usable independently; a slow device request cannot
     // hold back media or preferences. Cache never overrides the server response.
-    void loadTrackerState<CachedTrackerState>(controller.signal).then((saved) => {
+    void preferences.then((saved) => {
       if (!active) return;
-      if (saved) applyState(saved);
-      queueClientCache(STATE_CACHE_KEY, saved);
+      applyState(saved ?? {});
       setPreferencesReady(true);
       setPreferencesError("");
     }).catch(() => {
       if (active) setPreferencesError("偏好设置读取失败，已暂停自动保存，请重新读取后再修改设置。");
     });
-    void loadMedia({}, controller.signal).then((payload) => {
+    void media.then((payload) => {
       if (!active) return;
       const loaded = payload.subjects.map((item, index) => normalizeLoadedAnime(item as Partial<Anime> & Record<string, unknown>, index));
       persistedMediaIds.current = new Set(loaded.map((item) => item.id));
@@ -471,7 +482,7 @@ export default function Home() {
     }).catch(() => {
       if (active) setMediaLoadError("收藏读取失败，当前显示的缓存可能不是最新内容，请重新加载后编辑。");
     }).finally(() => { if (active) setStateLoaded(true); });
-    void loadDevices({}, controller.signal).then((payload) => {
+    void deviceList.then((payload) => {
       if (!active) return;
       setDevices(Array.isArray(payload.devices) ? payload.devices.map(normalizeDevice) : []);
       setDevicesPersistable(true);
@@ -484,22 +495,32 @@ export default function Home() {
 
   useEffect(() => {
     if (!preferencesReady) return;
-    const serverState = { collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarImage: avatarUrl.startsWith("/api/avatar") ? avatarUrl : "", font, softness, backgroundVersion, primaryColor, accentColor, titleMode };
+    const serverState = { collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarImage: avatarUrl.startsWith("/api/avatar") ? avatarUrl : "", font, softness, backgroundVersion, backgroundTransform, primaryColor, accentColor, titleMode };
     queueClientCache(STATE_CACHE_KEY, { ...serverState, avatarImage: avatarUrl });
     if (!preferenceWriter.current.ready) {
       preferenceWriter.current.initialize(serverState);
       return;
     }
+    // Protect edits during the debounce as well as during the write.
+    const release = protectUnsavedChanges();
+    let active = true;
     const timer = window.setTimeout(() => {
       setPreferencesSaving(true);
       void preferenceWriter.current.save(serverState, saveTrackerState).then(() => {
         setPreferencesError("");
       }).catch((error) => {
         setPreferencesError(error instanceof Error ? error.message : "偏好设置保存失败");
-      }).finally(() => setPreferencesSaving(false));
+      }).finally(() => {
+        release();
+        if (active) setPreferencesSaving(false);
+      });
     }, 450);
-    return () => window.clearTimeout(timer);
-  }, [collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarUrl, font, softness, backgroundVersion, primaryColor, accentColor, titleMode, stateLoaded, preferencesReady, preferencesRetry]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      release();
+    };
+  }, [collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarUrl, font, softness, backgroundVersion, backgroundTransform, primaryColor, accentColor, titleMode, preferencesReady, preferencesRetry]);
 
   useEffect(() => {
     if (stateLoaded && !mediaLoadError) queueClientCache(MEDIA_CACHE_KEY, anime);
@@ -509,12 +530,9 @@ export default function Home() {
     if (devicesLoaded && devicesPersistable) queueClientCache(DEVICE_CACHE_KEY, devices);
   }, [devices, devicesLoaded, devicesPersistable]);
 
-  const hasUnconfirmedChanges = preferencesSaving || Boolean(preferencesReady && preferencesError) || Object.keys(mediaSaveStates).length > 0;
+  const hasUnconfirmedChanges = backgroundUploading || Boolean(preferencesReady && preferencesError) || Object.keys(mediaSaveStates).length > 0;
   useEffect(() => {
-    if (!hasUnconfirmedChanges) return;
-    const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", protect);
-    return () => window.removeEventListener("beforeunload", protect);
+    if (hasUnconfirmedChanges) return protectUnsavedChanges();
   }, [hasUnconfirmedChanges]);
 
   const persistAnime = (item: Anime, original?: Anime) => {
@@ -678,12 +696,13 @@ export default function Home() {
       return activeTags.every((tag) => labels.has(tag));
     });
   }, [scopedAnime, activeTags, hiddenTagSet, tagPreferences]);
-  const searchIndex = useMemo(() => new Map(anime.map((item) => [item.id,
-    `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""}`.toLowerCase(),
-  ])), [anime]);
   const normalizedListQuery = deferredListQuery.trim().toLowerCase();
+  const searchingLibrary = Boolean(normalizedListQuery);
+  const searchIndex = useMemo(() => searchingLibrary ? new Map(anime.map((item) => [item.id,
+    `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""}`.toLowerCase(),
+  ])) : null, [anime, searchingLibrary]);
   const visibleAnime = useMemo(() => taggedAnime.filter((item) => {
-    const inSearch = !normalizedListQuery || Boolean(searchIndex.get(item.id)?.includes(normalizedListQuery));
+    const inSearch = !normalizedListQuery || Boolean(searchIndex?.get(item.id)?.includes(normalizedListQuery));
     const inMusicFacet = activeMedia !== "music" || ((musicAlbum === "all" || item.musicAlbum === musicAlbum) && (musicArtist === "all" || item.musicArtist === musicArtist) && (musicLyricist === "all" || item.lyricist === musicLyricist) && (!animeSongsOnly || item.animeSong));
     const inVisualFacet = activeMedia !== "visual" || visualSubtype === "all" || item.visualSubtype === visualSubtype;
     const inVideoFacet = activeMedia !== "video" || videoSubtype === "all" || item.videoSubtype === videoSubtype;
@@ -807,7 +826,8 @@ export default function Home() {
   };
   const deleteSelectedAnime = async (ids: number[]) => {
     if (!stateLoaded || mediaLoadError) { setToast("请等待收藏读取成功后再删除；读取失败时请重新加载。"); return false; }
-    const uniqueIds = Array.from(new Set(ids)).filter((id) => searchIndex.has(id));
+    const libraryIds = searchIndex ?? new Set(anime.map(item => item.id));
+    const uniqueIds = Array.from(new Set(ids)).filter((id) => libraryIds.has(id));
     if (!uniqueIds.length) return false;
     if (!window.confirm(`确定删除选中的 ${uniqueIds.length} 个收藏吗？删除后无法恢复。`)) return false;
     const results = await Promise.allSettled(uniqueIds.map(async (id) => {
@@ -1149,13 +1169,16 @@ export default function Home() {
     closeSecondary(); setToast("条目已移除");
   };
   const uploadBackground = async (file?: File) => {
-    if (!file) return;
+    if (!file || !preferencesReady || backgroundUploading) return;
+    setBackgroundUploading(true);
     try {
       const payload = await uploadCustomBackground(file);
-      setBackgroundVersion(payload.version); setToast("背景已保存");
+      setBackgroundVersion(payload.version);
+      setBackgroundTransform(defaultBackgroundTransform);
+      setToast("背景已上传");
     } catch (error) {
       setToast(error instanceof Error ? error.message : "上传失败");
-    }
+    } finally { setBackgroundUploading(false); }
   };
   const chooseAvatar = async (file?: File) => {
     if (!file) return;
@@ -1227,7 +1250,7 @@ export default function Home() {
     if (preferencesReady) { setPreferencesRetry((value) => value + 1); return; }
     try {
       const saved = await loadTrackerState<CachedTrackerState>();
-      if (saved) applyState(saved);
+      applyState(saved ?? {});
       setPreferencesError("");
       setPreferencesReady(true);
     } catch (error) {
@@ -1238,7 +1261,11 @@ export default function Home() {
 
   const detailItem = modal === "detail" ? anime.find((item) => item.id === detailId) : undefined;
   return <main className={`app-shell font-${font} theme-yuehua ${closingModal ? "secondary-closing" : ""}`} style={{ "--softness": softness / 100, "--primary": primaryColor, "--accent": accentColor } as React.CSSProperties}>
-    {backgroundVersion > 0 && <div className="custom-background" style={{ backgroundImage: `url("${customBackgroundUrl(backgroundVersion)}")` }} />}
+    {backgroundVersion > 0 && <div className="custom-background" aria-hidden="true"
+      data-mirror-x={backgroundTransform.mirrorX} data-mirror-y={backgroundTransform.mirrorY}>
+      <CoverImage key={backgroundVersion} src={customBackgroundUrl(backgroundVersion)} alt="" placeholder=""
+        className="background-picture" framing={backgroundTransform} eager />
+    </div>}
     <header className="topbar"><div className="topbar-inner">
       <MoonThemeButton />
       <nav className="desktop-nav" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
@@ -1308,7 +1335,8 @@ export default function Home() {
       softness={softness} setSoftness={setSoftness}
       titleMode={titleMode} setTitleMode={setTitleMode}
       backgroundUrl={backgroundVersion ? customBackgroundUrl(backgroundVersion) : ""}
-      uploadBackground={uploadBackground}
+      backgroundTransform={backgroundTransform} setBackgroundTransform={setBackgroundTransform}
+      backgroundReady={preferencesReady} backgroundUploading={backgroundUploading} uploadBackground={uploadBackground}
       syncSettings={syncSettings}
       toggleSyncSetting={toggleSyncSetting}
       close={() => closeSecondary()}

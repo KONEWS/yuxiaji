@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { highResCoverUrl } from "../../lib/client-api";
 import { mediaMeta, mediaSettings, statusLabels, primaryStatusMeta, secondaryStatusMeta } from "../../lib/tracker-data";
 import { isCollectionMediaType, normalizeMediaType, type TagPreferences, type SubtypeLabels, type SubtypeMedia } from "../../lib/constants";
@@ -11,10 +11,11 @@ import { CalendarPoster, CoverImage, Rating, RoundedSelect } from "./common";
 import { groupMusicBy, musicShelfPage, type MusicGroupMode } from "../../lib/music-shelves";
 import { galleryCollection } from "../../lib/gallery-layout";
 import type { GalleryEditor } from "./gallery-viewer";
-import { GalleryGrid } from "./gallery-grid";
 import { LazyPanel } from "./lazy-panel";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { TagManagerModal } from "./lazy-dialogs";
+
+const GalleryGrid = lazy(() => import("./gallery-grid").then(module => ({ default: module.GalleryGrid })));
 
 function MusicCard({ item, titleMode, onDetails, onRate, selectionMode, selected, onSelect, indexNo }: { item: Anime; titleMode: string; onDetails: (id: number) => void; onRate: (id: number, score: number) => void; selectionMode: boolean; selected: boolean; onSelect: (id: number) => void; indexNo?: number }) {
   const title = titleMode === "jp" && item.jp ? item.jp : item.title;
@@ -287,10 +288,12 @@ export function MediaLibrary(props: MediaLibraryProps) {
     </div>}
 
     {props.activeMedia === "video" && <div className="music-filter-bar"><RoundedSelect value={props.videoSubtype} onChange={props.setVideoSubtype} options={[{ value: "all", label: "全部" }, ...Object.entries(props.videoSubtypeLabels).map(([id, label]) => ({ value: id, label }))]} ariaLabel="按视频子分类筛选" /><button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("video")}>管理子类型</button></div>}
-    {gallery ? <>{emptyState}<GalleryGrid editor={props.galleryEditor}
+    {gallery ? <LazyPanel close={() => selectMedia("all")} fallback={<p role="status">正在打开画廊…</p>}
+      errorFallback={<p role="alert">画廊加载失败，请刷新页面重试。</p>}>
+      {emptyState}<GalleryGrid editor={props.galleryEditor}
       entries={gallery.wall} photos={gallery.photos}
       labels={props.visualSubtypeLabels} onDetails={props.onDetails}
-      selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} /></> : <>
+      selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} /></LazyPanel> : <>
     <div ref={pageAnchor} tabIndex={-1} className="collection-page-anchor" />
     <CollectionPager range={pageRange} total={pageTotal} go={goPage} />
     {musicShelf && (emptyState || <MusicShelves groups={musicShelfPage(groups, pageRange)} catalogNo={catalogNo} titleMode={props.titleMode} onDetails={props.onDetails} onRate={props.onRate} selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} />)}

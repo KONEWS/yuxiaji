@@ -1,5 +1,6 @@
 /* Yuehua is the permanent appearance. Opaque surfaces are the baseline fallback. */
 .theme-yuehua {
+  --background-veil: #eeedfa33;
   --ink: #28263d; --muted: #62647a; --soft: #73768b;
   --line: #dedfee; --line-strong: #cccee3;
   --glass: linear-gradient(135deg, #ffffffd9, #f6f3ffbf 60%, #eefaffcc);
@@ -12,7 +13,7 @@
   z-index: -1; bottom: auto;
   height: 100vh; height: 100lvh;
 }
-.theme-yuehua .custom-background::after { background: #eeedfa33; }
+.theme-yuehua .custom-background::after { background: var(--background-veil); }
 .theme-yuehua .topbar { background: #f7f7ffed; border-bottom-color: #ffffffbf; box-shadow: 0 8px 30px #4f47780b; }
 .theme-yuehua .moon-brand { width: 44px; height: 44px; justify-content: center; flex: 0 0 44px; border-radius: 50%; }
 .theme-yuehua .moon-mark { width: 34px; height: 34px; overflow: visible; filter: drop-shadow(0 0 5px #a7dcff) drop-shadow(0 0 12px #a99bed99); }
