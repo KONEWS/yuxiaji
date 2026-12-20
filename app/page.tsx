@@ -251,7 +251,7 @@ export default function Home() {
   const [activeMedia, setActiveMedia] = useState<MediaType | "all">("all");
   const [includeStandaloneMedia, setIncludeStandaloneMedia] = useState(false);
   const [mediaOrder, setMediaOrder] = useState<MediaTab[]>(defaultMediaOrder);
-  const [sortMode, setSortMode] = useState<SortMode>("updated");
+  const [sortMode, setSortMode] = useState<SortMode>("newest");
   const [scoreFloor, setScoreFloor] = useState(0);
   const [ratingScope, setRatingScope] = useState<"all" | "personal" | "global">("personal");
   const [collections, setCollections] = useState<string[]>([]);
@@ -710,14 +710,13 @@ export default function Home() {
     const score = ratingScope === "personal" ? (item.score || 0) : ratingScope === "global" ? (item.globalScore || 0) : Math.max(item.score || 0, item.globalScore || 0);
     return inSearch && inMusicFacet && inVisualFacet && inVideoFacet && passesDroppedFilter && score >= scoreFloor;
   }).sort((a, b) => {
-    // user_subjects.id is AUTOINCREMENT. Unlike updatedAt it stays fixed after edits.
-    if (sortMode === "newest") return b.id - a.id;
     if (sortMode === "oldest") return a.id - b.id;
     if (sortMode === "personal") return (b.score || 0) - (a.score || 0);
     if (sortMode === "global") return (b.globalScore || 0) - (a.globalScore || 0);
     if (sortMode === "progress") return (b.progress / Math.max(b.total, 1)) - (a.progress / Math.max(a.total, 1));
     if (sortMode === "title") return a.title.localeCompare(b.title, "zh-CN");
-    return (b.updatedAt || 0) - (a.updatedAt || 0);
+    // user_subjects.id is AUTOINCREMENT. Unlike updatedAt it stays fixed after edits.
+    return b.id - a.id;
   }), [taggedAnime, activeStatus, activeMedia, normalizedListQuery, searchIndex, musicAlbum, musicArtist, musicLyricist, animeSongsOnly, visualSubtype, videoSubtype, hideDropped, scoreFloor, ratingScope, sortMode]);
   const { statusCounts, activeMediaCounts } = useMemo(() => {
     const statusCounts = { watching: 0, wish: 0, finished: 0, library: 0, dropped: 0, all: anime.length };

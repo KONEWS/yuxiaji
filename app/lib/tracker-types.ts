@@ -4,7 +4,7 @@ import type { MediaStorageLink } from "./client-api";
 export type Status = "watching" | "wish" | "finished" | "library" | "dropped";
 export type MediaType = MediaCategoryId;
 export type MediaTab = MediaType | "all";
-export type SortMode = "updated" | "newest" | "oldest" | "personal" | "global" | "progress" | "title";
+export type SortMode = "newest" | "oldest" | "personal" | "global" | "progress" | "title";
 export type Modal = "sync" | "add" | "collection" | "collection_manager" | "settings" | "connectivity" | "calendar" | "complete" | "detail" | "device" | "device_categories" | "visual_subtypes" | "video_subtypes" | "receipt" | null;
 export type View = "acg" | "devices";
 export type LayoutMode = "grid" | "list";
