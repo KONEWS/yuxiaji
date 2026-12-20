@@ -300,3 +300,7 @@ npx wrangler deploy --config wrangler.jsonc
 - `/api/state` 仅查询白名单中的偏好列。未筛选的藏品列表复用查询结果统计，放送计划与用户动画资料合并为一次 D1 批量请求。浏览器每次鉴权仍联查当前会话与管理员账户，距上次活动记录不足 60 秒时跳过时间戳写入，过期和撤销即时检查。
 - 首页只在搜索时创建全文匹配用的字符串。画廊、账号安全面板、MCP 连接器和背景编辑器按需加载。`background-settings.tsx` 复用封面构图编辑器，预览比例跟随固定背景层。`user_state.background_transform_json` 保存缩放、横纵偏移、水平和垂直镜像，原图保持不变。
 - `tests/media-conflicts.test.mjs` 验证索引、筛选、完整列表与单条读取的一致性及归属隔离。`tests/preferences-sync.test.mjs` 覆盖偏好部分更新、构图边界和会话活动时间。`tests/site-backup-data.test.mjs` 验证新旧备份恢复。
+
+## 画廊分页与行宽
+
+- `gallery-grid.tsx` 按图片墙条目分页，每页最多 60 项，测量容器时保留小数像素，避免缩放后提前换行。`app/lib/gallery-layout.ts` 在末行排不满时重新分配最后三行内的图片，保持原顺序、宽高比和页码。整页只有一行时仍限制图片高度，避免把少量图片过度放大。
