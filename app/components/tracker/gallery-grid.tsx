@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { galleryPageStarts, gallerySizes, type GalleryPhoto } from "../../lib/gallery-layout";
-import { canPrefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../../lib/gallery-previews";
+import { canPrefetchGallery, prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
@@ -67,13 +67,19 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
         clearTimeout(timer);
         show(true);
       }
-      if (range.end < total && canPrefetchGallery()) {
-        await prepareWall(entries.slice(range.end, starts[range.page + 2]), signal, true);
-      }
+      let running = false;
+      const prefetch = async () => {
+        if (running || !canPrefetchGallery()) return;
+        running = true;
+        try { await prefetchGallery(entries, starts, range.page, signal); }
+        finally { running = false; }
+      };
+      document.addEventListener("visibilitychange", prefetch, { signal });
+      void prefetch();
     }
     void prepare();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [entries, items, starts, range.end, range.page, total, warm]);
+  }, [entries, items, starts, range.page, warm]);
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {

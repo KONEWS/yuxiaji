@@ -7,7 +7,7 @@ import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
-import { previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
+import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, mediaInScope } from "../app/lib/library-filters.ts";
@@ -201,6 +201,64 @@ test("only first-party display URLs opt into wall previews", () => {
   const { wall } = galleryCollection([entry(1, { images: [{ url, width: 900, height: 1200 }] })], "cn");
   assert.equal(wallSnapshot(wall)[0].ratio, .75);
   assert.equal(wall[0].src, url);
+});
+
+test("gallery warms beyond two pages, keeps near pages decoded and pauses on restricted connections", async () => {
+  const { wall } = galleryCollection(Array.from({ length: 303 }, (_, i) =>
+    entry(i, { thumbnail: "/api/media-assets?v=warm-" + i })), "cn");
+  wall[300].src = "https://example.com/image";
+  wall[301].src = wall[299].src;
+  const starts = galleryPageStarts(wall);
+  const requests: string[] = [];
+  const decoded: string[] = [];
+  const connection = { saveData: false, effectiveType: "4g" };
+  const visibility = { hidden: true };
+  const controller = new AbortController();
+  class FakeImage {
+    naturalWidth = 300;
+    naturalHeight = 400;
+    onload?: () => void;
+    url = "";
+    set src(url: string) {
+      requests.push(url);
+      this.url = url;
+      queueMicrotask(() => this.onload?.());
+    }
+    async decode() { decoded.push(this.url); }
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(globalThis);
+  const mocks = { window: globalThis, document: visibility, navigator: { connection }, Image: FakeImage };
+  try {
+    for (const [key, value] of Object.entries(mocks)) Object.defineProperty(globalThis, key, { configurable: true, value });
+    const run = () => prefetchGallery(wall, starts, 0, controller.signal);
+    await run();
+    visibility.hidden = false;
+    connection.saveData = true;
+    await run();
+    assert.equal(requests.length, 0);
+    connection.saveData = false;
+    connection.effectiveType = "3g";
+    await run();
+    assert.equal(requests.length, 120);
+    connection.effectiveType = "4g";
+    await run();
+    assert.deepEqual(decoded, wall.slice(60, 180).map(p => previewUrl(p.src)));
+    assert.equal(requests.length, 241);
+    assert.ok(requests.every(url => url.endsWith("&preview=wall")));
+    assert.ok(requests.includes(previewUrl(wall[302].src)));
+    assert.ok(wallSnapshot(wall.slice(60, 180)).every(tile => tile.loaded));
+    assert.ok(wallSnapshot(wall.slice(180)).every(tile => !tile.loaded));
+    await run();
+    assert.equal(requests.length, 241);
+    controller.abort();
+    await prefetchGallery(wall, starts, 2, controller.signal);
+    assert.equal(requests.length, 241);
+  } finally {
+    for (const key of Object.keys(mocks)) {
+      if (descriptors[key]) Object.defineProperty(globalThis, key, descriptors[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 test("empty galleries and sparse single rows keep their natural size", () => {
