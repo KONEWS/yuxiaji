@@ -13,7 +13,7 @@ async function api(method = "GET", body, path = "/api/media", headers = {}) {
     method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
-  return { status: response.status, body: await response.json(), replayed: response.headers.get("x-idempotent-replay") === "true" };
+  return { status: response.status, body: await response.json(), timing: response.headers.get("server-timing"), replayed: response.headers.get("x-idempotent-replay") === "true" };
 }
 
 async function sql(statements) {
@@ -457,9 +457,11 @@ test("bulk library snapshots match individual reads and keep links scoped to the
   ]);
   const all = await api();
   assert.equal(all.status, 200);
+  assert.match(all.timing, /^d1;dur=\d+\.\d$/);
   assert.equal(all.body.subjects.filter(item => item.title.startsWith("bulk-")).length, 185);
   const filtered = await api("GET", undefined, "/api/media?q=bulk-");
   assert.equal(filtered.status, 200);
+  assert.equal(filtered.timing, null);
   assert.deepEqual(filtered.body.subjects, all.body.subjects.filter(item => item.title.startsWith("bulk-")));
   const row = all.body.subjects.find(item => item.id === gallery.id);
   const byType = await api("GET", undefined, "/api/media?type=visual");

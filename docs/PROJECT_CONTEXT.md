@@ -296,7 +296,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 ## 2026-12-20 首页加载与背景图片
 
-- 部署前应用 `0029_background_and_library.sql`。新索引 `user_subjects_user_updated_idx(user_key, updated_at)` 替代原来的单列用户索引。`media-revisions.ts` 从单份快照解析媒体与有序图片，版本校验仍使用原始快照字节。详情与保存回读共用列表读取逻辑。
+- 部署前应用 `0029_background_and_library.sql`。新索引 `user_subjects_user_updated_idx(user_key, updated_at)` 替代原来的单列用户索引。`media-revisions.ts` 从单份快照解析媒体与有序图片，版本校验仍使用原始快照字节。详情与保存回读共用列表读取逻辑。已登录的浏览器可通过 `/api/media` 的 `Server-Timing` 读取完整批次的 `d1` 耗时，包含 Worker 到 D1 的往返与结果读取。按筛选结果分批读取关联时不报告该值。
 - `/api/state` 仅查询白名单中的偏好列。未筛选的藏品列表复用查询结果统计，放送计划与用户动画资料合并为一次 D1 批量请求。浏览器每次鉴权仍联查当前会话与管理员账户，距上次活动记录不足 60 秒时跳过时间戳写入，过期和撤销即时检查。
 - 首页只在搜索时创建全文匹配用的字符串。画廊、账号安全面板、MCP 连接器和背景编辑器按需加载。`background-settings.tsx` 复用封面构图编辑器，预览比例跟随固定背景层。`user_state.background_transform_json` 保存缩放、横纵偏移、水平和垂直镜像，原图保持不变。
 - `tests/media-conflicts.test.mjs` 验证索引、筛选、完整列表与单条读取的一致性及归属隔离。`tests/preferences-sync.test.mjs` 覆盖偏好部分更新、构图边界和会话活动时间。`tests/site-backup-data.test.mjs` 验证新旧备份恢复。

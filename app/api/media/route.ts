@@ -187,22 +187,26 @@ async function readBrowserSubjects(db: ReturnType<typeof getDb>, key: string, id
 
   // For a full library or one ID, both queries have a known scope up front.
   // Other filters need the matching IDs before requesting links in bounded batches.
+  const start = performance.now();
   const [rows, links] = id !== undefined || !filters.length
     ? await db.batch([subjectsQuery, db.select().from(mediaStorageLinks).where(and(
       eq(mediaStorageLinks.userKey, key), id === undefined ? undefined : eq(mediaStorageLinks.mediaId, id),
     ))])
     : [await subjectsQuery, null] as const;
+  // Report only complete D1 batches. Filtered reads may fetch more links later.
+  const d1Ms = links ? performance.now() - start : null;
   const records = rows.map(({ snapshot }) => decodeMediaSnapshot(snapshot));
   const storageMap = links
     ? groupStorageLinkRows(links, presentMediaStorageLink)
     : await mediaStorageLinksByMediaIds(db, key, records.map(({ subject }) => subject.id));
-  return Promise.all(records.map(async ({ subject, images, snapshot }) => ({
+  const subjects = await Promise.all(records.map(async ({ subject, images, snapshot }) => ({
     ...presentSubject(subject, images, storageMap.get(subject.id)), revision: await mediaRevision(snapshot),
   })));
+  return { subjects, d1Ms };
 }
 
 async function readSavedSubject(db: ReturnType<typeof getDb>, key: string, id: number) {
-  const [saved] = await readBrowserSubjects(db, key, id);
+  const { subjects: [saved] } = await readBrowserSubjects(db, key, id);
   if (!saved) throw new MediaConflictError();
   return saved;
 }
@@ -228,8 +232,10 @@ export async function GET(request: Request) {
     if (query) {
       conditions.push(or(like(userSubjects.title, `%${query.slice(0, 80)}%`), like(userSubjects.jp, `%${query.slice(0, 80)}%`), like(userSubjects.tags, `%${query.slice(0, 80)}%`), like(userSubjects.characterTags, `%${query.slice(0, 80)}%`), like(userSubjects.author, `%${query.slice(0, 80)}%`), like(userSubjects.pixivPid, `%${query.slice(0, 80)}%`), like(userSubjects.musicAlbum, `%${query.slice(0, 80)}%`), like(userSubjects.musicArtist, `%${query.slice(0, 80)}%`), like(userSubjects.lyricist, `%${query.slice(0, 80)}%`), like(userSubjects.composer, `%${query.slice(0, 80)}%`))!);
     }
-    const subjects = await readBrowserSubjects(getDb(), key, id === null ? undefined : Number(id), conditions);
-    return Response.json({ subjects, stats: { count: subjects.length, active: subjects.filter((item) => item.status === "watching").length } }, { headers: { "cache-control": "no-store" } });
+    const { subjects, d1Ms } = await readBrowserSubjects(getDb(), key, id === null ? undefined : Number(id), conditions);
+    const headers = new Headers({ "cache-control": "no-store" });
+    if (d1Ms !== null) headers.set("Server-Timing", `d1;dur=${d1Ms.toFixed(1)}`);
+    return Response.json({ subjects, stats: { count: subjects.length, active: subjects.filter((item) => item.status === "watching").length } }, { headers });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "读取媒体记录失败" }, { status: 500 });
   }
