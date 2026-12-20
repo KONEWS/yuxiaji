@@ -169,6 +169,27 @@ beforeEach(async () => {
   ]);
 });
 
+test("wall previews require a session, reuse private WebP derivatives and leave display files intact", async () => {
+  const source = sources[0];
+  const path = source.url + "&preview=wall";
+  assert.equal((await worker.fetch(path)).status, 401);
+  const preview = await request(path);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("content-type"), "image/webp");
+  assert.match(preview.headers.get("cache-control"), /^private, .*immutable/);
+  const bytes = Buffer.from(await preview.arrayBuffer());
+  assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+  assert.deepEqual(Buffer.from(await (await request(source.url)).arrayBuffer()), source.bytes);
+  const files = await api("/__test/objects?prefix=media-assets/");
+  assert.ok(files.body.keys.includes(source.key + ".wall-v1.webp"));
+  assert.deepEqual(Buffer.from(await (await request(path)).arrayBuffer()), bytes);
+  assert.equal((await api("/__test/delete-media", { url: source.url })).body.deleted, true);
+  assert.equal((await request(path)).status, 404);
+  assert.equal((await request(source.url)).status, 404);
+  assert.equal((await request(sources[1].url)).status, 200);
+  assert.equal((await request("/api/media-assets?v=9999999&preview=wall")).status, 404);
+});
+
 test("complete archives stream portable ZIPs and restore database, media, devices, avatar and background after original loss", async () => {
   const sourceOnlyImage = {
     url: "/api/media-assets?v=1700000004000", key: `media-assets/${ownerHash}/gallery/1700000004000`, bytes: images[1],

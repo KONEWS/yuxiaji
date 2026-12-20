@@ -1,7 +1,8 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
-import { gallerySizes, type GalleryPhoto } from "../../lib/gallery-layout";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { galleryPageStarts, gallerySizes, type GalleryPhoto } from "../../lib/gallery-layout";
+import { canPrefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
@@ -17,19 +18,62 @@ type GalleryProps = {
   onSelect: (id: number) => void;
 };
 
-function WallImage({ photo, measure }: { photo: GalleryPhoto; measure: (ratio: number) => void }) {
-  const [failed, setFailed] = useState(false);
-  return failed ? <span className="gallery-missing">图片加载失败</span> :
-    <img src={photo.src} alt={photo.title} loading="lazy" decoding="async" referrerPolicy="no-referrer"
-      onError={() => setFailed(true)} onLoad={({ currentTarget }) => {
-        if (currentTarget.naturalHeight) measure(currentTarget.naturalWidth / currentTarget.naturalHeight);
-      }} />;
+function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
+  photo: GalleryPhoto; label: string; selected?: boolean; initialAttempt: number; onClick: () => void;
+}) {
+  const [attempt, setAttempt] = useState(initialAttempt);
+  const { src, title, count, position } = photo;
+  const retry = attempt >= 2 && selected === undefined;
+  return <button type="button" className="gallery-picture"
+    aria-label={selected !== undefined ? `选择整件作品 ${label}` : retry ? `重新加载 ${label}` : src ? `查看 ${label}` : `编辑 ${title}`}
+    aria-pressed={selected} onClick={retry ? () => setAttempt(0) : onClick}>
+    {!src ? <span className="gallery-missing">{title} · 添加图片</span> :
+      attempt >= 2 ? <span className="gallery-missing">{retry ? "加载失败，点此重试" : "图片加载失败"}</span> :
+      <img key={attempt} src={attempt ? src : previewUrl(src)} alt={title}
+        decoding="async" referrerPolicy="no-referrer" onError={() => setAttempt(attempt + 1)} />}
+    {count > 1 && <span className="gallery-count">{position + 1} / {count}</span>}
+    {selected !== undefined && <span className="gallery-check">{selected ? "✓" : ""}</span>}
+  </button>;
 }
 
 export function GalleryGrid({ editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
-  const { items, anchor, range, total, go } = useCollectionPage(entries);
+  const starts = useMemo(() => galleryPageStarts(entries), [entries]);
+  const { items, anchor, range, total, go } = useCollectionPage(entries, "", starts);
   const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean } | null>(null);
-  const [measured, setMeasured] = useState<Map<string, number>>(() => new Map());
+  const [prepared, setPrepared] = useState<{ items: GalleryPhoto[]; sizes: ReturnType<typeof wallSnapshot> } | null>(null);
+  const initial = useMemo(() => wallSnapshot(items), [items]);
+  const warm = initial.every(tile => tile.loaded);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Commit one layout per page. Avoid exposing a half-loaded wall on a slow
+    // connection, but let a few stragglers finish in their reserved spaces.
+    let shown = false;
+    let timer: number | undefined;
+    const show = (finished = false) => {
+      if (signal.aborted || shown) return;
+      shown = true;
+      setPrepared({ items, sizes: wallSnapshot(items, finished) });
+    };
+    async function prepare() {
+      if (!warm) {
+        timer = window.setTimeout(() => {
+          const missing = wallSnapshot(items).filter(tile => !tile.loaded).length;
+          if (missing <= Math.max(1, items.length * .05)) show();
+          else timer = window.setTimeout(show, 2800);
+        }, 1200);
+        await prepareWall(items, signal);
+        if (signal.aborted) return;
+        clearTimeout(timer);
+        show(true);
+      }
+      if (range.end < total && canPrefetchGallery()) {
+        await prepareWall(entries.slice(range.end, starts[range.page + 2]), signal, true);
+      }
+    }
+    void prepare();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [entries, items, starts, range.end, range.page, total, warm]);
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -41,16 +85,17 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
     return () => observer.disconnect();
   }, []);
   const gap = width < 600 ? 7 : 12;
-  const sizes = gallerySizes(items.map(({ image, src }) => {
-    const ratio = measured.get(src) || (image?.width && image.height ? image.width / image.height : 1);
-    return Math.max(.4, Math.min(3, ratio));
-  }), width, gap);
+  const layout = warm ? initial : prepared?.items === items ? prepared.sizes : null;
+  const sizes = useMemo(() => layout
+    ? gallerySizes(layout.map(tile => tile.ratio), width, gap, items.map(photo => photo.item.id))
+    : [], [layout, items, width, gap]);
   const pager = <CollectionPager numberSlots={width < 600 ? 7 : 9} range={range} total={total} go={go} />;
   return <>
     <div ref={anchor} tabIndex={-1} className="collection-page-anchor" />
     {pager}
-    <div ref={grid} className="gallery-wall" style={{ gap }}>
-      {items.map((photo, index) => {
+    <div ref={grid} className="gallery-wall" style={{ gap }} aria-busy={!layout}>
+      {!layout && items.length > 0 && <p role="status">正在准备图片…</p>}
+      {layout && items.map((photo, index) => {
         const { item, title, count, position, src } = photo;
         const selected = selectedIds.has(item.id);
         const open = (details: boolean) => {
@@ -59,20 +104,8 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
         };
         const label = count > 1 ? `${title} 第 ${position + 1} 张` : title;
         return <article className={`gallery-tile${selected ? " is-selected" : ""}`} key={photo.id} style={sizes[index]}>
-          <button type="button" className="gallery-picture"
-            aria-label={selectionMode ? `选择整件作品 ${label}` : src ? `查看 ${label}` : `编辑 ${title}`}
-            aria-pressed={selectionMode ? selected : undefined}
-            onClick={() => {
-              if (selectionMode) onSelect(item.id);
-              else open(false);
-            }}>
-            {!src ? <span className="gallery-missing">{title} · 添加图片</span> :
-              <WallImage key={src} photo={photo} measure={(ratio) => {
-                setMeasured((current) => current.get(src) === ratio ? current : new Map(current).set(src, ratio));
-              }} />}
-            {count > 1 && <span className="gallery-count">{position + 1} / {count}</span>}
-            {selectionMode && <span className="gallery-check">{selected ? "✓" : ""}</span>}
-          </button>
+          <WallPicture key={src} photo={photo} label={label} initialAttempt={layout[index].attempt} selected={selectionMode ? selected : undefined}
+            onClick={() => selectionMode ? onSelect(item.id) : open(false)} />
           {!selectionMode && <button type="button" className="gallery-caption" aria-label={`查看详情 ${label}`} onClick={() => open(true)}>
             <strong>{title}</strong><i aria-hidden="true">↗</i>
           </button>}

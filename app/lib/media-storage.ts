@@ -32,14 +32,37 @@ export async function mediaAssetObjectKey(value: unknown, userKey: string) {
   return version ? `media-assets/${await userHash(userKey)}/gallery/${version}` : null;
 }
 
+// A derivative is never used as the source for a backup, edit or large viewer.
+export function wallPreviewKey(key: string) {
+  return `${key}.wall-v1.webp`;
+}
+
+export async function wallPreview(bucket: R2Bucket, images: ImagesBinding | undefined, key: string) {
+  const previewKey = wallPreviewKey(key);
+  const cached = await bucket.get(previewKey);
+  const headers = { "content-type": "image/webp", "cache-control": "private, max-age=31536000, immutable" };
+  if (cached) return new Response(cached.body, { headers });
+  if (!images) return null;
+  const source = await bucket.get(key);
+  if (!source) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  const result = await images.input(source.body)
+    .transform({ width: 512, height: 640, fit: "scale-down" })
+    .output({ format: "image/webp", quality: 76 });
+  const response = await result.response();
+  if (!response.ok) return null;
+  const bytes = await response.arrayBuffer();
+  if (!bytes.byteLength) return null;
+  await bucket.put(previewKey, bytes, { httpMetadata: { contentType: "image/webp" } }).catch(() => null);
+  return new Response(bytes, { headers });
+}
+
 /** Delete a thumbnail previously uploaded through /api/media-assets. */
 export async function deleteMediaAsset(value: unknown, userKey: string) {
   const version = versionFromUrl(value);
   if (!version) return false;
   try {
-    const bucket = env.BUCKET as unknown as { delete?: (key: string) => Promise<void> };
-    if (!bucket.delete) return false;
-    await bucket.delete(`media-assets/${await userHash(userKey)}/gallery/${version}`);
+    const key = `media-assets/${await userHash(userKey)}/gallery/${version}`;
+    await env.BUCKET.delete([key, wallPreviewKey(key)]);
     return true;
   } catch {
     // Storage cleanup is deliberately best-effort; the database mutation has

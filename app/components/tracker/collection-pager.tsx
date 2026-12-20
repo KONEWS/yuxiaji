@@ -4,19 +4,24 @@ import { useMemo, useRef, useState } from "react";
 import { collectionPage, pageNumbers } from "../../lib/collection-page";
 
 /** Bound mounted cards without changing the full collection used for search/selection. */
-export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "") {
+export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "", starts?: number[]) {
   const [position, setPosition] = useState({ signature: "", page: 0 });
   const anchor = useRef<HTMLDivElement>(null);
   // Keep the page across edits that preserve order; reset when filters/order change.
   const signature = useMemo(() => groupMode + ":" + items.map((item) => item.id).join(","), [groupMode, items]);
   if (position.signature !== signature) setPosition({ signature, page: 0 });
-  const range = collectionPage(items.length, position.signature === signature ? position.page : 0);
+  const requested = position.signature === signature ? position.page : 0;
+  const page = starts ? Math.min(requested, starts.length - 1) : requested;
+  const range = starts
+    ? { page, pages: starts.length, start: starts[page], end: starts[page + 1] ?? items.length }
+    : collectionPage(items.length, page);
   const go = (page: number) => {
     setPosition({ signature, page });
     anchor.current?.scrollIntoView({ block: "start", behavior: "instant" });
     anchor.current?.focus({ preventScroll: true });
   };
-  return { items: items.slice(range.start, range.end), anchor, range, total: items.length, go };
+  const slice = useMemo(() => items.slice(range.start, range.end), [items, range.start, range.end]);
+  return { items: slice, anchor, range, total: items.length, go };
 }
 
 export function CollectionPager({ range, total, go, numberSlots }: { numberSlots?: 7 | 9; range: ReturnType<typeof collectionPage>; total: number; go: (page: number) => void }) {

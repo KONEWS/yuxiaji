@@ -9,13 +9,15 @@ import { calendarEntries } from "../../lib/calendar-tracking";
 import { mediaImageUrl, normalizeMediaImages, type AiringSchedule, type Anime, type CalendarDay, type CalendarEntry, type LayoutMode, type MediaTab, type MediaType, type SortMode, type Status, type TagEntry, type WeekDay } from "../../lib/tracker-types";
 import { CalendarPoster, CoverImage, Rating, RoundedSelect } from "./common";
 import { groupMusicBy, musicShelfPage, type MusicGroupMode } from "../../lib/music-shelves";
-import { galleryCollection } from "../../lib/gallery-layout";
+import { galleryCollection, galleryPageStarts } from "../../lib/gallery-layout";
+import { COLLECTION_PAGE_SIZE } from "../../lib/collection-page";
+import { canPrefetchGallery, prepareWall } from "../../lib/gallery-previews";
 import type { GalleryEditor } from "./gallery-viewer";
 import { LazyPanel } from "./lazy-panel";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { TagManagerModal } from "./lazy-dialogs";
 
-const GalleryGrid = lazy(() => import("./gallery-grid").then(module => ({ default: module.GalleryGrid })));
+const LazyGalleryGrid = lazy(() => import("./gallery-grid").then(module => ({ default: module.GalleryGrid })));
 
 function MusicCard({ item, titleMode, onDetails, onRate, selectionMode, selected, onSelect, indexNo }: { item: Anime; titleMode: string; onDetails: (id: number) => void; onRate: (id: number, score: number) => void; selectionMode: boolean; selected: boolean; onSelect: (id: number) => void; indexNo?: number }) {
   const title = titleMode === "jp" && item.jp ? item.jp : item.title;
@@ -169,6 +171,22 @@ export function MediaLibrary(props: MediaLibraryProps) {
   }, [musicGroupMode]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const isGallery = props.activeMedia === "visual";
+  const [galleryModule, setGalleryModule] = useState<typeof import("./gallery-grid") | null>(null);
+  const GalleryGrid = galleryModule?.GalleryGrid ?? LazyGalleryGrid;
+  useEffect(() => {
+    if (isGallery || !props.anime.length || !canPrefetchGallery()) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const newest = props.anime.filter(item => item.mediaType === "visual").sort((a, b) => b.id - a.id);
+      if (!newest.length) return;
+      void import("./gallery-grid").then(module => {
+        if (!controller.signal.aborted) setGalleryModule(module);
+      }).catch(() => { /* A direct visit can still use the lazy loader. */ });
+      const { wall } = galleryCollection(newest.slice(0, COLLECTION_PAGE_SIZE * 2 + 1), props.titleMode);
+      void prepareWall(wall.slice(0, galleryPageStarts(wall)[2]), controller.signal, true);
+    }, 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [isGallery, props.anime, props.titleMode]);
   const gallery = useMemo(() => isGallery ? galleryCollection(props.visibleAnime, props.titleMode) : null,
     [isGallery, props.visibleAnime, props.titleMode]);
   const filterCount = props.activeTags.length + Number(props.activeCollection !== "all") + Number(props.scoreFloor > 0);

@@ -1,6 +1,8 @@
 import type { Anime, MediaImage } from "./tracker-types";
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { mediaImageUrl, normalizeMediaImages } from "./tracker-types.ts";
+// @ts-expect-error Node's native TypeScript tests require the explicit extension.
+import { COLLECTION_PAGE_SIZE } from "./collection-page.ts";
 
 export type GalleryPhoto = {
   id: string;
@@ -46,64 +48,43 @@ export function refreshGalleryGroup(photos: GalleryPhoto[], index: number, item:
   };
 }
 
-type GalleryRow = { end: number; height: number };
+// Keep short sets together across pages without leaving a sparse page for a large album.
+export function galleryPageStarts(entries: GalleryPhoto[]) {
+  const starts = [0];
+  let end = COLLECTION_PAGE_SIZE;
+  while (end < entries.length) {
+    const next = entries[end];
+    if (next.count <= 12) end -= next.position;
+    starts.push(end);
+    end += COLLECTION_PAGE_SIZE;
+  }
+  return starts;
+}
 
-// Pick contiguous, full-width rows with the least total squared height error.
-// Each suffix reuses the best breaks already found for the images after it.
-function balanceTail(ratios: number[], start: number, width: number, gap: number, target: number) {
-  const best: (GalleryRow & { cost: number })[] = [];
-  for (let i = ratios.length - 1; i >= start; i--) {
+// At most 60 photos. Prefer breaks between works, but allow long sets to
+// wrap instead of shrinking them to an unreadable row on a narrow screen.
+export function gallerySizes(ratios: number[], width: number, gap: number, groups?: number[]) {
+  if (width <= 0) return ratios.map(() => ({ width: 0, height: 0 }));
+  const target = width < 600 ? Math.min(185, width * .48) : Math.min(285, width * .26);
+  const best: { end: number; height: number; cost: number }[] = [];
+  for (let i = ratios.length - 1; i >= 0; i--) {
     let sum = 0;
     for (let end = i + 1; end <= ratios.length; end++) {
       sum += ratios[end - 1];
       const height = (width - (end - i - 1) * gap) / sum;
       if (height <= 0) break;
-      const cost = (height - target) ** 2 + (best[end]?.cost ?? 0);
+      const splitsSet = groups && end < ratios.length && groups[end - 1] === groups[end];
+      const cost = Math.log(height / target) ** 2 + (splitsSet ? .35 : 0) + (best[end]?.cost ?? 0);
       if (!best[i] || cost < best[i].cost) best[i] = { end, height, cost };
     }
   }
-  const rows: GalleryRow[] = [];
-  for (let i = start; i < ratios.length; i = best[i].end) rows.push(best[i]);
-  return rows;
-}
-
-export function gallerySizes(ratios: number[], width: number, gap: number) {
-  const target = width < 600 ? Math.min(185, width * .48) : Math.min(285, width * .26);
-  const rows: GalleryRow[] = [];
-  let start = 0;
-  while (start < ratios.length) {
-    let end = start + 1;
-    let sum = ratios[start];
-    let height = width / sum;
-    while (height > target && end < ratios.length) {
-      const next = (width - (end - start) * gap) / (sum + ratios[end]);
-      if (next <= 0 || (next < target && target - next > height - target)) break;
-      sum += ratios[end++];
-      height = next;
-    }
-    rows.push({ end, height });
-    start = end;
-  }
-
-  const last = rows.at(-1);
-  if (last && last.height > target) {
-    if (rows.length === 1) {
-      // A sparse single-row result has no neighbors to borrow from.
-      last.height = target;
-    } else {
-      // Only revisit the last three rows so lazy loads don't shift earlier rows.
-      rows.splice(-3);
-      rows.push(...balanceTail(ratios, rows.at(-1)?.end ?? 0, width, gap, target));
-    }
-  }
-
   const sizes: { width: number; height: number }[] = [];
-  start = 0;
-  for (const { end, height } of rows) {
+  for (let start = 0; start < ratios.length; start = best[start].end) {
+    const { end, height: fitted } = best[start];
+    const height = start === 0 && end === ratios.length ? Math.min(target, fitted) : fitted;
     for (let i = start; i < end; i++) {
       sizes.push({ width: Math.floor(height * ratios[i] * 64) / 64, height });
     }
-    start = end;
   }
   return sizes;
 }

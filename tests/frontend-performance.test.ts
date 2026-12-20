@@ -5,7 +5,9 @@ import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
-import { galleryCollection, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
+import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
+// @ts-expect-error Node's test runner loads TypeScript directly.
+import { previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, mediaInScope } from "../app/lib/library-filters.ts";
@@ -158,11 +160,47 @@ test("gallery pagination can split a group without losing its place in the viewe
   })) as Anime[];
   const { wall, photos } = galleryCollection(items, "cn");
   const next = collectionPage(wall.length, 1);
+  assert.deepEqual(galleryPageStarts(wall), [0, 60]);
   assert.deepEqual(photos.filter(p => p.position === 0).map(p => p.viewerIndex), [0, 38, 76]);
   assert.equal(photos[wall[next.start].viewerIndex].src, "/2/22");
   assert.equal(wall[next.start].count, 38);
   assert.equal(wall[next.start - 1].src, "/2/21");
   assert.equal(photos.length, 114);
+});
+
+test("page edges preserve small works and keep the global viewer order", () => {
+  const works = [58, 4, 55, 3].map((count, id) => entry(id, {
+    images: Array.from({ length: count }, (_, index) => ({ url: `/${id}/${index}` })),
+  }));
+  const { wall } = galleryCollection(works, "cn");
+  assert.deepEqual(galleryPageStarts(wall), [0, 58, 117]);
+  assert.equal(wall[117].position, 0);
+  assert.equal(wall[117].viewerIndex, 117);
+});
+
+test("prefer one row per small set while allowing large sets to wrap", () => {
+  const groups = [0, 1, 2, 3, 4, 4, 4, 5, 6, 7, 8, 9];
+  const sizes = gallerySizes(groups.map(() => .75), 1400, 12, groups);
+  let row = 0, used = 0;
+  const rows = sizes.map(({ width }) => {
+    if (used && used + 12 + width > 1400) { row++; used = 0; }
+    used += (used ? 12 : 0) + width;
+    return row;
+  });
+  assert.equal(rows[4], rows[6]);
+  const album = gallerySizes(Array(60).fill(.75), 360, 7, Array(60).fill(1));
+  assert.ok(album.every(tile => tile.width > 70));
+});
+
+test("only first-party display URLs opt into wall previews", () => {
+  const url = "/api/media-assets?v=123";
+  assert.equal(previewUrl(url), url + "&preview=wall");
+  for (const src of ["", "https://example.com" + url, "//example.com" + url, url + "&extra=1"]) {
+    assert.equal(previewUrl(src), src);
+  }
+  const { wall } = galleryCollection([entry(1, { images: [{ url, width: 900, height: 1200 }] })], "cn");
+  assert.equal(wallSnapshot(wall)[0].ratio, .75);
+  assert.equal(wall[0].src, url);
 });
 
 test("empty galleries and sparse single rows keep their natural size", () => {
