@@ -12,7 +12,7 @@
 
 ## 包含与边界
 
-完整备份白名单：`user_subjects`、`user_subject_images`、`media_storage_links`、`user_devices`、`user_state` 的业务偏好字段、`anime_airing_schedule`。角色标签、设备构图参数和自定义放送计划都会保留。历史来源字段支持每行一个地址，导出与恢复保留原有换行和空白。`user_state.anime_json` 等废弃字段不作为媒体来源。
+完整备份白名单：`user_subjects`、`user_subject_images`、`media_storage_links`、`user_devices`、`user_state` 的业务偏好字段、`anime_airing_schedule`。角色标签、设备构图参数、背景位置、缩放、镜像和自定义放送计划都会保留。缺少背景构图字段的旧版 v1 备份仍按原字段校验指纹，恢复时补入默认构图。历史来源字段支持每行一个地址，导出与恢复保留原有换行和空白。`user_state.anime_json` 等废弃字段不作为媒体来源。
 
 完整备份排除账户密码、会话、OAuth Token 和第三方密钥。备份仅从本用户成功的上传回执中提取当前封面地址和原图 SHA-256，写入清单供恢复后查重。旧清单可从本站仍保留的回执补齐。外部封面 URL 与 MEGA 等网盘链接保留为链接；远端原图由原有归档流程管理，不通过网站下载第三方原图。缺失的本站图片会令备份明确失败，不能伪装成完整成功。
 
@@ -84,4 +84,4 @@ npm run backup:drill -- "<本机备份.zip>"
 
 `npm run check`；`npm test` 包含构建、现有功能回归、真实本地 D1/R2 备份恢复、故障回滚、并发保护、鉴权隔离、ZIP 损坏与重复文件校验、客户端错误快照保留。
 
-部署前应用迁移 0028_restored_cover_hashes.sql，恢复写入的原图哈希与业务数据在同一事务中提交。按 GitHub PR → 检查通过 → 合并 master → Actions 部署的既有流程发布，根 `wrangler.jsonc` 同时发布 Cron。回退时回退此 PR 并重新部署；先关闭自动备份设置可暂停新自动任务，已生成的私有备份文件保留，不自动删除。
+部署前按顺序应用迁移 `0028_restored_cover_hashes.sql` 和 `0029_background_and_library.sql`。前者让恢复的原图哈希与业务数据在同一事务中提交，后者增加背景构图偏好列和收藏索引。按 GitHub PR → 检查通过 → 合并 master → Actions 部署的既有流程发布，根 `wrangler.jsonc` 同时发布 Cron。回退时回退此 PR 并重新部署；先关闭自动备份设置可暂停新自动任务，已生成的私有备份文件保留，不自动删除。

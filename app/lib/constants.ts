@@ -203,19 +203,12 @@ export function normalizeMediaMetadata(value?: unknown): MediaMetadata {
   };
 }
 
-/** 旧版本使用 novel 表示轻小说，读取存档时统一迁移为 light_novel */
-export const MEDIA_TYPE_ALIASES: Record<string, MediaCategoryId> = {
-  novel: "light_novel",
-  book: "light_novel",
-};
-
-export function normalizeMediaType(value?: string | null): MediaCategoryId {
-  if (value && MEDIA_CATEGORIES.some((item) => item.id === value)) return value as MediaCategoryId;
-  if (value && MEDIA_TYPE_ALIASES[value]) return MEDIA_TYPE_ALIASES[value];
-  return "anime";
+export function normalizeMediaType(value?: unknown): MediaCategoryId {
+  if (value === "novel" || value === "book") return "light_novel";
+  return MEDIA_CATEGORIES.find((item) => item.id === value)?.id ?? "anime";
 }
 
-export const VISUAL_SUBTYPES = [
+const VISUAL_SUBTYPES = [
   { id: "illustration", label: "插画" },
   { id: "wallpaper", label: "壁纸" },
   { id: "game_cg", label: "游戏 CG" },
@@ -224,31 +217,7 @@ export const VISUAL_SUBTYPES = [
   { id: "other", label: "其他" },
 ] as const;
 
-export type VisualSubtypeId = string;
-
-export function normalizeVisualSubtype(value?: string | null): VisualSubtypeId {
-  const normalized = typeof value === "string" ? value.trim().slice(0, 64) : "";
-  return /^[a-z0-9_-]+$/i.test(normalized) ? normalized : "other";
-}
-
-export type VisualSubtypeLabels = Record<VisualSubtypeId, string>;
-
-export function defaultVisualSubtypeLabels(): VisualSubtypeLabels {
-  return Object.fromEntries(VISUAL_SUBTYPES.map((item) => [item.id, item.label])) as VisualSubtypeLabels;
-}
-
-export function normalizeVisualSubtypeLabels(value?: Partial<Record<VisualSubtypeId, unknown>> | null): VisualSubtypeLabels {
-  const defaults = defaultVisualSubtypeLabels();
-  if (!value || typeof value !== "object") return defaults;
-  for (const [id, candidate] of Object.entries(value)) {
-    const normalizedId = normalizeVisualSubtype(id);
-    if (normalizedId !== id || typeof candidate !== "string" || !candidate.trim()) continue;
-    defaults[normalizedId] = candidate.trim().slice(0, 30);
-  }
-  return defaults;
-}
-
-export const VIDEO_SUBTYPES = [
+const VIDEO_SUBTYPES = [
   { id: "mad_amv", label: "MAD/AMV" },
   { id: "fan_work", label: "同人" },
   { id: "mmd", label: "MMD" },
@@ -259,30 +228,34 @@ export const VIDEO_SUBTYPES = [
   { id: "other", label: "其他" },
 ] as const;
 
-export type VideoSubtypeId = string;
-export type VideoSubtypeLabels = Record<VideoSubtypeId, string>;
+export type SubtypeMedia = "visual" | "video";
+export type SubtypeLabels = Record<string, string>;
 
-export function normalizeVideoSubtype(value?: string | null): VideoSubtypeId {
+export function normalizeMediaSubtype(value: unknown) {
   const normalized = typeof value === "string" ? value.trim().slice(0, 64) : "";
   return /^[a-z0-9_-]+$/i.test(normalized) ? normalized : "other";
 }
 
-export function defaultVideoSubtypeLabels(): VideoSubtypeLabels {
-  return Object.fromEntries(VIDEO_SUBTYPES.map((item) => [item.id, item.label])) as VideoSubtypeLabels;
+function validSubtypeLabels(value: unknown): SubtypeLabels {
+  const labels: SubtypeLabels = {};
+  if (!value || typeof value !== "object") return labels;
+  for (const [id, candidate] of Object.entries(value)) {
+    if (normalizeMediaSubtype(id) !== id || typeof candidate !== "string" || !candidate.trim()) continue;
+    labels[id] = candidate.trim().slice(0, 30);
+  }
+  return labels;
 }
 
-export function normalizeVideoSubtypeLabels(value?: Partial<Record<VideoSubtypeId, unknown>> | null): VideoSubtypeLabels {
-  const defaults = defaultVideoSubtypeLabels();
-  if (!value || typeof value !== "object") return defaults;
-  const normalized: VideoSubtypeLabels = {};
-  for (const [id, candidate] of Object.entries(value)) {
-    const normalizedId = normalizeVideoSubtype(id);
-    if (normalizedId !== id || typeof candidate !== "string" || !candidate.trim()) continue;
-    normalized[normalizedId] = candidate.trim().slice(0, 30);
-  }
-  // An empty object is the legacy/default state; once labels are persisted,
-  // preserve the user's removals instead of re-inserting deleted defaults.
-  return Object.keys(normalized).length ? normalized : defaults;
+export function normalizeVisualSubtypeLabels(value?: unknown): SubtypeLabels {
+  // Gallery settings override the built-in labels.
+  const defaults = Object.fromEntries(VISUAL_SUBTYPES.map(({ id, label }) => [id, label]));
+  return { ...defaults, ...validSubtypeLabels(value) };
+}
+
+export function normalizeVideoSubtypeLabels(value?: unknown): SubtypeLabels {
+  // A saved video list retains its order and deletions. Empty legacy settings get defaults.
+  const labels = validSubtypeLabels(value);
+  return Object.keys(labels).length ? labels : Object.fromEntries(VIDEO_SUBTYPES.map(({ id, label }) => [id, label]));
 }
 
 /** 装备 4 大类（与 db/schema.ts user_devices.category 一一对应） */

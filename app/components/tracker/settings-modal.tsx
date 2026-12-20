@@ -1,12 +1,16 @@
 "use client";
 
-import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DEFAULT_AVATAR_INITIAL, type SyncField, type SyncProvider, type SyncSettings } from "../../lib/constants";
-import { SecurityPanel } from "../security-panel";
+import type { BackgroundTransform } from "../../lib/cover-framing";
 import { ThemeSelector } from "./theme";
-import { McpManagementDialog } from "../mcp-management-dialog";
+import { LazyPanel } from "./lazy-panel";
 import { SettingsFrame, settingsTitles, type SettingsPage } from "./settings-frame";
-import { ActionButton, SegmentedControl } from "./ui";
+import { SegmentedControl } from "./ui";
+
+const SecurityPanel = lazy(() => import("../security-panel").then(module => ({ default: module.SecurityPanel })));
+const McpManagementDialog = lazy(() => import("../mcp-management-dialog").then(module => ({ default: module.McpManagementDialog })));
+const BackgroundSettings = lazy(() => import("./background-settings"));
 
 function ThemeColorControl({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   const commit = (input: HTMLInputElement) => { if (/^#[0-9a-f]{6}$/i.test(input.value)) onChange(input.value.toUpperCase()); else input.value = value; };
@@ -63,6 +67,10 @@ export function SettingsModal(props: {
   titleMode: string; setTitleMode: (value: string) => void;
   avatarUrl: string; chooseAvatar: (file?: File) => void; resetAvatar: () => void;
   backgroundUrl: string;
+  backgroundTransform: BackgroundTransform;
+  setBackgroundTransform: (transform: BackgroundTransform) => void;
+  backgroundReady: boolean;
+  backgroundUploading: boolean;
   uploadBackground: (file?: File) => void;
   syncSettings: SyncSettings; toggleSyncSetting: (provider: SyncProvider, field: SyncField) => void;
   close: () => void;
@@ -70,7 +78,6 @@ export function SettingsModal(props: {
   onSecurityClosed?: () => void;
 }) {
   const desktop = useSyncExternalStore(subscribeLayout, isDesktop, () => false);
-  const fileInput = useRef<HTMLInputElement>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
   const [page, setPage] = useState<SettingsPage | undefined>(() => props.initialSecurityOpen ? initialPage() : undefined);
   const [restore, setRestore] = useState<SettingsPage>();
@@ -128,23 +135,16 @@ export function SettingsModal(props: {
     {profile}
   </>;
   const navigation = { back, close, sidebar };
-  if (page === "mcp") return <McpManagementDialog {...navigation} />;
-  if (page === "background") return <SettingsFrame page={page} {...navigation}>
-    <div className="preferences-background">
-      <div className="background-sample">
-        {props.backgroundUrl && <img alt="" src={props.backgroundUrl} style={{ opacity: 1 - props.softness / 100 }} />}
-        <b>月下集</b>
-      </div>
-      <input hidden ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif"
-        onChange={event => { props.uploadBackground(event.target.files?.[0]); event.currentTarget.value = ""; }} />
-      <ActionButton onClick={() => fileInput.current?.click()}>{props.backgroundUrl ? "更换图片" : "选择图片"}</ActionButton>
-      <label>背景淡化 <span>{props.softness}%</span>
-        <input type="range" min="35" max="94" value={props.softness} onChange={event => props.setSoftness(Number(event.target.value))} />
-      </label>
-    </div>
-  </SettingsFrame>;
-  if (page) return <SecurityPanel key={page} tab={page} {...navigation}
-    syncSettings={props.syncSettings} toggleSyncSetting={props.toggleSyncSetting} />;
+  if (page) return <LazyPanel key={page} close={close}
+    fallback={<SettingsFrame page={page} {...navigation}><p role="status">正在加载…</p></SettingsFrame>}>
+    {page === "mcp" ? <McpManagementDialog {...navigation} />
+      : page === "background" ? <SettingsFrame page={page} {...navigation}>
+        <BackgroundSettings src={props.backgroundUrl} transform={props.backgroundTransform} setTransform={props.setBackgroundTransform}
+          softness={props.softness} setSoftness={props.setSoftness} upload={props.uploadBackground}
+          ready={props.backgroundReady} uploading={props.backgroundUploading} />
+      </SettingsFrame>
+      : <SecurityPanel tab={page} {...navigation} syncSettings={props.syncSettings} toggleSyncSetting={props.toggleSyncSetting} />}
+  </LazyPanel>;
 
   return <SettingsFrame sidebar={sidebar} close={close} restore={restore}>
     {!desktop && profile}

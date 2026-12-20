@@ -13,7 +13,7 @@ async function api(method = "GET", body, path = "/api/media", headers = {}) {
     method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
-  return { status: response.status, body: await response.json(), replayed: response.headers.get("x-idempotent-replay") === "true" };
+  return { status: response.status, body: await response.json(), timing: response.headers.get("server-timing"), replayed: response.headers.get("x-idempotent-replay") === "true" };
 }
 
 async function sql(statements) {
@@ -446,4 +446,31 @@ test("a device receipt failure preserves the reservation instead of duplicating 
   assert.equal(retried.body.code, "operation_pending");
   const [count] = await sql(["SELECT count(*) AS count FROM user_devices WHERE name='Uncertain device receipt'"]);
   assert.equal(count.results[0].count, 1);
+});
+
+test("bulk library snapshots match individual reads and keep links scoped to the owner", async () => {
+  const gallery = await create({ mediaType: "visual", title: "Library gallery", images: [{ url: "/api/media-assets?v=bulk_item", isCover: true }] });
+  await sql([
+    `INSERT INTO media_storage_links (user_key,media_id,provider,path,created_at,updated_at) VALUES ('${owner}',${gallery.id},'local','/visible',1,1), ('other-owner',${gallery.id},'local','/unrelated',1,1)`,
+    `WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<185)
+      INSERT INTO user_subjects (user_key,type,title,updated_at) SELECT '${owner}','anime','bulk-'||x,100+x FROM seq`,
+  ]);
+  const all = await api();
+  assert.equal(all.status, 200);
+  assert.match(all.timing, /^d1;dur=\d+\.\d$/);
+  assert.equal(all.body.subjects.filter(item => item.title.startsWith("bulk-")).length, 185);
+  const filtered = await api("GET", undefined, "/api/media?q=bulk-");
+  assert.equal(filtered.status, 200);
+  assert.equal(filtered.timing, null);
+  assert.deepEqual(filtered.body.subjects, all.body.subjects.filter(item => item.title.startsWith("bulk-")));
+  const row = all.body.subjects.find(item => item.id === gallery.id);
+  const byType = await api("GET", undefined, "/api/media?type=visual");
+  assert.deepEqual(byType.body.subjects.find(item => item.id === gallery.id), row);
+  assert.deepEqual(row, (await api("GET", undefined, `/api/media?id=${gallery.id}`)).body.subjects[0]);
+  assert.deepEqual(row.storageLinks.map(link => link.path), ["/visible"]);
+  assert.equal(row.revision, gallery.revision);
+  assert.equal(row.images[0].isCover, true);
+  const [plan] = await sql(["EXPLAIN QUERY PLAN SELECT id FROM user_subjects WHERE user_key='media-conflicts-owner' ORDER BY updated_at DESC"]);
+  assert.ok(plan.results.some(row => row.detail.includes("user_subjects_user_updated_idx")));
+  assert.ok(!plan.results.some(row => row.detail.includes("TEMP B-TREE")));
 });

@@ -2,19 +2,20 @@
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, loadDevices, loadMedia, loadTrackerState, removeDevice, removeMedia, saveDevice, saveMedia, saveTrackerState, searchRemoteAnime, uploadAvatar, uploadCustomBackground, uploadMediaImage, type DevicePayload, type MediaRecordPayload, type MediaUpdatePayload } from "./lib/client-api";
-import { DEFAULT_AVATAR_INITIAL, defaultDeviceCategoryLabels, defaultDeviceSubCategories, defaultSyncSettings, defaultTagPreferences, defaultVideoSubtypeLabels, defaultVisualSubtypeLabels, deviceCategoriesForPreferences, isCollectionMediaType, normalizeDeviceCategoryLabels, normalizeDeviceSubCategories, normalizeMediaMetadata, normalizeMediaType, normalizeSyncSettings, normalizeTagPreferences, normalizeVideoSubtype, normalizeVideoSubtypeLabels, normalizeVisualSubtype, normalizeVisualSubtypeLabels, tagDisplayName, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap, type SyncField, type SyncProvider, type SyncSettings, type TagPreferences, type VideoSubtypeLabels, type VisualSubtypeLabels } from "./lib/constants";
+import { DEFAULT_AVATAR_INITIAL, defaultDeviceCategoryLabels, defaultDeviceSubCategories, defaultSyncSettings, defaultTagPreferences, deviceCategoriesForPreferences, isCollectionMediaType, normalizeDeviceCategoryLabels, normalizeDeviceSubCategories, normalizeMediaMetadata, normalizeMediaType, normalizeSyncSettings, normalizeTagPreferences, normalizeMediaSubtype, normalizeVideoSubtypeLabels, normalizeVisualSubtypeLabels, tagDisplayName, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap, type SyncField, type SyncProvider, type SyncSettings, type TagPreferences, type SubtypeLabels, type SubtypeMedia } from "./lib/constants";
 import { CollectionSummary } from "./components/tracker/collection-summary";
-import { DeviceLibrary, normalizeDevice as normalizeLibraryDevice } from "./components/tracker/device-library";
-import { defaultCoverFraming } from "./lib/cover-framing";
+import { DeviceLibrary, normalizeDevice } from "./components/tracker/device-library";
+import { CoverImage } from "./components/tracker/common";
+import { defaultBackgroundTransform, defaultCoverFraming, normalizeBackgroundTransform, type BackgroundTransform } from "./lib/cover-framing";
 import { MediaLibrary } from "./components/tracker/media-library";
-import { DeviceModal, DeviceSubCategoryModal, ReceiptModal, AddModal, CalendarModal, CollectionManagerModal, CollectionModal, CompletionModal, DetailDrawer, VideoSubtypeModal, VisualSubtypeModal, ConnectivityModal, SyncMenu, SyncModal } from "./components/tracker/lazy-dialogs";
+import { DeviceModal, DeviceSubCategoryModal, ReceiptModal, AddModal, CalendarModal, CollectionManagerModal, CollectionModal, CompletionModal, DetailDrawer, SubtypeModal, ConnectivityModal, SyncMenu, SyncModal } from "./components/tracker/lazy-dialogs";
 import { MoonThemeButton } from "./components/tracker/theme";
 import { SettingsModal } from "./components/tracker/settings-modal";
 import { LazyPanel } from "./components/tracker/lazy-panel";
 import { ActionButton } from "./components/tracker/ui";
 import { flushClientCache, queueClientCache } from "./lib/client-cache";
 import { countTags, mediaInScope } from "./lib/library-filters";
-import { defaultCollections, defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
+import { defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
 import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter } from "./lib/client-save-state";
 import { calendarSourceTokens, calendarEntryMatches, isTrackedCalendarEntry, setCalendarTracking } from "./lib/calendar-tracking";
 import { refreshBangumiRecords } from "./lib/agent-hikari";
@@ -33,16 +34,23 @@ type CachedTrackerState = {
   mediaOrder?: unknown[];
   deviceSubCategories?: Partial<Record<DeviceCategoryId, string[]>>;
   deviceCategoryLabels?: Partial<Record<DeviceCategoryId, string>>;
-  visualSubtypeLabels?: Partial<Record<keyof VisualSubtypeLabels, string>>;
-  videoSubtypeLabels?: Partial<Record<keyof VideoSubtypeLabels, string>>;
+  visualSubtypeLabels?: Partial<SubtypeLabels>;
+  videoSubtypeLabels?: Partial<SubtypeLabels>;
   avatarImage?: string;
   font?: string;
   softness?: number;
   backgroundVersion?: number;
+  backgroundTransform?: BackgroundTransform;
   primaryColor?: string;
   accentColor?: string;
   titleMode?: string;
 };
+
+function protectUnsavedChanges() {
+  const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+  window.addEventListener("beforeunload", protect);
+  return () => window.removeEventListener("beforeunload", protect);
+}
 
 function readClientCache<T>(key: string): T | null {
   if (typeof window === "undefined") return null;
@@ -53,8 +61,6 @@ function readClientCache<T>(key: string): T | null {
     return null;
   }
 }
-
-const writeClientCache = queueClientCache;
 
 function parseBangumiSubjectId(value: string) {
   const input = value.trim();
@@ -156,8 +162,8 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
     lyricist: typeof item.lyricist === "string" ? item.lyricist : "",
     composer: typeof item.composer === "string" ? item.composer : "",
     animeSong: Boolean(item.animeSong),
-    visualSubtype: normalizeVisualSubtype(item.visualSubtype),
-    videoSubtype: normalizeVideoSubtype(item.videoSubtype),
+    visualSubtype: normalizeMediaSubtype(item.visualSubtype),
+    videoSubtype: normalizeMediaSubtype(item.videoSubtype),
     sourceUrl: typeof item.sourceUrl === "string" ? item.sourceUrl : "",
     pixivPid: typeof item.pixivPid === "string" ? item.pixivPid : "",
     author: typeof item.author === "string" ? item.author : "",
@@ -217,6 +223,15 @@ function mediaPayload(item: Anime, id?: number): MediaRecordPayload {
 
 
 
+function emptyAddForm(): AddForm {
+  return {
+    title: "", jp: "", total: 12, status: "watching", note: "", image: "", thumbnail: "", images: [],
+    mediaType: "anime", collection: "", tags: "", musicAlbum: "", musicArtist: "", lyricist: "", composer: "",
+    source: "", animeSong: false, visualSubtype: "other", videoSubtype: "other", sourceUrl: "", pixivPid: "",
+    author: "", twitterSource: "", characterTags: "", metadata: normalizeMediaMetadata(),
+  };
+}
+
 export default function Home() {
   const [anime, setAnime] = useState<Anime[]>([]);
   const [modal, setModal] = useState<Modal>(null);
@@ -239,7 +254,7 @@ export default function Home() {
   const [sortMode, setSortMode] = useState<SortMode>("updated");
   const [scoreFloor, setScoreFloor] = useState(0);
   const [ratingScope, setRatingScope] = useState<"all" | "personal" | "global">("personal");
-  const [collections, setCollections] = useState(defaultCollections);
+  const [collections, setCollections] = useState<string[]>([]);
   const [activeCollection, setActiveCollection] = useState("all");
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [musicAlbum, setMusicAlbum] = useState("all");
@@ -247,12 +262,11 @@ export default function Home() {
   const [musicLyricist, setMusicLyricist] = useState("all");
   const [animeSongsOnly, setAnimeSongsOnly] = useState(false);
   const [visualSubtype, setVisualSubtype] = useState("all");
-  const [visualSubtypeLabels, setVisualSubtypeLabels] = useState<VisualSubtypeLabels>(() => defaultVisualSubtypeLabels());
+  const [visualSubtypeLabels, setVisualSubtypeLabels] = useState<SubtypeLabels>(normalizeVisualSubtypeLabels);
   const [videoSubtype, setVideoSubtype] = useState("all");
-  const [videoSubtypeLabels, setVideoSubtypeLabels] = useState<VideoSubtypeLabels>(() => defaultVideoSubtypeLabels());
+  const [videoSubtypeLabels, setVideoSubtypeLabels] = useState<SubtypeLabels>(normalizeVideoSubtypeLabels);
   const [thumbnailUploading, setThumbnailUploading] = useState(false);
-  const [visualSubtypeReturn, setVisualSubtypeReturn] = useState<"add" | "library" | null>(null);
-  const [videoSubtypeReturn, setVideoSubtypeReturn] = useState<"add" | "library" | null>(null);
+  const [returnToAdd, setReturnToAdd] = useState(false);
   const [collectionName, setCollectionName] = useState("");
   const [hideDropped, setHideDropped] = useState(false);
   const [completionId, setCompletionId] = useState<number | null>(null);
@@ -272,6 +286,8 @@ export default function Home() {
   const [avatarUrl, setAvatarUrl] = useState("");
   const [titleMode, setTitleMode] = useState("cn");
   const [backgroundVersion, setBackgroundVersion] = useState(0);
+  const [backgroundTransform, setBackgroundTransform] = useState(defaultBackgroundTransform);
+  const [backgroundUploading, setBackgroundUploading] = useState(false);
   const [beijingTime, setBeijingTime] = useState("北京时间");
   const [stateLoaded, setStateLoaded] = useState(false);
   const [toast, setToast] = useState("");
@@ -296,7 +312,7 @@ export default function Home() {
   const [syncing, setSyncing] = useState<SyncTarget | null>(null);
   const [syncDialogTarget, setSyncDialogTarget] = useState<SyncTarget | null>(null);
   const [airingSchedules, setAiringSchedules] = useState<AiringSchedule[]>([]);
-  const [addForm, setAddForm] = useState<AddForm>({ title: "", jp: "", total: 12, status: "watching", note: "", image: "", thumbnail: "", images: [], mediaType: "anime", collection: "", tags: "", musicAlbum: "", musicArtist: "", lyricist: "", composer: "", source: "", animeSong: false, visualSubtype: "other", videoSubtype: "other", sourceUrl: "", pixivPid: "", author: "", twitterSource: "", characterTags: "", metadata: normalizeMediaMetadata() });
+  const [addForm, setAddForm] = useState<AddForm>(emptyAddForm);
   const [activeView, setActiveView] = useState<View>("acg");
   const [devices, setDevices] = useState<Device[]>([]);
   const [devicesPersistable, setDevicesPersistable] = useState(false);
@@ -330,12 +346,6 @@ export default function Home() {
     updateClock();
     const timer = window.setInterval(updateClock, 30_000);
     return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    loadAiringSchedules().then((payload) => { if (active) setAiringSchedules(Array.isArray(payload.schedules) ? payload.schedules : []); }).catch(() => { if (active) setAiringSchedules([]); });
-    return () => { active = false; };
   }, []);
 
   const refreshAiringSchedules = async () => {
@@ -412,7 +422,8 @@ export default function Home() {
       if (typeof saved.avatarImage === "string" && (saved.avatarImage.startsWith("/api/avatar") || saved.avatarImage.startsWith("data:image/"))) setAvatarUrl(saved.avatarImage);
       if (["modern", "round", "serif"].includes(saved.font || "")) setFont(saved.font!);
       if (typeof saved.softness === "number" && Number.isFinite(saved.softness)) setSoftness(Math.min(94, Math.max(35, saved.softness)));
-      if (typeof saved.backgroundVersion === "number" && Number.isFinite(saved.backgroundVersion)) setBackgroundVersion(Math.max(0, saved.backgroundVersion));
+      setBackgroundTransform(normalizeBackgroundTransform(saved.backgroundTransform));
+      setBackgroundVersion(typeof saved.backgroundVersion === "number" && Number.isFinite(saved.backgroundVersion) ? Math.max(0, saved.backgroundVersion) : 0);
       if (typeof saved.primaryColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.primaryColor)) setPrimaryColor(saved.primaryColor.toUpperCase());
       if (typeof saved.accentColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.accentColor)) setAccentColor(saved.accentColor.toUpperCase());
       if (saved.titleMode === "cn" || saved.titleMode === "jp") setTitleMode(saved.titleMode);
@@ -420,6 +431,14 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    const media = loadMedia({}, controller.signal);
+    const preferences = loadTrackerState<CachedTrackerState>(controller.signal);
+    const deviceList = loadDevices({}, controller.signal);
+    void loadAiringSchedules({}, controller.signal).then((payload) => {
+      if (active) setAiringSchedules(Array.isArray(payload.schedules) ? payload.schedules : []);
+    }).catch(() => { if (active) setAiringSchedules([]); });
+
     const cachedMedia = readClientCache<unknown[]>(MEDIA_CACHE_KEY);
     if (Array.isArray(cachedMedia)) {
       try {
@@ -434,7 +453,7 @@ export default function Home() {
     const cachedDevices = readClientCache<unknown[]>(DEVICE_CACHE_KEY);
     if (Array.isArray(cachedDevices)) {
       try {
-        const cached = cachedDevices.map((item) => normalizeLibraryDevice(item as Partial<Device> & { id: number }));
+        const cached = cachedDevices.map((item) => normalizeDevice(item as Partial<Device> & { id: number }));
         setDevices(cached);
       } catch { /* discard malformed cache when the server response arrives */ }
     }
@@ -443,19 +462,17 @@ export default function Home() {
       applyState(cachedState);
     }
 
-    const controller = new AbortController();
     // Each response becomes usable independently; a slow device request cannot
     // hold back media or preferences. Cache never overrides the server response.
-    void loadTrackerState<CachedTrackerState>(controller.signal).then((saved) => {
+    void preferences.then((saved) => {
       if (!active) return;
-      if (saved) applyState(saved);
-      writeClientCache(STATE_CACHE_KEY, saved);
+      applyState(saved ?? {});
       setPreferencesReady(true);
       setPreferencesError("");
     }).catch(() => {
       if (active) setPreferencesError("偏好设置读取失败，已暂停自动保存，请重新读取后再修改设置。");
     });
-    void loadMedia({}, controller.signal).then((payload) => {
+    void media.then((payload) => {
       if (!active) return;
       const loaded = payload.subjects.map((item, index) => normalizeLoadedAnime(item as Partial<Anime> & Record<string, unknown>, index));
       persistedMediaIds.current = new Set(loaded.map((item) => item.id));
@@ -465,9 +482,9 @@ export default function Home() {
     }).catch(() => {
       if (active) setMediaLoadError("收藏读取失败，当前显示的缓存可能不是最新内容，请重新加载后编辑。");
     }).finally(() => { if (active) setStateLoaded(true); });
-    void loadDevices({}, controller.signal).then((payload) => {
+    void deviceList.then((payload) => {
       if (!active) return;
-      setDevices(Array.isArray(payload.devices) ? payload.devices.map(normalizeLibraryDevice) : []);
+      setDevices(Array.isArray(payload.devices) ? payload.devices.map(normalizeDevice) : []);
       setDevicesPersistable(true);
       setDeviceLoadError("");
     }).catch(() => {
@@ -478,37 +495,44 @@ export default function Home() {
 
   useEffect(() => {
     if (!preferencesReady) return;
-    const serverState = { collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarImage: avatarUrl.startsWith("/api/avatar") ? avatarUrl : "", font, softness, backgroundVersion, primaryColor, accentColor, titleMode };
-    writeClientCache(STATE_CACHE_KEY, { ...serverState, avatarImage: avatarUrl });
+    const serverState = { collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarImage: avatarUrl.startsWith("/api/avatar") ? avatarUrl : "", font, softness, backgroundVersion, backgroundTransform, primaryColor, accentColor, titleMode };
+    queueClientCache(STATE_CACHE_KEY, { ...serverState, avatarImage: avatarUrl });
     if (!preferenceWriter.current.ready) {
       preferenceWriter.current.initialize(serverState);
       return;
     }
+    // Protect edits during the debounce as well as during the write.
+    const release = protectUnsavedChanges();
+    let active = true;
     const timer = window.setTimeout(() => {
       setPreferencesSaving(true);
       void preferenceWriter.current.save(serverState, saveTrackerState).then(() => {
         setPreferencesError("");
       }).catch((error) => {
         setPreferencesError(error instanceof Error ? error.message : "偏好设置保存失败");
-      }).finally(() => setPreferencesSaving(false));
+      }).finally(() => {
+        release();
+        if (active) setPreferencesSaving(false);
+      });
     }, 450);
-    return () => window.clearTimeout(timer);
-  }, [collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarUrl, font, softness, backgroundVersion, primaryColor, accentColor, titleMode, stateLoaded, preferencesReady, preferencesRetry]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      release();
+    };
+  }, [collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarUrl, font, softness, backgroundVersion, backgroundTransform, primaryColor, accentColor, titleMode, preferencesReady, preferencesRetry]);
 
   useEffect(() => {
-    if (stateLoaded && !mediaLoadError) writeClientCache(MEDIA_CACHE_KEY, anime);
+    if (stateLoaded && !mediaLoadError) queueClientCache(MEDIA_CACHE_KEY, anime);
   }, [anime, stateLoaded, mediaLoadError]);
 
   useEffect(() => {
-    if (devicesLoaded && devicesPersistable) writeClientCache(DEVICE_CACHE_KEY, devices);
+    if (devicesLoaded && devicesPersistable) queueClientCache(DEVICE_CACHE_KEY, devices);
   }, [devices, devicesLoaded, devicesPersistable]);
 
-  const hasUnconfirmedChanges = preferencesSaving || Boolean(preferencesReady && preferencesError) || Object.keys(mediaSaveStates).length > 0;
+  const hasUnconfirmedChanges = backgroundUploading || Boolean(preferencesReady && preferencesError) || Object.keys(mediaSaveStates).length > 0;
   useEffect(() => {
-    if (!hasUnconfirmedChanges) return;
-    const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", protect);
-    return () => window.removeEventListener("beforeunload", protect);
+    if (hasUnconfirmedChanges) return protectUnsavedChanges();
   }, [hasUnconfirmedChanges]);
 
   const persistAnime = (item: Anime, original?: Anime) => {
@@ -641,7 +665,7 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  useEffect(() => { writeClientCache(TAG_PREFERENCES_KEY, tagPreferences); }, [tagPreferences]);
+  useEffect(() => { queueClientCache(TAG_PREFERENCES_KEY, tagPreferences); }, [tagPreferences]);
 
   const scopedAnime = useMemo(
     () => mediaInScope(anime, activeMedia, includeStandaloneMedia, activeStatus, activeCollection),
@@ -672,12 +696,13 @@ export default function Home() {
       return activeTags.every((tag) => labels.has(tag));
     });
   }, [scopedAnime, activeTags, hiddenTagSet, tagPreferences]);
-  const searchIndex = useMemo(() => new Map(anime.map((item) => [item.id,
-    `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""}`.toLowerCase(),
-  ])), [anime]);
   const normalizedListQuery = deferredListQuery.trim().toLowerCase();
+  const searchingLibrary = Boolean(normalizedListQuery);
+  const searchIndex = useMemo(() => searchingLibrary ? new Map(anime.map((item) => [item.id,
+    `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""}`.toLowerCase(),
+  ])) : null, [anime, searchingLibrary]);
   const visibleAnime = useMemo(() => taggedAnime.filter((item) => {
-    const inSearch = !normalizedListQuery || Boolean(searchIndex.get(item.id)?.includes(normalizedListQuery));
+    const inSearch = !normalizedListQuery || Boolean(searchIndex?.get(item.id)?.includes(normalizedListQuery));
     const inMusicFacet = activeMedia !== "music" || ((musicAlbum === "all" || item.musicAlbum === musicAlbum) && (musicArtist === "all" || item.musicArtist === musicArtist) && (musicLyricist === "all" || item.lyricist === musicLyricist) && (!animeSongsOnly || item.animeSong));
     const inVisualFacet = activeMedia !== "visual" || visualSubtype === "all" || item.visualSubtype === visualSubtype;
     const inVideoFacet = activeMedia !== "video" || videoSubtype === "all" || item.videoSubtype === videoSubtype;
@@ -801,7 +826,8 @@ export default function Home() {
   };
   const deleteSelectedAnime = async (ids: number[]) => {
     if (!stateLoaded || mediaLoadError) { setToast("请等待收藏读取成功后再删除；读取失败时请重新加载。"); return false; }
-    const uniqueIds = Array.from(new Set(ids)).filter((id) => searchIndex.has(id));
+    const libraryIds = searchIndex ?? new Set(anime.map(item => item.id));
+    const uniqueIds = Array.from(new Set(ids)).filter((id) => libraryIds.has(id));
     if (!uniqueIds.length) return false;
     if (!window.confirm(`确定删除选中的 ${uniqueIds.length} 个收藏吗？删除后无法恢复。`)) return false;
     const results = await Promise.allSettled(uniqueIds.map(async (id) => {
@@ -1013,7 +1039,7 @@ export default function Home() {
       coverPositionX: device.coverPositionX, coverPositionY: device.coverPositionY, coverZoom: device.coverZoom,
       coverOffsetX: device.coverOffsetX, coverOffsetY: device.coverOffsetY, tags: device.tags, rating: device.rating, review: device.review,
     };
-    const saved = normalizeLibraryDevice(await deviceDraftWriter.current.save(requested, saveDevice));
+    const saved = normalizeDevice(await deviceDraftWriter.current.save(requested, saveDevice));
     setDevices((items) => items.some((item) => item.id === saved.id) ? items.map((item) => item.id === saved.id ? saved : item) : [saved, ...items]);
     closeSecondary();
     setToast(isNew ? "设备已加入藏品库" : "设备信息已更新");
@@ -1052,10 +1078,34 @@ export default function Home() {
       setThumbnailUploading(false);
     }
   };
-  const openVisualSubtypeManager = (returnTo: "add" | "library" = "library") => { setVisualSubtypeReturn(returnTo); setModal("visual_subtypes"); };
-  const closeVisualSubtypeManager = () => { const returnTo = visualSubtypeReturn; setVisualSubtypeReturn(null); closeSecondary(() => { if (returnTo === "add") setModal("add"); }); };
-  const openVideoSubtypeManager = (returnTo: "add" | "library" = "library") => { setVideoSubtypeReturn(returnTo); setModal("video_subtypes"); };
-  const closeVideoSubtypeManager = () => { const returnTo = videoSubtypeReturn; setVideoSubtypeReturn(null); closeSecondary(() => { if (returnTo === "add") setModal("add"); }); };
+  const subtypeMedia = modal === "visual_subtypes" ? "visual" : modal === "video_subtypes" ? "video" : null;
+  const openSubtypeManager = (media: SubtypeMedia) => {
+    setReturnToAdd(modal === "add");
+    setModal(media === "visual" ? "visual_subtypes" : "video_subtypes");
+  };
+  const closeSubtypeManager = () => closeSecondary(() => { if (returnToAdd) setModal("add"); });
+  const saveSubtypes = (media: SubtypeMedia, labels: SubtypeLabels, updatedAt: number) => {
+    const isGallery = media === "visual";
+    const field = isGallery ? "visualSubtype" : "videoSubtype";
+    const next = isGallery ? normalizeVisualSubtypeLabels(labels) : normalizeVideoSubtypeLabels(labels);
+    const setLabels = isGallery ? setVisualSubtypeLabels : setVideoSubtypeLabels;
+    const setFilter = isGallery ? setVisualSubtype : setVideoSubtype;
+    setLabels(next);
+    setFilter((current) => Object.hasOwn(next, current) ? current : "all");
+
+    const reclassify = (item: Anime) => {
+      const subtype = item[field];
+      return item.mediaType === media && subtype && !Object.hasOwn(next, subtype)
+        ? { ...item, [field]: "other", updatedAt } : item;
+    };
+    setAnime((items) => items.map(reclassify));
+    for (const item of anime) {
+      const updated = reclassify(item);
+      if (updated !== item) saveInBackground(updated);
+    }
+    closeSubtypeManager();
+    setToast(isGallery ? "画廊子类型已保存" : "视频子分类已保存");
+  };
   const addAnime = async (now: number) => {
     if (closingModal) return;
     if (!addForm.title.trim()) throw new Error("请填写收藏名称");
@@ -1069,10 +1119,10 @@ export default function Home() {
     const galleryCover = mediaImageUrl(galleryImages.find((image) => image.isCover) || galleryImages[0]);
     const metadata = normalizeMediaMetadata({ ...addForm.metadata, ...(addForm.mediaType === "light_novel" && !addForm.metadata.bookKind ? { bookKind: "light_novel" } : {}), videoSource: isVideo ? addForm.source.trim() : addForm.metadata.videoSource });
     const personalTags = splitTags([addForm.tags, addForm.characterTags].filter(Boolean).join("，"));
-    const newItem: Anime = { id: addDraftId.current, title: addForm.title.trim(), jp: addForm.jp || "", note: addForm.note || "手动加入月下集", progress: 0, total: isMusic || isVisual || isMovie || isVideo ? 1 : addForm.total || (addForm.mediaType === "game" ? 100 : 12), status: addForm.status, kind: "coral", score: undefined, image: isVisual ? undefined : addForm.image.trim() || (addForm.mediaType === "anime" && addForm.subjectId ? highResCoverUrl(addForm.jp || addForm.title) : ""), thumbnail: isVisual ? galleryCover : isVideo ? addForm.thumbnail.trim() : undefined, images: isVisual ? galleryImages : undefined, subjectId: isVisual || addForm.mediaType === "tv" || isMovie || isVideo ? undefined : addForm.subjectId, mediaType: addForm.mediaType, unit: setting.unit, globalScore: addForm.globalScore, source: isVideo ? "manual" : normalizeMediaSource(addForm.source, addForm.subjectId ? "bangumi" : "manual"), collection: addForm.collection || "", tags: personalTags, musicAlbum: isMusic ? addForm.musicAlbum.trim() : "", musicArtist: isMusic ? addForm.musicArtist.trim() : "", lyricist: isMusic ? addForm.lyricist.trim() : "", composer: isMusic ? addForm.composer.trim() : "", animeSong: isMusic && addForm.animeSong, visualSubtype: isVisual ? addForm.visualSubtype : "other", videoSubtype: isVideo ? normalizeVideoSubtype(addForm.videoSubtype) : "other", sourceUrl: isVisual || isVideo ? addForm.sourceUrl.trim() : "", pixivPid: isVisual ? addForm.pixivPid.trim() : "", author: isVisual ? addForm.author.trim() : "", twitterSource: isVisual ? addForm.twitterSource.trim() : "", characterTags: [], metadata, updatedAt: now };
+    const newItem: Anime = { id: addDraftId.current, title: addForm.title.trim(), jp: addForm.jp || "", note: addForm.note || "手动加入月下集", progress: 0, total: isMusic || isVisual || isMovie || isVideo ? 1 : addForm.total || (addForm.mediaType === "game" ? 100 : 12), status: addForm.status, kind: "coral", score: undefined, image: isVisual ? undefined : addForm.image.trim() || (addForm.mediaType === "anime" && addForm.subjectId ? highResCoverUrl(addForm.jp || addForm.title) : ""), thumbnail: isVisual ? galleryCover : isVideo ? addForm.thumbnail.trim() : undefined, images: isVisual ? galleryImages : undefined, subjectId: isVisual || addForm.mediaType === "tv" || isMovie || isVideo ? undefined : addForm.subjectId, mediaType: addForm.mediaType, unit: setting.unit, globalScore: addForm.globalScore, source: isVideo ? "manual" : normalizeMediaSource(addForm.source, addForm.subjectId ? "bangumi" : "manual"), collection: addForm.collection || "", tags: personalTags, musicAlbum: isMusic ? addForm.musicAlbum.trim() : "", musicArtist: isMusic ? addForm.musicArtist.trim() : "", lyricist: isMusic ? addForm.lyricist.trim() : "", composer: isMusic ? addForm.composer.trim() : "", animeSong: isMusic && addForm.animeSong, visualSubtype: isVisual ? addForm.visualSubtype : "other", videoSubtype: isVideo ? normalizeMediaSubtype(addForm.videoSubtype) : "other", sourceUrl: isVisual || isVideo ? addForm.sourceUrl.trim() : "", pixivPid: isVisual ? addForm.pixivPid.trim() : "", author: isVisual ? addForm.author.trim() : "", twitterSource: isVisual ? addForm.twitterSource.trim() : "", characterTags: [], metadata, updatedAt: now };
     await persistAnime(newItem);
     addDraftId.current = null;
-    closeSecondary(); setAddForm({ title: "", jp: "", total: 12, status: "watching", note: "", image: "", thumbnail: "", images: [], mediaType: "anime", collection: "", tags: "", musicAlbum: "", musicArtist: "", lyricist: "", composer: "", source: "", animeSong: false, visualSubtype: "other", videoSubtype: "other", sourceUrl: "", pixivPid: "", author: "", twitterSource: "", characterTags: "", metadata: normalizeMediaMetadata() }); setQuery(""); setToast(isMusic ? "单曲已加入月下集" : isVisual ? "视觉收藏已加入画廊" : isVideo ? "视频已加入月下集" : "已加入月下集");
+    closeSecondary(); setAddForm(emptyAddForm()); setQuery(""); setToast(isMusic ? "单曲已加入月下集" : isVisual ? "视觉收藏已加入画廊" : isVideo ? "视频已加入月下集" : "已加入月下集");
   };
   const createCollection = () => {
     const name = collectionName.trim();
@@ -1101,7 +1151,7 @@ export default function Home() {
     const source = primaryProvider === "bangumi" || primaryProvider === "anilist" || primaryProvider === "animeschedule" ? primaryProvider : "manual";
     const newItem: Anime = {
       id: now, title: entry.title, jp: entry.jp, subjectId: source === "bangumi" ? entry.subjectId : undefined, note: `从星期${entry.day}放送表加入`, progress: 0, total: 12,
-      status: "watching", kind: "coral", image: entry.coverUrl || highResCoverUrl(entry.coverQuery), next: entry.meta.split("·").slice(0, 2).join("·"), mediaType: "anime", unit: "集", source, collection: "", tags: ["放送追更"], metadata: normalizeMediaMetadata({ sources: sourceIds, calendarTracking: true }), updatedAt: now,
+      status: "watching", kind: "coral", image: entry.coverUrl || highResCoverUrl(entry.coverQuery), next: entry.meta, mediaType: "anime", unit: "集", source, collection: "", tags: ["放送追更"], metadata: normalizeMediaMetadata({ sources: sourceIds, calendarTracking: true }), updatedAt: now,
     };
     setAnime((items) => [...items, newItem]);
     saveInBackground(newItem, "已加入追番并保存到合集");
@@ -1119,13 +1169,16 @@ export default function Home() {
     closeSecondary(); setToast("条目已移除");
   };
   const uploadBackground = async (file?: File) => {
-    if (!file) return;
+    if (!file || !preferencesReady || backgroundUploading) return;
+    setBackgroundUploading(true);
     try {
       const payload = await uploadCustomBackground(file);
-      setBackgroundVersion(payload.version); setToast("背景已保存");
+      setBackgroundVersion(payload.version);
+      setBackgroundTransform(defaultBackgroundTransform);
+      setToast("背景已上传");
     } catch (error) {
       setToast(error instanceof Error ? error.message : "上传失败");
-    }
+    } finally { setBackgroundUploading(false); }
   };
   const chooseAvatar = async (file?: File) => {
     if (!file) return;
@@ -1197,7 +1250,7 @@ export default function Home() {
     if (preferencesReady) { setPreferencesRetry((value) => value + 1); return; }
     try {
       const saved = await loadTrackerState<CachedTrackerState>();
-      if (saved) applyState(saved);
+      applyState(saved ?? {});
       setPreferencesError("");
       setPreferencesReady(true);
     } catch (error) {
@@ -1206,8 +1259,13 @@ export default function Home() {
   };
   const openSyncDialog = (target: SyncTarget) => { setModal(null); setSyncDialogTarget(target); };
 
+  const detailItem = modal === "detail" ? anime.find((item) => item.id === detailId) : undefined;
   return <main className={`app-shell font-${font} theme-yuehua ${closingModal ? "secondary-closing" : ""}`} style={{ "--softness": softness / 100, "--primary": primaryColor, "--accent": accentColor } as React.CSSProperties}>
-    {backgroundVersion > 0 && <div className="custom-background" style={{ backgroundImage: `url("${customBackgroundUrl(backgroundVersion)}")` }} />}
+    {backgroundVersion > 0 && <div className="custom-background" aria-hidden="true"
+      data-mirror-x={backgroundTransform.mirrorX} data-mirror-y={backgroundTransform.mirrorY}>
+      <CoverImage key={backgroundVersion} src={customBackgroundUrl(backgroundVersion)} alt="" placeholder=""
+        className="background-picture" framing={backgroundTransform} eager />
+    </div>}
     <header className="topbar"><div className="topbar-inner">
       <MoonThemeButton />
       <nav className="desktop-nav" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
@@ -1250,9 +1308,9 @@ export default function Home() {
         anime={anime} visibleAnime={visibleAnime} collections={collections} activeStatus={activeStatus} setActiveStatus={setActiveStatus} statusCounts={statusCounts}
         activeMedia={activeMedia} setActiveMedia={setActiveMedia} includeStandaloneMedia={includeStandaloneMedia} setIncludeStandaloneMedia={setIncludeStandaloneMedia} mediaOrder={mediaOrder} mediaDragIndex={mediaDragIndex} moveMediaTab={moveMediaTab}
         activeCollection={activeCollection} setActiveCollection={setActiveCollection} selectCollection={selectCollection} openCollectionManager={() => setModal("collection_manager")}
-        openAdd={() => setModal("add")} openCollection={() => setModal("collection")} openVisualSubtypeManager={openVisualSubtypeManager} acgLayout={acgLayout} setAcgLayout={setAcgLayout} musicLayout={musicLayout} setMusicLayout={setMusicLayout}
+        openAdd={() => setModal("add")} openCollection={() => setModal("collection")} openSubtypeManager={openSubtypeManager} acgLayout={acgLayout} setAcgLayout={setAcgLayout} musicLayout={musicLayout} setMusicLayout={setMusicLayout}
         ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagCounts={tagCounts} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortMode={sortMode} setSortMode={setSortMode}
-        musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels} openVideoSubtypeManager={openVideoSubtypeManager}
+        musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels}
         onAdjust={(id, delta) => adjust(id, delta, Date.now())} onDetails={openDetails} onRate={(id, score) => rateAnime(id, score, Date.now())} onBatchDelete={deleteSelectedAnime} titleMode={titleMode} openCalendar={openCalendar} toggleCalendarTracking={(entry) => toggleCalendarTracking(entry, Date.now())} airingSchedules={airingSchedules} airingBySubjectId={airingBySubjectId}
       /> : <DeviceLibrary
         deviceCount={devices.length} categoryCounts={categoryCounts} visibleDevices={visibleDevices} activeCount={activeDeviceCount} totalInvestment={totalInvestment} categoryTab={deviceCategoryTab} setCategoryTab={setDeviceCategoryTab} categories={deviceCategories} categoryLabels={deviceCategoryLabels} statusTab={deviceStatusTab} setStatusTab={setDeviceStatusTab} visibleSubCategories={visibleDeviceSubCategories} subCategory={deviceSubCategory} setSubCategory={setDeviceSubCategory} openCategoryManager={openDeviceCategoryManager} layout={deviceLayout} setLayout={setDeviceLayout} openEditor={openDeviceEditor} onDelete={deleteDevice} onReceipt={openReceipt}
@@ -1277,22 +1335,24 @@ export default function Home() {
       softness={softness} setSoftness={setSoftness}
       titleMode={titleMode} setTitleMode={setTitleMode}
       backgroundUrl={backgroundVersion ? customBackgroundUrl(backgroundVersion) : ""}
-      uploadBackground={uploadBackground}
+      backgroundTransform={backgroundTransform} setBackgroundTransform={setBackgroundTransform}
+      backgroundReady={preferencesReady} backgroundUploading={backgroundUploading} uploadBackground={uploadBackground}
       syncSettings={syncSettings}
       toggleSyncSetting={toggleSyncSetting}
       close={() => closeSecondary()}
     />}
     <LazyPanel key={modal || syncDialogTarget || "idle"} close={() => { setSyncDialogTarget(null); closeSecondary(); }}>
-    {modal === "add" && <AddModal query={query} setQuery={(value) => { setQuery(value); setSearchError(""); setSearchAttempted(false); setSearchResults([]); setSearching(false); }} search={triggerSearch} searching={searching} searchError={searchError} searchAttempted={searchAttempted} results={searchResults} choose={chooseSearch} form={addForm} setForm={setAddForm} collections={collections} close={() => closeSecondary()} submit={() => addAnime(Date.now())} uploadImage={uploadImageAsset} thumbnailUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} openVisualSubtypeManager={(returnTo) => openVisualSubtypeManager(returnTo || "add")} videoSubtypeLabels={videoSubtypeLabels} openVideoSubtypeManager={(returnTo) => openVideoSubtypeManager(returnTo || "add")} />}
+    {modal === "add" && <AddModal query={query} setQuery={(value) => { setQuery(value); setSearchError(""); setSearchAttempted(false); setSearchResults([]); setSearching(false); }} search={triggerSearch} searching={searching} searchError={searchError} searchAttempted={searchAttempted} results={searchResults} choose={chooseSearch} form={addForm} setForm={setAddForm} collections={collections} close={() => closeSecondary()} submit={() => addAnime(Date.now())} uploadImage={uploadImageAsset} thumbnailUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} openSubtypeManager={openSubtypeManager} videoSubtypeLabels={videoSubtypeLabels} />}
     {modal === "collection" && <CollectionModal name={collectionName} setName={setCollectionName} close={() => closeSecondary()} submit={createCollection} />}
     {modal === "collection_manager" && <CollectionManagerModal collections={collections} close={() => closeSecondary()} save={(next) => { const removed = new Set(collections.filter((name) => !next.includes(name))); setCollections(next); if (removed.size) { const affected = anime.filter((item) => item.collection && removed.has(item.collection)); setAnime((items) => items.map((item) => item.collection && removed.has(item.collection) ? { ...item, collection: "", updatedAt: Date.now() } : item)); affected.forEach((item) => { saveInBackground({ ...item, collection: "", updatedAt: Date.now() }); }); } if (activeCollection !== "all" && !next.includes(activeCollection)) setActiveCollection("all"); closeSecondary(); setToast("合集顺序已保存"); }} />}
     {syncDialogTarget && <SyncModal target={syncDialogTarget} close={() => { if (!syncing) setSyncDialogTarget(null); }} run={runSync} syncing={syncing} bangumiSyncTypes={bangumiSyncTypes} toggleBangumiType={(type) => setBangumiSyncTypes((types) => types.includes(type) ? types.filter((item) => item !== type) : [...types, type])} />}
     {modal === "connectivity" && <ConnectivityModal close={() => closeSecondary()} />}
     {modal === "calendar" && <CalendarModal initialDay={calendarDay} close={() => closeSecondary()} titleMode={titleMode} anime={anime} airingSchedules={airingSchedules} toggle={(entry) => toggleCalendarTracking(entry, Date.now())} refreshSchedules={refreshAiringSchedules} />}
     {modal === "complete" && completionId !== null && <CompletionModal item={anime.find((item) => item.id === completionId)} close={() => closeSecondary()} confirm={() => completeAnime(Date.now())} />}
-    {modal === "detail" && detailId !== null && anime.find((item) => item.id === detailId) && <DetailDrawer key={detailId} item={anime.find((item) => item.id === detailId)!} collections={collections} close={() => { discardDetailEdits(detailId); closeSecondary(); }} save={saveDetails} remove={removeAnime} uploadImage={uploadImageAsset} imageUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} videoSubtypeLabels={videoSubtypeLabels} syncSettings={syncSettings} />}
-    {modal === "visual_subtypes" && <VisualSubtypeModal labels={visualSubtypeLabels} close={closeVisualSubtypeManager} save={(labels) => { const returnTo = visualSubtypeReturn; const nextLabels = normalizeVisualSubtypeLabels(labels); const allowed = new Set(Object.keys(nextLabels)); setVisualSubtypeLabels(nextLabels); setVisualSubtype((current) => current !== "all" && !allowed.has(current) ? "all" : current); const affected = anime.filter((item) => item.mediaType === "visual" && item.visualSubtype && !allowed.has(item.visualSubtype)); setAnime((items) => items.map((item) => item.mediaType === "visual" && item.visualSubtype && !allowed.has(item.visualSubtype) ? { ...item, visualSubtype: "other", updatedAt: Date.now() } : item)); affected.forEach((item) => { saveInBackground({ ...item, visualSubtype: "other", updatedAt: Date.now() }); }); setVisualSubtypeReturn(null); closeSecondary(() => { if (returnTo === "add") setModal("add"); }); setToast("画廊子类型已保存"); }} />}
-    {modal === "video_subtypes" && <VideoSubtypeModal labels={videoSubtypeLabels} close={closeVideoSubtypeManager} save={(labels) => { const returnTo = videoSubtypeReturn; const nextLabels = normalizeVideoSubtypeLabels(labels); const allowed = new Set(Object.keys(nextLabels)); setVideoSubtypeLabels(nextLabels); setVideoSubtype((current) => current !== "all" && !allowed.has(current) ? "all" : current); const affected = anime.filter((item) => item.mediaType === "video" && item.videoSubtype && !allowed.has(item.videoSubtype)); setAnime((items) => items.map((item) => item.mediaType === "video" && item.videoSubtype && !allowed.has(item.videoSubtype) ? { ...item, videoSubtype: "other", updatedAt: Date.now() } : item)); affected.forEach((item) => { saveInBackground({ ...item, videoSubtype: "other", updatedAt: Date.now() }); }); setVideoSubtypeReturn(null); closeSecondary(() => { if (returnTo === "add") setModal("add"); }); setToast("视频子分类已保存"); }} />}
+    {detailItem && <DetailDrawer key={detailItem.id} item={detailItem} collections={collections} close={() => { discardDetailEdits(detailItem.id); closeSecondary(); }} save={saveDetails} remove={removeAnime} uploadImage={uploadImageAsset} imageUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} videoSubtypeLabels={videoSubtypeLabels} syncSettings={syncSettings} />}
+    {subtypeMedia && <SubtypeModal media={subtypeMedia}
+      labels={subtypeMedia === "visual" ? visualSubtypeLabels : videoSubtypeLabels}
+      close={closeSubtypeManager} save={(labels) => saveSubtypes(subtypeMedia, labels, Date.now())} />}
     {modal === "device" && deviceForm && <DeviceModal form={deviceForm} setForm={setDeviceForm} device={deviceDraft} categories={deviceCategories} subCategories={deviceSubCategories} close={() => closeSecondary()} submit={submitDevice} />}
     {modal === "device_categories" && <DeviceSubCategoryModal value={deviceSubCategories} categoryLabels={deviceCategoryLabels} initialCategory={deviceCategoryManagerTab} close={() => closeSecondary()} toast={setToast} save={(value, labels) => { const nextLabels = normalizeDeviceCategoryLabels(labels); const nextCategories = deviceCategoriesForPreferences(nextLabels, value); setDeviceSubCategories(value); setDeviceCategoryLabels(nextLabels); if (deviceCategoryTab !== "all" && !nextCategories.some((category) => category.id === deviceCategoryTab)) setDeviceCategoryTab("all"); if (deviceCategoryManagerTab && !nextCategories.some((category) => category.id === deviceCategoryManagerTab)) setDeviceCategoryManagerTab(nextCategories[0]?.id || "audio"); if (deviceSubCategory !== "all" && !Object.values(value).flat().includes(deviceSubCategory)) setDeviceSubCategory("all"); closeSecondary(); setToast("设备分类名称与子类顺序已保存"); }} />}
     {modal === "receipt" && receiptPreview && <ReceiptModal device={receiptPreview} close={() => closeSecondary()} />}

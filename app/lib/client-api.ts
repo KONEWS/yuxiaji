@@ -1,3 +1,4 @@
+import type { BackgroundTransform } from "./cover-framing";
 import type { AiringSchedule, MediaImage } from "./tracker-types";
 import type { DeviceCategoryId, DeviceStatus, MediaMetadata, SyncSettings } from "./constants";
 
@@ -14,6 +15,7 @@ export type TrackerStatePayload = {
   font: string;
   softness: number;
   backgroundVersion: number;
+  backgroundTransform: BackgroundTransform;
   primaryColor: string;
   accentColor: string;
   titleMode: string;
@@ -134,13 +136,13 @@ export async function loadMedia(params: { id?: string; type?: string; status?: s
   return readJson<MediaListPayload>(response);
 }
 
-export async function loadAiringSchedules(params: { season?: string; year?: number; weekday?: number | string; source?: string } = {}) {
+export async function loadAiringSchedules(params: { season?: string; year?: number; weekday?: number | string; source?: string } = {}, signal?: AbortSignal) {
   const query = new URLSearchParams();
   if (params.season) query.set("season", params.season);
   if (params.year) query.set("year", String(params.year));
   if (params.weekday) query.set("weekday", String(params.weekday));
   if (params.source) query.set("source", params.source);
-  const response = await fetch(`/api/anime/airing?${query.toString()}`, { headers: { accept: "application/json" }, cache: "no-store" });
+  const response = await fetch(`/api/anime/airing?${query.toString()}`, { signal, headers: { accept: "application/json" }, cache: "no-store" });
   return readJson<{ season: string; year: number; timezone: string; schedules: AiringSchedule[] }>(response);
 }
 

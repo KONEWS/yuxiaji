@@ -73,8 +73,10 @@ export function formatAiringCountdown(value: Date | string | number | null, now 
   return days ? `${days}天 ${hours}小时后` : hours ? `${hours}小时 ${mins}分后` : `${Math.max(1, mins)}分后`;
 }
 
+export const week = ["一", "二", "三", "四", "五", "六", "日"] as const;
+
 export function formatWeekday(weekday: number) {
-  return ["", "一", "二", "三", "四", "五", "六", "日"][weekday] || "";
+  return week[weekday - 1] || "";
 }
 
 /** Treat schedules beyond a normal cour as long-running. The provider data

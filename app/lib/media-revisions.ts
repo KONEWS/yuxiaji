@@ -29,17 +29,43 @@ export const mediaSnapshot = sql<string>`json_array(
 
 export const mediaSnapshotSelection = { ...subjectColumns, snapshot: mediaSnapshot };
 
-export function snapshotGalleryImages(snapshot: string): GalleryImageRow[] {
-  const values: unknown[] = JSON.parse(snapshot);
-  const images = values[values.length - 1] as unknown[][];
-  return images.map((row) => Object.fromEntries(Object.entries(imageColumns).map(([key, column], index) => [
-    key, row[index] === null ? null : column.mapFromDriverValue(row[index] as never),
-  ])) as GalleryImageRow);
+const subjectFields = Object.entries(subjectColumns);
+const imageFields = Object.entries(imageColumns);
+
+function decodeFields(fields: typeof subjectFields | typeof imageFields, values: unknown[]) {
+  const row: Record<string, unknown> = {};
+  for (let i = 0; i < fields.length; i++) {
+    const [key, column] = fields[i];
+    row[key] = values[i] === null ? null : column.mapFromDriverValue(values[i] as never);
+  }
+  return row;
 }
 
+function decodeImages(values: unknown[]): GalleryImageRow[] {
+  const images = values[subjectFields.length] as unknown[][];
+  return images.map(row => decodeFields(imageFields, row) as GalleryImageRow);
+}
+
+export function snapshotGalleryImages(snapshot: string) {
+  return decodeImages(JSON.parse(snapshot));
+}
+
+// The list can read just the canonical snapshot. Decode it in the same schema
+// order used above, keeping the original bytes for the optimistic write guard.
+export function decodeMediaSnapshot(snapshot: string) {
+  const values: unknown[] = JSON.parse(snapshot);
+  const subject = decodeFields(subjectFields, values) as typeof userSubjects.$inferSelect;
+  return { subject, images: decodeImages(values), snapshot };
+}
+
+const encoder = new TextEncoder();
+const hex = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+
 export async function mediaRevision(snapshot: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snapshot));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(snapshot));
+  let revision = "";
+  for (const byte of new Uint8Array(digest)) revision += hex[byte];
+  return revision;
 }
 
 export type MediaWriteQuery = { toSQL(): { sql: string; params: unknown[] } };

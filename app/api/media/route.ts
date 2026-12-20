@@ -1,22 +1,18 @@
-import { and, desc, eq, like, or } from "drizzle-orm";
+import { and, desc, eq, like, or, type SQL } from "drizzle-orm";
 import { getDb } from "../../../db";
-import { userSubjectImages, userSubjects } from "../../../db/schema";
+import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../db/schema";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
-import { normalizeMediaMetadata, normalizeVideoSubtype, normalizeVisualSubtype } from "../../lib/constants";
+import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
 import { appendGalleryImage, presentGalleryImage, presentLegacyGalleryImage, deleteGalleryImagesForSubjects, cleanupDeletedGalleryAssets, syncGalleryImages, planGalleryImageSync, MAX_GALLERY_IMAGES, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
-import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "../../lib/media-revisions";
+import { groupStorageLinkRows } from "../../lib/media-storage-link-batches";
+import { presentMediaStorageLink } from "../../lib/media-storage-links";
+import { decodeMediaSnapshot, mediaSnapshot, MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "../../lib/media-revisions";
 import { finishAgentOperation, reserveAgentOperation } from "../../lib/agent-operations";
 import { guardBrowserApi } from "../../lib/admin-auth";
 
-const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
 const STATUSES = ["watching", "wish", "finished", "library", "dropped"] as const;
-
-function normalizeType(value: unknown) {
-  if (value === "novel" || value === "book") return "light_novel";
-  return MEDIA_TYPES.includes(value as (typeof MEDIA_TYPES)[number]) ? value as string : "anime";
-}
 
 function parseText(value: unknown, max: number) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -41,10 +37,6 @@ export function mergeTags(...values: unknown[]) {
   return parseTags(values.flatMap((value) => parseTags(value)));
 }
 
-function parseVisualSubtype(value: unknown) {
-  return normalizeVisualSubtype(value as string | null);
-}
-
 export function parseMetadata(value: unknown) {
   if (typeof value === "string") {
     try { return normalizeMediaMetadata(JSON.parse(value)); } catch { return normalizeMediaMetadata(); }
@@ -62,7 +54,7 @@ function parseMetadataPatch(value: unknown): Record<string, unknown> {
 }
 
 export function sanitizeSubject(body: Record<string, unknown>) {
-  const type = normalizeType(body.mediaType ?? body.type);
+  const type = normalizeMediaType(body.mediaType ?? body.type);
   const total = Number(body.total);
   const progress = Number(body.progress);
   const score = Number(body.score);
@@ -106,8 +98,8 @@ export function sanitizeSubject(body: Record<string, unknown>) {
     lyricist: parseText(body.lyricist, 160),
     composer: parseText(body.composer, 160),
     animeSong: Boolean(body.animeSong),
-    visualSubtype: parseVisualSubtype(body.visualSubtype),
-    videoSubtype: normalizeVideoSubtype(body.videoSubtype as string | null),
+    visualSubtype: normalizeMediaSubtype(body.visualSubtype),
+    videoSubtype: normalizeMediaSubtype(body.videoSubtype),
     thumbnail: ["visual", "video"].includes(type) ? parseText(body.thumbnail || body.image, 500) : "",
     sourceUrl: parseText(body.sourceUrl, 1000),
     pixivPid: parseText(body.pixivPid, 80),
@@ -188,9 +180,35 @@ function editableSubject(row: typeof userSubjects.$inferSelect): Record<string, 
   };
 }
 
-async function presentBrowserSubject(row: typeof userSubjects.$inferSelect & { snapshot: string }, storageLinks?: unknown[]) {
-  const { snapshot, ...subject } = row;
-  return { ...presentSubject(subject, snapshotGalleryImages(snapshot), storageLinks), revision: await mediaRevision(snapshot) };
+async function readBrowserSubjects(db: ReturnType<typeof getDb>, key: string, id?: number, filters: SQL[] = []) {
+  const subjectsQuery = db.select({ snapshot: mediaSnapshot }).from(userSubjects)
+    .where(and(eq(userSubjects.userKey, key), id === undefined ? undefined : eq(userSubjects.id, id), ...filters))
+    .orderBy(desc(userSubjects.updatedAt));
+
+  // For a full library or one ID, both queries have a known scope up front.
+  // Other filters need the matching IDs before requesting links in bounded batches.
+  const start = performance.now();
+  const [rows, links] = id !== undefined || !filters.length
+    ? await db.batch([subjectsQuery, db.select().from(mediaStorageLinks).where(and(
+      eq(mediaStorageLinks.userKey, key), id === undefined ? undefined : eq(mediaStorageLinks.mediaId, id),
+    ))])
+    : [await subjectsQuery, null] as const;
+  // Report only complete D1 batches. Filtered reads may fetch more links later.
+  const d1Ms = links ? performance.now() - start : null;
+  const records = rows.map(({ snapshot }) => decodeMediaSnapshot(snapshot));
+  const storageMap = links
+    ? groupStorageLinkRows(links, presentMediaStorageLink)
+    : await mediaStorageLinksByMediaIds(db, key, records.map(({ subject }) => subject.id));
+  const subjects = await Promise.all(records.map(async ({ subject, images, snapshot }) => ({
+    ...presentSubject(subject, images, storageMap.get(subject.id)), revision: await mediaRevision(snapshot),
+  })));
+  return { subjects, d1Ms };
+}
+
+async function readSavedSubject(db: ReturnType<typeof getDb>, key: string, id: number) {
+  const { subjects: [saved] } = await readBrowserSubjects(db, key, id);
+  if (!saved) throw new MediaConflictError();
+  return saved;
 }
 
 export async function GET(request: Request) {
@@ -206,20 +224,18 @@ export async function GET(request: Request) {
   const tag = url.searchParams.get("tag")?.trim();
   const query = url.searchParams.get("q")?.trim();
   try {
-    const conditions = [eq(userSubjects.userKey, key)];
-    if (id !== null) conditions.push(eq(userSubjects.id, Number(id)));
-    if (type) conditions.push(eq(userSubjects.type, normalizeType(type)));
+    const conditions: SQL[] = [];
+    if (type) conditions.push(eq(userSubjects.type, normalizeMediaType(type)));
     if (status && STATUSES.includes(status as (typeof STATUSES)[number])) conditions.push(eq(userSubjects.status, status));
     if (collection) conditions.push(eq(userSubjects.collection, collection));
     if (tag) conditions.push(or(like(userSubjects.tags, `%${tag.slice(0, 80)}%`), like(userSubjects.characterTags, `%${tag.slice(0, 80)}%`))!);
     if (query) {
       conditions.push(or(like(userSubjects.title, `%${query.slice(0, 80)}%`), like(userSubjects.jp, `%${query.slice(0, 80)}%`), like(userSubjects.tags, `%${query.slice(0, 80)}%`), like(userSubjects.characterTags, `%${query.slice(0, 80)}%`), like(userSubjects.author, `%${query.slice(0, 80)}%`), like(userSubjects.pixivPid, `%${query.slice(0, 80)}%`), like(userSubjects.musicAlbum, `%${query.slice(0, 80)}%`), like(userSubjects.musicArtist, `%${query.slice(0, 80)}%`), like(userSubjects.lyricist, `%${query.slice(0, 80)}%`), like(userSubjects.composer, `%${query.slice(0, 80)}%`))!);
     }
-    const db = getDb();
-    const rows = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt));
-    const storageMap = await mediaStorageLinksByMediaIds(db, key, rows.map((row) => row.id));
-    const subjects = await Promise.all(rows.map((row) => presentBrowserSubject(row, storageMap.get(row.id))));
-    return Response.json({ subjects, stats: { count: subjects.length, active: subjects.filter((item) => item.status === "watching").length } }, { headers: { "cache-control": "no-store" } });
+    const { subjects, d1Ms } = await readBrowserSubjects(getDb(), key, id === null ? undefined : Number(id), conditions);
+    const headers = new Headers({ "cache-control": "no-store" });
+    if (d1Ms !== null) headers.set("Server-Timing", `d1;dur=${d1Ms.toFixed(1)}`);
+    return Response.json({ subjects, stats: { count: subjects.length, active: subjects.filter((item) => item.status === "watching").length } }, { headers });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "读取媒体记录失败" }, { status: 500 });
   }
@@ -285,10 +301,8 @@ export async function POST(request: Request) {
       }
       await writeMediaSnapshot(db, key, requestedId, existing.snapshot, writes);
       await cleanupDeletedGalleryAssets(db, key, unusedUrls);
-      const [saved] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key))).limit(1);
-      if (!saved) throw new MediaConflictError();
-      const storageMap = await mediaStorageLinksByMediaIds(db, key, [requestedId]);
-      return Response.json({ ok: true, subject: await presentBrowserSubject(saved, storageMap.get(requestedId)) }, { headers: { "cache-control": "no-store" } });
+      const subject = await readSavedSubject(db, key, requestedId);
+      return Response.json({ ok: true, subject }, { headers: { "cache-control": "no-store" } });
     }
     // A stable browser key makes a lost response safe to retry. Older clients
     // without a key remain compatible; a provided invalid key must fail closed.
@@ -316,10 +330,7 @@ export async function POST(request: Request) {
       if (body.images !== undefined) await syncGalleryImages(db, key, created.id, body.images);
       else if (created.thumbnail) await appendGalleryImage(db, key, created.id, { thumbnail: created.thumbnail, isCover: true });
     }
-    const [saved] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, created.id), eq(userSubjects.userKey, key))).limit(1);
-    if (!saved) throw new MediaConflictError();
-    const storageMap = await mediaStorageLinksByMediaIds(db, key, [created.id]);
-    const payload = { ok: true, subject: await presentBrowserSubject(saved, storageMap.get(created.id)) };
+    const payload = { ok: true, subject: await readSavedSubject(db, key, created.id) };
     if (createOperationId !== null) await finishAgentOperation(createOperationId, 201, payload);
     return Response.json(payload, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (error) {

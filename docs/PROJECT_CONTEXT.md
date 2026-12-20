@@ -36,7 +36,8 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 整体外观和主题 | `app/globals.css`、`app/layout.tsx` |
 | 媒体网格/列表、统计 | `app/components/tracker/media-library.tsx`、`collection-summary.tsx` |
 | 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
-| 媒体添加、详情、画廊图片管理、存储关联、日历 | `app/components/tracker/media-modals.tsx` |
+| 媒体添加、详情、画廊图片管理、存储关联、画廊与视频子分类 | `app/components/tracker/media-modals.tsx` |
+| 放送预览与日历 | `app/components/tracker/media-library.tsx`、`media-modals.tsx` 共用 `common.tsx` 的 `CalendarPoster` 和 `app/lib/calendar-tracking.ts` 的 `calendarEntries` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
 | 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方直接显示登录会话，列表在卡片内滚动） |
@@ -49,11 +50,13 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 
 收藏状态：`watching`、`wish`、`finished`、`library`、`dropped`。前六类有收藏进度；音乐、画廊、视频作为独立资产展示。画廊最多 60 张展示图片，媒体最多 12 个存储关联。
 
+画廊与视频共用 `SubtypeModal`。`app/lib/constants.ts` 统一校验子分类 ID 和名称，分别保留两种保存规则。画廊在内置分类上覆盖名称，视频使用已保存的顺序和删除结果，空配置恢复默认值。
+
 画廊仅显示图片墙，按图片分页，不再读取旧布局偏好。无图条目保留编辑入口，连续看图跳过无图条目。详情跟随当前图片切换，组内缩略图可跨分页跳转。选择任一图片按作品 ID 选中整组，批量删除仍作用于整件作品。全部媒体混排仍使用通用卡片。
 
 大图浏览器在详情区域内嵌套作品编辑层，复用 DetailDrawer、最新版本读取和保存冲突检查。保存后只更新当前组，按图片地址恢复所选图片。画廊新增与编辑不提供封面定位。媒体表没有独立创建时间，「最新添加」和「最早添加」按 user_subjects 自增 ID 排序，避免编辑资料改变入库顺序。
 
-主页面先恢复 localStorage 缓存，然后并行加载服务端偏好、媒体和设备；服务端成功响应具有最终优先级。偏好以约 450ms 防抖保存，媒体保存按本地条目排队并映射服务端 ID。排查“保存后回退”“刷新才显示”“Agent 写了但页面没变”时，需要同时检查服务端结果、页面内存及缓存；当前未发现媒体自动轮询或针对 OpenClaw 的实时推送。
+主页面先并行请求媒体、偏好、设备和放送计划，等待响应时恢复 localStorage 缓存。各接口独立更新界面，服务端成功响应具有最终优先级。偏好以约 450ms 防抖保存，媒体保存按本地条目排队并映射服务端 ID。排查“保存后回退”“刷新才显示”“Agent 写了但页面没变”时，需要同时检查服务端结果、页面内存及缓存；当前未发现媒体自动轮询或针对 OpenClaw 的实时推送。
 
 ## 4. 数据模型
 
@@ -61,7 +64,7 @@ Schema：`db/schema.ts`；SQL 迁移：`drizzle/0000` 至 `0027`。
 
 | 表 | 用途 |
 | --- | --- |
-| `user_state` | 合集与排序偏好、分类名称、同步字段开关、头像、颜色、字体、背景版本等 |
+| `user_state` | 合集与排序偏好、分类名称、同步字段开关、头像、颜色、字体、背景版本、背景构图等 |
 | `user_subjects` | 媒体主记录、外部来源、进度/评分/标签及 JSON metadata |
 | `user_subject_images` | 画廊多图、排序、封面标记、图片 hash；关联媒体表 |
 | `media_storage_links` | 媒体的一对多网盘/归档地址，关联媒体表 |
@@ -95,7 +98,7 @@ Schema：`db/schema.ts`；SQL 迁移：`drizzle/0000` 至 `0027`。
 
 来源：动画/音乐用 Bangumi；游戏用 Bangumi/VNDB；漫画用 Bangumi/AniList/MangaDex；书籍用 Bangumi/AniList/NDL/Google Books/Open Library；电影/电视剧用 TMDB。放送日历有 Bangumi、AniList、AnimeSchedule 和自定义数据，与媒体目录搜索分开。Tokyo 是放送时间计算的主要时区，主界面时钟显示北京时间。
 
-`media-storage-link-batches.ts` 与 `gallery-image-batches.ts` 分批读取，避免 D1 参数上限；当前存储关联批大小是 90，相关回归测试还验证顺序执行和异常传播。
+浏览器读取完整收藏库或指定 ID 时，媒体快照与同用户的存储关联在一个 D1 批次内读取。其他筛选查询按匹配的媒体 ID 分批读取关联，每批最多 90 个 ID。分批逻辑见 `media-storage-link-batches.ts` 和 `gallery-image-batches.ts`，测试覆盖顺序执行和异常传播。
 
 ## 6. OpenClaw 契约
 
@@ -290,3 +293,10 @@ npx wrangler deploy --config wrangler.jsonc
 - `app/lib/music-shelves.ts` 对完整筛选结果按歌手、专辑或年份分组排序，再按每页 60 首截取。跨页分组显示组内总数，批量全选覆盖全部筛选结果。
 - 首页放送预览只计算所选星期前 5 条的追更状态。媒体和藏品概览随数据更新，切换到音乐时才计算歌手、专辑、作词和评分统计。
 - OpenList 本地测试分别模拟定时快照日期和心跳时间，覆盖过期心跳、恢复在线及第 5 天生成新任务。生产备份行为不变。
+
+## 2026-12-20 首页加载与背景图片
+
+- 部署前应用 `0029_background_and_library.sql`。新索引 `user_subjects_user_updated_idx(user_key, updated_at)` 替代原来的单列用户索引。`media-revisions.ts` 从单份快照解析媒体与有序图片，版本校验仍使用原始快照字节。详情与保存回读共用列表读取逻辑。已登录的浏览器可通过 `/api/media` 的 `Server-Timing` 读取完整批次的 `d1` 耗时，包含 Worker 到 D1 的往返与结果读取。按筛选结果分批读取关联时不报告该值。
+- `/api/state` 仅查询白名单中的偏好列。未筛选的藏品列表复用查询结果统计，放送计划与用户动画资料合并为一次 D1 批量请求。浏览器每次鉴权仍联查当前会话与管理员账户，距上次活动记录不足 60 秒时跳过时间戳写入，过期和撤销即时检查。
+- 首页只在搜索时创建全文匹配用的字符串。画廊、账号安全面板、MCP 连接器和背景编辑器按需加载。`background-settings.tsx` 复用封面构图编辑器，预览比例跟随固定背景层。`user_state.background_transform_json` 保存缩放、横纵偏移、水平和垂直镜像，原图保持不变。
+- `tests/media-conflicts.test.mjs` 验证索引、筛选、完整列表与单条读取的一致性及归属隔离。`tests/preferences-sync.test.mjs` 覆盖偏好部分更新、构图边界和会话活动时间。`tests/site-backup-data.test.mjs` 验证新旧备份恢复。

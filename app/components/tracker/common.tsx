@@ -2,8 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import { scoreLabels } from "../../lib/tracker-data";
+import { highResCoverUrl } from "../../lib/client-api";
+import type { CalendarEntry } from "../../lib/tracker-types";
+import { CoverImage } from "./cover-position-editor";
 
-export { CoverImage, CoverPositionEditor } from "./cover-position-editor";
+export { CoverImage };
+export { CoverPositionEditor } from "./cover-position-editor";
+
+export function CalendarPoster({ item }: { item: CalendarEntry }) {
+  const src = item.coverUrl || highResCoverUrl(item.coverQuery);
+  return <CoverImage key={src} className="calendar-poster" src={src} alt={`${item.title}封面`} placeholder={item.title.slice(0, 1)} />;
+}
 
 export function Rating({ score = 0, onRate }: { score?: number; onRate: (score: number) => void }) {
   const [hover, setHover] = useState(0);
@@ -14,7 +23,7 @@ export function Rating({ score = 0, onRate }: { score?: number; onRate: (score: 
   </div>;
 }
 
-export type RoundedSelectOption<T extends string | number> = { value: T; label: string };
+type RoundedSelectOption<T extends string | number> = { value: T; label: string };
 
 export function RoundedSelect<T extends string | number>({ value, options, onChange, ariaLabel, className = "", closeOnScroll = true }: { closeOnScroll?: boolean; value: T; options: RoundedSelectOption<T>[]; onChange: (value: T) => void; ariaLabel: string; className?: string }) {
   const [open, setOpen] = useState(false);

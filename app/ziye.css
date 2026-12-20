@@ -36,6 +36,7 @@ html[data-theme="ziye"] {
   background: var(--canvas);
 }
 [data-theme="ziye"] .theme-yuehua {
+  --background-veil: #302b3cbe;
   --ink: #faf8ff; --muted: #e0dce9; --soft: #cbc5d6;
   --line: #645e71; --line-strong: #898196;
   --primary-strong: color-mix(in srgb, var(--primary) 12%, #e6d9fa);
@@ -56,13 +57,12 @@ html[data-theme="ziye"] {
   background: var(--night-sky);
 
   & .auth-page { background: var(--night-sky); }
-  & .custom-background::after { background: #302b3cbe; }
   & :is(.topbar, .mobile-nav, .collection-summary, .schedule-panel, .anime-card, .device-card, .music-record) {
     background: var(--glass); border-color: var(--glass-border); box-shadow: var(--glass-shadow);
   }
   & :is(.topbar, .mobile-nav) { background: #36323fee; }
   & :is(.anime-card, .device-card, .music-record):is(:hover, .batch-selected) { border-color: var(--control-selected-border); }
-  & :is(.overview-copy h1, .week-strip button.active, .week-strip button.active small, .settings-label,
+  & :is(.overview-copy h1, .week-strip button.active, .week-strip button.active small,
     .detail-summary, .detail-form label, .form-grid label, .add-modal > label, .collection-modal > label) { color: var(--ink); }
   & :is(.library-search, .desktop-nav, .mobile-view-tabs, .status-tabs, .view-toggle, .week-strip,
     .yuehua-segments, .calendar-tabs, .calendar-source-tabs, .subcategory-tabs, .media-type-picker, .bangumi-sync-direction) {
@@ -73,19 +73,19 @@ html[data-theme="ziye"] {
     background: var(--selection); box-shadow: var(--glint); border-color: var(--control-selected-border);
   }
   & .yuehua-sliding > button.active { background: transparent; box-shadow: none; border-color: transparent; }
-  & :is(.collection-controls, .collection-row, .tag-library, .sort-filter-bar, .settings-section, .detail-divider,
+  & :is(.collection-controls, .collection-row, .tag-library, .sort-filter-bar, .detail-divider,
     .detail-source, .modal-title, .calendar-day-title, .session-row, .connection-row, .calendar-list-row) { border-color: var(--line); }
   & :is(.new-collection, .collection-menu-button, .cover-position-heading button, .tag-manage-trigger, .tag-library-chips button, .batch-select-trigger,
     .sort-filter-bar label, .status-more, .library-tools select, .sort-filter-bar select, .rating, .card-actions .square,
     .anime-list-actions .square, .device-chips button, .device-status-select, .sync-type-options button, .source-sync-toggle,
-    .save-notices button, .receipt-button, .file-picker, .sync-menu .manage) {
+    .save-notices button, .receipt-button, .file-picker) {
     background: var(--control-surface); border-color: var(--control-border); color: var(--ink); box-shadow: var(--glint);
   }
   & :is(.calendar-list-row.followed, .calendar-list-row:hover, .lookup-results > button:hover, .sync-menu > button:hover,
     .all-status:hover, .device-category-tabs button:hover, .media-tabs button:hover, .collection-chips button:hover,
     .status-tabs button:hover, .view-toggle button:hover, .rounded-select-menu button:hover) { background: var(--tint); }
-  & :is(.overlay, .settings-secondary-overlay, .security-overlay, .calendar-overlay, .detail-overlay) { background: #1c1a2499; }
-  & :is(.settings-sheet, .calendar-modal, .security-modal, .sync-menu, .rounded-select-menu, .auth-card,
+  & :is(.overlay, .settings-secondary-overlay, .calendar-overlay, .detail-overlay) { background: #1c1a2499; }
+  & :is(.settings-sheet, .calendar-modal, .sync-menu, .rounded-select-menu, .auth-card,
     .modal-card, .detail-drawer, .detail-drawer:has(.detail-content[data-media-type="visual"])) {
     background: var(--glass-panel); box-shadow: var(--glass-shadow), 0 24px 70px #211e2766;
   }
@@ -105,7 +105,7 @@ html[data-theme="ziye"] {
   & .batch-delete-button { background: var(--danger-surface); border-color: var(--danger-border); }
   & :is(.anime-list-row, .device-list-row, .schedule-row.current, .calendar-empty) { background: var(--glass-inset); }
   & :is(.media-tabs button i, .unified-library-tabs .media-mode-button > i, .device-category-tabs button i,
-    .media-badge, .next-episode, .connection-row > i, .sync-type-options button i, .calendar-list-row.followed > button) {
+    .media-badge, .next-episode, .connection-row > i, .sync-type-options button i) {
     background: var(--tint); color: var(--primary-strong);
   }
   & :is(.unified-library-tabs .media-mode-button.active, .media-tabs button.active, .device-category-tabs button.active) > i {

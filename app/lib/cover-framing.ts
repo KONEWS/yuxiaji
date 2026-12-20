@@ -60,3 +60,19 @@ export function moveCover(size: CoverDimensions, fit: CoverFit, framing: CoverFr
     coverOffsetY: clampCoverOffset(nextY * 100 / Math.max(size.frameHeight, old.height * ratio)),
   };
 }
+
+export const defaultBackgroundTransform = {
+  coverZoom: 100, coverOffsetX: 0, coverOffsetY: 0, mirrorX: false, mirrorY: false,
+};
+export type BackgroundTransform = typeof defaultBackgroundTransform;
+
+export function normalizeBackgroundTransform(value: unknown): BackgroundTransform {
+  const fields = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    coverZoom: clampCoverZoom(typeof fields.coverZoom === "number" ? fields.coverZoom : 100),
+    coverOffsetX: clampCoverOffset(typeof fields.coverOffsetX === "number" ? fields.coverOffsetX : 0),
+    coverOffsetY: clampCoverOffset(typeof fields.coverOffsetY === "number" ? fields.coverOffsetY : 0),
+    mirrorX: fields.mirrorX === true,
+    mirrorY: fields.mirrorY === true,
+  };
+}

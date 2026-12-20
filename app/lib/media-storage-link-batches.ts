@@ -34,7 +34,9 @@ export function groupStorageLinkRows<Row extends StorageLinkOrderRow, Presented>
     || left.id - right.id
   ));
   for (const row of sorted) {
-    grouped.set(row.mediaId, [...(grouped.get(row.mediaId) || []), present(row)]);
+    const group = grouped.get(row.mediaId);
+    if (group) group.push(present(row));
+    else grouped.set(row.mediaId, [present(row)]);
   }
   return grouped;
 }

@@ -1,5 +1,7 @@
 import type { MediaMetadata } from "./constants";
-import type { Anime, CalendarEntry } from "./tracker-types";
+import type { AiringSchedule, Anime, CalendarDay, CalendarEntry } from "./tracker-types";
+// @ts-expect-error Node's native TypeScript tests require the explicit extension.
+import { formatWeekday, isLongRunningSchedule } from "./anime-airing-time.ts";
 
 type CalendarIdentity = Pick<CalendarEntry, "source" | "subjectId" | "sourceIds" | "title" | "jp">;
 type CollectionIdentity = Pick<Anime, "source" | "subjectId" | "metadata" | "title" | "jp" | "tags" | "mediaType">;
@@ -34,6 +36,33 @@ export function calendarEntryMatches(item: CollectionIdentity, entry: CalendarId
 
 export function isTrackedCalendarEntry(entry: CalendarIdentity, anime: readonly CollectionIdentity[]) {
   return anime.some((item) => item.metadata?.calendarTracking !== false && calendarEntryMatches(item, entry));
+}
+
+/** Both calendar views use the same identity and cover. Stop before matching off-screen entries. */
+export function calendarEntries(schedules: AiringSchedule[], anime: readonly CollectionIdentity[], day: CalendarDay, limit = Infinity) {
+  const rows: (CalendarEntry & { schedule: AiringSchedule })[] = [];
+  for (const schedule of schedules) {
+    if (rows.length >= limit) break;
+    const weekday = formatWeekday(schedule.weekday);
+    if (!weekday || (day !== "all" && day !== weekday)) continue;
+
+    const { title, jpTitle: jp, subjectId, source, metadata, airTime, nextEpisode } = schedule;
+    const images = metadata?.images as Record<string, unknown> | undefined;
+    const image = images?.large || images?.common || images?.medium;
+    const sourceIds = metadata?.sourceIds && typeof metadata.sourceIds === "object"
+      ? Object.fromEntries(Object.entries(metadata.sourceIds).map(([key, value]) => [key, String(value)]))
+      : undefined;
+    const identity = { title, jp, subjectId, source, sourceIds };
+    rows.push({
+      ...identity, schedule, day: weekday,
+      coverQuery: jp || title,
+      coverUrl: typeof image === "string" ? image.replace(/^http:\/\//i, "https://") : undefined,
+      meta: `${airTime || "时间待定"} · 下一集 ${nextEpisode ?? "待定"}`,
+      followed: isTrackedCalendarEntry(identity, anime),
+      long: isLongRunningSchedule(metadata, nextEpisode),
+    });
+  }
+  return rows;
 }
 
 /** Toggle only calendar participation, retaining notes, progress and assets. */

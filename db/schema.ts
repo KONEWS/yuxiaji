@@ -28,6 +28,7 @@ export const userState = sqliteTable("user_state", {
   font: text("font").notNull().default("modern"),
   softness: integer("softness").notNull().default(72),
   backgroundVersion: integer("background_version").notNull().default(0),
+  backgroundTransformJson: text("background_transform_json").notNull().default("{}"),
   primaryColor: text("primary_color").notNull().default("#66CCFF"),
   accentColor: text("accent_color").notNull().default("#8B8CD8"),
   titleMode: text("title_mode").notNull().default("cn"),
@@ -87,7 +88,7 @@ export const userSubjects = sqliteTable(
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [
-    index("user_subjects_user_key_idx").on(table.userKey),
+    index("user_subjects_user_updated_idx").on(table.userKey, table.updatedAt),
     index("user_subjects_user_type_idx").on(table.userKey, table.type),
   ],
 );
