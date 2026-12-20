@@ -220,11 +220,132 @@ async function galleryUpload(bytes, key, galleryId, token = "test-nova-token", f
   form.set("idempotencyKey", key);
   if (galleryId) form.set("galleryId", String(galleryId));
   for (const [name, value] of Object.entries(extra)) form.set(name, String(value));
+  return postGalleryForm(form, token);
+}
+
+async function postGalleryForm(form, token = "test-nova-token", query = "") {
   const request = new Request("http://localhost/api/agent/gallery/upload", { method: "POST", body: form });
-  const response = await fetchLocal("/api/agent/gallery/upload", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": request.headers.get("content-type") }, body: await request.arrayBuffer() });
+  const response = await fetchLocal("/api/agent/gallery/upload" + query, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": request.headers.get("content-type") }, body: await request.arrayBuffer() });
   return { response, body: await response.json() };
 }
 const webpBytes = new Uint8Array([0x52,0x49,0x46,0x46,12,0,0,0,0x57,0x45,0x42,0x50,0x56,0x50,0x38,0x20]);
+
+// Real, transparent 8x4 and 4x2 static WebPs (VP8X + ALPH + VP8).
+const displayBytes = Buffer.from("UklGRmAAAABXRUJQVlA4WAoAAAAQAAAABwAAAwAAQUxQSAoAAAABB9DMiAhERP8DVlA4IDAAAADwAQCdASoIAAQAAUAiJaACdLoB+AAEyAAA/pcX/yU1/jblq/++BPvAn3gT/bYAAAA=", "base64");
+const previewBytes = Buffer.from("UklGRl4AAABXRUJQVlA4WAoAAAAQAAAAAwAAAQAAQUxQSAkAAAAAmZmZmZmZmZkAVlA4IC4AAADwAQCdASoEAAIAAgAwJaACdLoB+AAFQIAA/m8f9T6rnr9/9nd+nd+nd/e+AAAA", "base64");
+const webp = bytes => new Blob([bytes], { type: "image/webp" });
+const transformCount = async () => (await (await fetchLocal("/__test/image-downloads")).json()).transforms;
+const assetList = async () => (await fetchLocal("/__test/assets")).json();
+const readAsset = async path => Buffer.from(await (await fetchLocal(path, { headers: { cookie: adminCookie } })).arrayBuffer());
+
+function preparedForm(key, galleryId, source = "prepared source") {
+  const form = new FormData();
+  form.set("idempotencyKey", key);
+  if (galleryId) form.set("galleryId", String(galleryId));
+  form.set("uploadMode", "prepared-v1");
+  form.set("sourceSha256", createHash("sha256").update(source).digest("hex"));
+  form.set("display", webp(displayBytes), "display.webp");
+  form.set("wallPreview", webp(previewBytes), "preview.webp");
+  return form;
+}
+
+test("only the legacy upload requires the Images binding", async () => {
+  const prepared = preparedForm("prepared-no-images", null, "binding test");
+  const legacy = new FormData();
+  legacy.set("image", webp(displayBytes));
+  legacy.set("idempotencyKey", "legacy-no-images");
+  const post = form => postGalleryForm(form, "test-nova-token", "?withoutImages");
+  assert.equal((await post(prepared)).response.status, 201);
+  const unavailable = await post(legacy);
+  assert.equal(unavailable.response.status, 503);
+  assert.equal(unavailable.body.retryable, true);
+});
+
+test("prepared gallery stores both WebPs verbatim and binds replay to both files without Images", async () => {
+  const count = await transformCount();
+  const form = preparedForm("prepared-standalone");
+  const first = await postGalleryForm(form);
+  assert.equal(first.response.status, 201);
+  assert.equal(first.body.uploadMode, "prepared-v1");
+  assert.equal(first.body.imageHash, form.get("sourceSha256"));
+  assert.deepEqual(await readAsset(first.body.thumbnailUrl), displayBytes);
+  assert.deepEqual(await readAsset(first.body.thumbnailUrl + "&preview=wall"), previewBytes);
+  const replay = await postGalleryForm(form);
+  assert.equal(replay.response.headers.get("x-idempotent-replay"), "true");
+  assert.deepEqual(replay.body, first.body);
+  for (const [name, encoded] of [["display", "UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA="], ["wallPreview", "UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQ1UZ0t/+BiOh/AAA="]]) {
+    const changed = preparedForm("prepared-standalone");
+    changed.set(name, webp(Buffer.from(encoded, "base64")));
+    assert.equal((await postGalleryForm(changed)).body.code, "idempotency_conflict");
+  }
+  assert.equal(await transformCount(), count);
+});
+
+test("prepared attachments fall back to display, repair missing assets and deduplicate across Agent versions", async () => {
+  const gallery = successful(await call("create_media", { type: "visual", title: "Prepared images", idempotencyKey: "prepared-create" })).media;
+  const original = new Uint8Array([...webpBytes, 87]);
+  const count = await transformCount();
+  const upload = key => postGalleryForm(preparedForm(key, gallery.id, original));
+  const first = await upload("prepared-first");
+  assert.equal(first.response.status, 201);
+  assert.equal(first.body.galleryImage.width, 8);
+  assert.equal(first.body.galleryImage.height, 4);
+  const { objectKey, thumbnailUrl } = first.body;
+  const keys = await assetList();
+  await jsonRequest("/__test/delete-asset", { key: objectKey + ".wall-v1.webp" });
+  const fallback = await fetchLocal("/__test/wall?key=" + encodeURIComponent(objectKey));
+  assert.match(fallback.headers.get("cache-control"), /no-store/);
+  assert.deepEqual(Buffer.from(await fallback.arrayBuffer()), displayBytes);
+  assert.deepEqual(await readAsset(thumbnailUrl + "&preview=wall"), displayBytes);
+  assert.ok(!(await assetList()).includes(objectKey + ".wall-v1.webp"));
+  const duplicate = await upload("prepared-preview-repair");
+  assert.equal(duplicate.response.status, 200);
+  assert.equal(duplicate.body.skipped, true);
+  assert.deepEqual(await readAsset(thumbnailUrl + "&preview=wall"), previewBytes);
+  await jsonRequest("/__test/delete-asset", { key: objectKey });
+  const repaired = await upload("prepared-display-repair");
+  assert.equal(repaired.body.restored, true);
+  assert.equal(repaired.body.thumbnailUrl, thumbnailUrl);
+  assert.equal(repaired.body.images.length, 1);
+  assert.deepEqual(await readAsset(thumbnailUrl), displayBytes);
+  assert.deepEqual(await assetList(), keys);
+  const legacy = await galleryUpload(original, "legacy-after-prepared", gallery.id, "test-hikari-token");
+  assert.equal(legacy.body.skipped, true);
+  assert.equal(legacy.body.thumbnailUrl, thumbnailUrl);
+  assert.equal(await transformCount(), count);
+
+  const other = new Uint8Array([...webpBytes, 88]);
+  const old = await galleryUpload(other, "legacy-before-prepared", gallery.id);
+  assert.equal(old.response.status, 201);
+  assert.equal(await transformCount(), count + 2);
+  const repeat = await postGalleryForm(preparedForm("prepared-after-legacy", gallery.id, other), "test-codex-token");
+  assert.equal(repeat.body.skipped, true);
+  assert.equal(repeat.body.thumbnailUrl, old.body.thumbnailUrl);
+  assert.equal(await transformCount(), count + 2);
+});
+
+test("invalid prepared uploads never fall back to Images or write files", async () => {
+  const keys = await assetList();
+  const count = await transformCount();
+  const invalid = [
+    ["uploadMode", null, 400], ["uploadMode", "unknown", 400], ["image", webp(displayBytes), 400],
+    ["display", null, 400], ["sourceSha256", "invalid", 400], ["wallPreview", null, 400],
+    ["wallPreview", new Blob([previewBytes], { type: "image/png" }), 415],
+    ["display", webp(webpBytes), 422], ["wallPreview", webp(previewBytes.subarray(0, 31)), 422],
+    ["display", webp(Buffer.from("UklGRiQAAABXRUJQVlA4TBcAAAAvQAYAAAdQ1UZ0t/8BICH8P69G9D89AAA=", "base64")), 422],
+    ["wallPreview", webp(Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvA8AAAAdQ1UZ0t/+BiOh/AAA=", "base64")), 422],
+    ["display", webp(Buffer.alloc(5 * 1024 * 1024 + 1)), 413], ["wallPreview", webp(Buffer.alloc(1024 * 1024 + 1)), 413],
+  ];
+  for (const [name, value, status] of invalid) {
+    const form = preparedForm("prepared-rejected");
+    if (value === null) form.delete(name);
+    else form.set(name, value);
+    assert.equal((await postGalleryForm(form)).response.status, status, name);
+  }
+  assert.equal((await postGalleryForm(preparedForm("prepared-rejected"), "invalid")).response.status, 401);
+  assert.deepEqual(await assetList(), keys);
+  assert.equal(await transformCount(), count);
+});
 
 test("Nova, Hikari, Codex and ChatGPT share exact-file warnings while separate records keep independent assets", async () => {
   const gallery = successful(await call("create_media", { type: "visual", title: "Agent duplicate gallery", idempotencyKey: "duplicate-gallery-create" })).media;
