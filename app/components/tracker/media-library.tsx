@@ -183,7 +183,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
         if (!controller.signal.aborted) setGalleryModule(module);
       }).catch(() => { /* A direct visit can still use the lazy loader. */ });
       const { wall } = galleryCollection(newest.slice(0, COLLECTION_PAGE_SIZE * 2 + 1), props.titleMode);
-      void prepareWall(wall.slice(0, galleryPageStarts(wall)[2]), controller.signal, true);
+      void prepareWall(wall.slice(0, galleryPageStarts(wall)[2]), controller.signal, "near");
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [isGallery, props.anime, props.titleMode]);
