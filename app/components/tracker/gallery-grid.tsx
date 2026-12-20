@@ -45,7 +45,7 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
     const ratio = measured.get(src) || (image?.width && image.height ? image.width / image.height : 1);
     return Math.max(.4, Math.min(3, ratio));
   }), width, gap);
-  const pager = <CollectionPager compact range={range} total={total} go={go} />;
+  const pager = <CollectionPager numberSlots={width < 600 ? 7 : 9} range={range} total={total} go={go} />;
   return <>
     <div ref={anchor} tabIndex={-1} className="collection-page-anchor" />
     {pager}
