@@ -11,7 +11,7 @@
 
 ## 实现边界
 
-- 当前使用 Vinext + Vite + React 的 App Router，运行在 Cloudflare Workers，数据存储是 D1 + Drizzle，展示图片在 R2，Agent 图片转换依赖 Images。
+- 当前使用 Vinext + Vite + React 的 App Router，运行在 Cloudflare Workers，数据存储是 D1 + Drizzle，展示图片在 R2。画廊 `prepared-v1` 接收 Agent 生成的双 WebP，`legacy` 由 Images 转换原图。
 - 网站是单管理员应用。浏览器 Session/CSRF 与 Agent Token 认证分离；保留 `worker/index.ts` 对 Agent 路径的隔离。
 - Agent 为 Nova/Hikari/Codex，权限见 `app/lib/agent-auth.ts`。Codex 使用独立 `YUEXIAJI_CODEX_TOKEN`，权限与 Nova 相同，包括删除、设备管理和标签管理，不替换现有 Token；Hikari 保留原有受限权限。写操作的幂等与审计见 `app/lib/agent-operations.ts`。
 - 普通 ChatGPT 的内容连接走 `/mcp` 和独立 OAuth；内部 `chatgpt` 身份只由授权后的服务端 Request 对象创建，没有公开 Agent Token 或 Header 入口。它默认只能读取、新增、编辑内容；单独授予 `content:delete` 后才可通过白名单工具删除单条媒体、藏品或存储关联。删除必须校验精确 ID、预期标题/名称及确认参数，保留操作审计。仍禁用批量同步、源码、部署与账户工具。保留 `mcp-content-tools.ts` 的字段白名单，不能开放媒体类型转换或 `images` 全量替换。
@@ -22,13 +22,13 @@
 
 ## 验证
 
-- 使用现有 npm 锁文件和脚本。Node 要求 `>=22.13.0`。
+- 使用现有 npm 锁文件和脚本。Wrangler 和 Miniflare 要求 Node `>=22.19.0`。
 - GitHub Actions 使用 Node `22.22.2`，运行 `npm ci`、`npm run check`、`npm test`；`npm test` 包含构建，不必重复构建。部署使用同次运行已测试的产物。
 - 常规检查：`npx tsc --noEmit`、`npm run lint`。
 - 存储关联/画廊分批查询检查：`npm run test:storage`。
 - Agent 番剧排期代理检查：`node --test tests/airing-api.test.mjs`。
-- `npm test` 会先构建，再运行全部 14 个测试文件（含本地 Worker 登录页、存储、MCP/OAuth、保存冲突等）；`npm run build` 使用 `scripts/build-verified.mjs`。
-- Vinext 会先按 progressive-action 上限解析 multipart API POST。`next.config.ts` 的 21 MiB 上限为画廊 20 MiB 文件加表单开销留空间；不能直接删除此配置，否则大图会在进入上传路由前返回 413。编译后 Worker 测试覆盖此边界。
-- Schema 变化需生成并审阅新迁移。部署不会自动应用 D1 迁移；远端迁移、生产部署和 OpenClaw 主机操作按当前用户请求执行，不能把本地检查当作线上验证。
+- `npm test` 先构建，再运行 `package.json` 中列出的全部测试，包括本地 Worker、存储、MCP/OAuth 和保存冲突。`npm run build` 通过 `scripts/build-verified.mjs` 调用 Vite 和 Vinext 插件。
+- 保留 `next.config.ts` 的 21 MiB 上限，为 20 MiB 原图及表单开销留出空间。`worker/index.ts` 同时检查画廊上传声明的长度和无长度请求实际收到的字节。两条路径都要用编译后的 Worker 验证。
+- Schema 变化需生成并审阅新迁移。单独运行 Wrangler 部署命令不会应用 D1 迁移，`npm run deploy:built` 会先应用迁移。远端迁移、生产部署和 OpenClaw 主机操作按当前用户请求执行，不能把本地检查当作线上验证。
 - 用户指定的网站更新命令顺序：`npx wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc`；`npx wrangler d1 execute yuexiaji-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;" --config wrangler.jsonc`；`npx wrangler deploy --config wrangler.jsonc`。部署前完成对应构建与检查，按 schema 变化核对具体列；列出表名不能代替字段与 API 回读验证。
 - `npm run deploy:built` 封装上述三步，并在发布后只读验证 MCP OAuth 表字段和线上协议边界；`npm run deploy` 先检查、构建和测试再执行。该线上验证不创建授权、不读写收藏。本地生产部署与 GitHub Actions 部署只选择一个入口，避免重复发布；已推送 `master` 时优先等待对应 Actions 结果。

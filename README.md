@@ -81,7 +81,7 @@
 
 ## 运行环境
 
-- Node.js `>=22.13.0`
+- Node.js `>=22.19.0`，建议与 GitHub Actions 一致，使用 `22.22.2`
 - Cloudflare Workers、D1、R2 和 Images
 - Linux CI 安装脚本额外需要 `flock`、`curl` 和 GNU `timeout`
 
