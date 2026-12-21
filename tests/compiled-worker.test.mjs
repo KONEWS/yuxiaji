@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { Miniflare } from "miniflare";
@@ -29,17 +30,25 @@ function compiledWorker(bindings) {
   });
 }
 
-test("the Worker rejects an oversized multipart gallery request before authentication", async t => {
+test("a declared oversized gallery upload is rejected without waiting for its body", async t => {
   const worker = compiledWorker({});
   t.after(() => worker.dispose());
-  const response = await worker.dispatchFetch(endpoint, {
-    method: "POST",
-    headers: { "content-type": "multipart/form-data; boundary=oversize" },
-    body: new Uint8Array(21 * 1024 * 1024 + 1),
+  const url = new URL(new URL(endpoint).pathname, await worker.ready);
+  const response = await new Promise((resolve, reject) => {
+    const req = httpRequest(url, {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=oversize", "content-length": 21 * 1024 * 1024 + 1, connection: "close" },
+    }, resolve);
+    req.on("error", reject);
+    req.setTimeout(5000, () => req.destroy(new Error("Worker waited for an oversized body")));
+    t.after(() => req.destroy());
+    req.flushHeaders();
   });
-  assert.equal(response.status, 413);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.equal((await response.json()).code, "upload_too_large");
+  let json = "";
+  for await (const chunk of response.setEncoding("utf8")) json += chunk;
+  assert.equal(response.statusCode, 413);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(JSON.parse(json).code, "upload_too_large");
 });
 
 async function post(worker, token, key, gallery, source) {
