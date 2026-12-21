@@ -260,6 +260,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .anime-list-subtitle { min-width: 0; overflow: hidden; flex: 0 1 auto; color: var(--soft); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .anime-list-tags { min-width: 0; display: inline-flex; flex: 0 1 auto; gap: 4px; overflow: hidden; }
 .anime-list-tags span { color: #41758b; font-size: 8px; white-space: nowrap; }
+.anime-list-main.gallery-list-main { grid-column: span 2; }
 .anime-list-score b { font-size: 16px; line-height: 1; }
 .anime-list-progress { justify-items: start; }
 .anime-list-progress b { color: var(--ink); font-size: 11px; }

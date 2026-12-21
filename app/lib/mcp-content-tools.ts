@@ -139,8 +139,8 @@ export const MCP_CONTENT_TOOLS = [
     q: text(80), type: enumeration(MEDIA_TYPES), status: enumeration(MEDIA_STATUSES), collection: text(120), tag: text(80), ...paginationFields,
   })),
   defineTool("get_media", "读取媒体条目", "Read one media record by its internal Yuexiaji ID, including content metadata, gallery image references and storage links.", schema({ id: idField }, ["id"])),
-  defineTool("create_media", "新增媒体收藏", "Create one of the nine supported collection types. Visual entries use gallery duplicate detection. Stores image/link references, with no file uploads. Writes require a stable idempotencyKey and are read back before success is reported.", schema({ type: enumeration(MEDIA_TYPES), ...mediaFields, idempotencyKey: keyField }, ["type", "title", "idempotencyKey"]), true),
-  defineTool("update_media", "编辑媒体内容", "Partially edit an existing record. Omitted fields are preserved and metadata is merged. Type changes and image-list replacement are unavailable. A tags array replaces that record's tags. Requires a stable idempotencyKey; returns the verified saved record.", schema({ id: idField, ...mediaFields, idempotencyKey: keyField }, ["id", "idempotencyKey"]), true, true),
+  defineTool("create_media", "新增媒体收藏", "Create one of the nine supported collection types. Visual entries use gallery duplicate detection and do not support score or globalScore. Stores image/link references, with no file uploads. Writes require a stable idempotencyKey and are read back before success is reported.", schema({ type: enumeration(MEDIA_TYPES), ...mediaFields, idempotencyKey: keyField }, ["type", "title", "idempotencyKey"]), true),
+  defineTool("update_media", "编辑媒体内容", "Partially edit an existing record. Omitted fields are preserved and metadata is merged. Type changes and image-list replacement are unavailable. Omit score and globalScore for visual entries. A tags array replaces that record's tags. Requires a stable idempotencyKey; returns the verified saved record.", schema({ id: idField, ...mediaFields, idempotencyKey: keyField }, ["id", "idempotencyKey"]), true, true),
   defineTool("delete_media", "删除媒体收藏", "Permanently delete exactly one media record, including its attached gallery images and linked storage metadata. FIRST read its ID and title, obtain the user\'s explicit confirmation to delete that exact record, then supply expectedTitle, confirm=true, and a stable idempotencyKey. Irreversible; never delete by search query or external ID.", schema({ id: idField, expectedTitle: text(160, 1), confirm: { type: "boolean" }, idempotencyKey: keyField }, ["id", "expectedTitle", "confirm", "idempotencyKey"]), true, true, true),
   defineTool("list_tags", "查看收藏标签", "List media tags with usage counts. Supports local text filtering and bounded pagination.", schema({ q: text(80), ...paginationFields })),
   defineTool("list_devices", "查看藏品库", "List device/collectible summaries. q filters names and tags locally. Use get_device for details.", schema({
@@ -547,6 +547,10 @@ export async function executeContentTool(
     body.idempotencyKey = await writeKey(context, name, input.idempotencyKey as string);
     if (name === "create_media" || name === "update_media") {
       const creating = name === "create_media";
+      if ("score" in input || "globalScore" in input) {
+        const type = creating ? input.type : (await getMedia(input.id as number, invoke)).type;
+        if (type === "visual") invalid("arguments", "画廊不支持评分，请移除 score 和 globalScore");
+      }
       const path = creating && input.type === "visual" ? "/api/agent/gallery" : "/api/agent/media";
       const response = await invoke(path, creating ? "POST" : "PATCH", body);
       const payload = await readResponse(response, true);

@@ -1,6 +1,26 @@
-import type { Anime, MediaTab, Status, TagEntry, TagPreferences } from "./tracker-types";
+import type { Anime, MediaTab, SortMode, Status, TagEntry, TagPreferences } from "./tracker-types";
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { isCollectionMediaType, normalizeMediaType, tagDisplayName } from "./constants.ts";
+
+const sortOptions: { value: SortMode; label: string }[] = [
+  { value: "newest", label: "最新添加" },
+  { value: "oldest", label: "最早添加" },
+  { value: "personal", label: "个人评分从高到低" },
+  { value: "global", label: "Bangumi 评分从高到低" },
+  { value: "progress", label: "进度从高到低" },
+  { value: "title", label: "标题排序" },
+];
+const gallerySortOptions = sortOptions.filter(({ value }) => value === "newest" || value === "oldest" || value === "title");
+
+// Apply the same controls to the toolbar and the results without resetting other tabs.
+export function libraryControls(media: MediaTab, sortMode: SortMode, scoreFloor: number) {
+  if (media !== "visual") return { sortOptions, sortMode, scoreFloor };
+  return {
+    sortOptions: gallerySortOptions,
+    sortMode: gallerySortOptions.find(option => option.value === sortMode)?.value ?? "newest",
+    scoreFloor: 0,
+  };
+}
 
 export function mediaInScope(items: Anime[], media: MediaTab, includeStandalone: boolean, status: Status | "all", collection: string) {
   const byStatus = (media === "all" ? !includeStandalone : isCollectionMediaType(media)) && status !== "all";

@@ -977,6 +977,25 @@ test("read-only OAuth connections can read content but cannot write it", async (
   toolDenied(await call("delete_media", { id: 9100, expectedTitle: "Private foreign music", confirm: true, idempotencyKey: "readonly-delete-denied" }, readable));
 });
 
+test("MCP rejects gallery ratings and still allows updates to gallery details", async () => {
+  toolDenied(await call("create_media", {
+    type: "visual", title: "Denied gallery score", score: 8, idempotencyKey: "gallery-denied-score",
+  }));
+  assert.deepEqual(await query("SELECT id FROM user_subjects WHERE title='Denied gallery score'"), []);
+  const { media } = successful(await call("create_media", {
+    type: "visual", title: "Unrated gallery", idempotencyKey: "unrated-gallery",
+  }));
+  await sql([`UPDATE user_subjects SET score=9, global_score=8.5 WHERE id=${media.id}`]);
+  toolDenied(await call("update_media", { id: media.id, globalScore: 6, idempotencyKey: "gallery-denied-external" }));
+  const saved = successful(await call("update_media", {
+    id: media.id, note: "Updated without scores", idempotencyKey: "gallery-note-only",
+  })).media;
+  assert.equal(saved.note, "Updated without scores");
+  assert.equal("score" in saved, false);
+  assert.equal("globalScore" in saved, false);
+  assert.deepEqual(await query("SELECT score,global_score FROM user_subjects WHERE id=?", [media.id]), [{ score: 9, global_score: 8.5 }]);
+});
+
 test("real music creation, retrieval, and duration patch preserve unrelated fields in D1", async () => {
   const created = successful(await call("create_media", {
     type: "music", title: "Fixture song", musicArtist: "Artist A / Artist B", musicAlbum: "Fixture album",

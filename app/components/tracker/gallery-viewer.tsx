@@ -42,7 +42,6 @@ function PhotoDetails({ photo, labels, resolution, edit, pending }: {
       {resolution && <div><dt>展示尺寸</dt><dd>{resolution} px</dd></div>}
       {count > 1 && <div><dt>组内位置</dt><dd>第 {position + 1} 张，共 {count} 张{image?.isCover && " · 封面"}</dd></div>}
       {item.collection && <div><dt>合集</dt><dd>{item.collection}</dd></div>}
-      {item.score ? <div><dt>个人评分</dt><dd>{item.score} / 10</dd></div> : null}
     </dl>
     {item.tags.length > 0 && <div className="photo-tags">{item.tags.map(tag => <span key={tag}>#{tag}</span>)}</div>}
     {item.metadata?.overview && <p className="photo-overview">{item.metadata.overview}</p>}

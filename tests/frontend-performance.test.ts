@@ -12,9 +12,25 @@ import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
 import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
-import { countTags, mediaInScope } from "../app/lib/library-filters.ts";
+import { countTags, libraryControls, mediaInScope } from "../app/lib/library-filters.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { groupMusicBy, musicShelfPage } from "../app/lib/music-shelves.ts";
+
+test("gallery controls ignore inherited ratings and progress while preserving other media options", () => {
+  for (const mode of ["personal", "global", "progress"] as const) {
+    const gallery = libraryControls("visual", mode, 9);
+    assert.equal(gallery.sortMode, "newest");
+    assert.equal(gallery.scoreFloor, 0);
+    assert.deepEqual(gallery.sortOptions.map(({ value }) => value), ["newest", "oldest", "title"]);
+    const anime = libraryControls("anime", mode, 9);
+    assert.equal(anime.sortMode, mode);
+    assert.equal(anime.scoreFloor, 9);
+    assert.ok(anime.sortOptions.some(({ value }) => value === mode));
+  }
+  for (const mode of ["newest", "oldest", "title"] as const) {
+    assert.equal(libraryControls("visual", mode, 0).sortMode, mode);
+  }
+});
 
 test("display cache coalesces edits before serializing and keeps the latest snapshot", () => {
   const writes: string[] = [];

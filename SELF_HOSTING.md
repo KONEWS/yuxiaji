@@ -53,6 +53,8 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 
 归档已上传但登记请求超时时，先查 `GET /api/agent/operations?idempotencyKey=...`，再用原请求与原幂等键重试登记。对带 `verified` 状态、归档操作键和清单摘要的创建请求，网站按媒体、provider、操作键查找已登记的链接。清单和请求中的归档字段一致时复用关联并补齐未确认的回执，返回 HTTP 200 和 `reconciled: true`。同一归档并发登记只创建一条链接。清单变化、有多条旧记录或已有字段不匹配时返回 409，需先读回原关联核对。
 
+画廊（`visual`）不支持评分。网页与 Agent 媒体接口忽略画廊的 `score` 和 `globalScore`，返回条目时省略这两个字段。通过 MCP 新建或编辑画廊时请勿提交评分字段。
+
 ### Agent 画廊上传
 
 使用原有 Bearer 认证，向 `/api/agent/gallery/upload` 发送 multipart POST。GET 返回 405，JSON 中的 `uploadModes` 为 `["prepared-v1"]`。每次上传须提供 `idempotencyKey`（1 至 160 个字符），可选 `galleryId`、`sourceUrl`、`isCover`。省略画廊 ID 时为独立上传。
