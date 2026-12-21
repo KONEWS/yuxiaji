@@ -1,13 +1,3 @@
-.summary-gallery { position: relative; }
-.summary-gallery button {
-  padding: 0; border: none; background: transparent; font-size: inherit; color: var(--ink); text-align: left;
-}
-.summary-gallery button::after { content: ""; position: absolute; inset: -3px 0; border-radius: 7px; }
-.summary-gallery button:hover::after { background: #6479ab13; }
-@media (max-width: 680px) {
-  .summary-gallery button::after { inset: -12px -4px; }
-}
-
 /* The gallery shares navigation and filters with the library, but uses the full canvas. */
 .content-grid.gallery-library { grid-template-columns: minmax(0, 1fr); padding-top: 0; }
 .gallery-library .section-title { align-items: center; margin-bottom: 14px; }
