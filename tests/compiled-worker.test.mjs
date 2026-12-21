@@ -29,6 +29,19 @@ function compiledWorker(bindings) {
   });
 }
 
+test("the Worker rejects an oversized multipart gallery request before authentication", async t => {
+  const worker = compiledWorker({});
+  t.after(() => worker.dispose());
+  const response = await worker.dispatchFetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "multipart/form-data; boundary=oversize" },
+    body: new Uint8Array(21 * 1024 * 1024 + 1),
+  });
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal((await response.json()).code, "upload_too_large");
+});
+
 async function post(worker, token, key, gallery, source) {
   const form = new FormData();
   form.set("galleryId", String(gallery));

@@ -967,6 +967,39 @@ test("stable write keys replay the same content operation without duplicate rows
   assert.equal((await query("SELECT COUNT(*) AS count FROM agent_operations WHERE agent='chatgpt' AND idempotency_key LIKE '%:music-replay-create'"))[0].count, 1);
 });
 
+test("a changed payload cannot take over an MCP key or replace its original receipt", async () => {
+  const args = { type: "music", title: "Original song", idempotencyKey: "music-key-conflict" };
+  const original = successful(await call("create_media", args));
+  const conflict = await call("create_media", { ...args, title: "Conflicting song" });
+  toolDenied(conflict);
+  const { code, status, retryable } = conflict.result.structuredContent.error;
+  assert.deepEqual({ code, status, retryable }, { code: "idempotency_conflict", status: 409, retryable: false });
+  const replay = successful(await call("create_media", args));
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.media.id, original.media.id);
+  assert.deepEqual(await query("SELECT id,title FROM user_subjects WHERE title IN ('Original song','Conflicting song')"),
+    [{ id: original.media.id, title: args.title }]);
+});
+
+test("a lost MCP receipt never causes a second write, even for a legacy operation", async () => {
+  const args = { type: "music", title: "Uncertain song", idempotencyKey: "music-lost-receipt" };
+  const { media } = successful(await call("create_media", args));
+  const [op] = await query("SELECT id FROM agent_operations WHERE agent='chatgpt' AND idempotency_key LIKE '%:music-lost-receipt'");
+  // Simulate a crash after the content commit and before the receipt was saved.
+  await sql([`UPDATE agent_operations SET status_code=102, started_at=1, created_at=1, retry_safe=0,
+    response_json='{"pending":true}' WHERE id=${op.id}`]);
+  for (const legacy of [false, true]) {
+    if (legacy) await sql([`UPDATE agent_operations SET request_hash=NULL, started_at=NULL WHERE id=${op.id}`]);
+    const attempt = await call("create_media", args);
+    toolDenied(attempt);
+    const { code, status, retryable } = attempt.result.structuredContent.error;
+    assert.deepEqual({ code, status, retryable }, { code: "operation_outcome_unknown", status: 409, retryable: false });
+  }
+  assert.deepEqual(await query("SELECT id FROM user_subjects WHERE title=?", [args.title]), [{ id: media.id }]);
+  assert.deepEqual(await query("SELECT id,status_code FROM agent_operations WHERE agent='chatgpt' AND idempotency_key LIKE '%:music-lost-receipt'"),
+    [{ id: op.id, status_code: 102 }]);
+});
+
 test("content schemas reject media-type aliases, images, arbitrary URLs, code, and unknown fields", async () => {
   const beforeCount = (await query("SELECT COUNT(*) AS count FROM user_subjects"))[0].count;
   const beforeImageCount = (await query("SELECT COUNT(*) AS count FROM user_subject_images"))[0].count;
