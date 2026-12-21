@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import wrangler from "wrangler";
 
 const endpoint = "http://localhost/api/agent/gallery/upload";
@@ -18,7 +18,7 @@ function compiledWorker(bindings) {
   const main = resolve(root, config.main);
   const scripts = readdirSync(root, { recursive: true }).filter(name => name.endsWith(".js")).map(name => resolve(root, name));
   const paths = [main, ...scripts.filter(path => path !== main)];
-  return new Miniflare({
+  return new Miniflare(convertV4MiniflareOptions({
     modulesRoot: root,
     modules: paths.map(path => ({ type: "ESModule", path })),
     compatibilityDate: config.compatibility_date,
@@ -27,7 +27,7 @@ function compiledWorker(bindings) {
     r2Buckets: ["BUCKET"],
     // No Images binding. Neither uploads nor retries should need it.
     bindings,
-  });
+  }));
 }
 
 test("a declared oversized gallery upload is rejected without waiting for its body", async t => {

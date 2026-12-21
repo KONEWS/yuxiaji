@@ -8,8 +8,7 @@ const runtimeRoot = process.env.SITES_RUNTIME_ROOT || resolve(projectRoot, ".sit
 const runtimeDirs = ["home", "npm-cache", "xdg-config", "tmp", "wrangler/logs"];
 await Promise.all(runtimeDirs.map((dir) => mkdir(resolve(runtimeRoot, dir), { recursive: true })));
 
-const binName = process.platform === "win32" ? "vinext.cmd" : "vinext";
-const vinext = resolve(projectRoot, "node_modules", ".bin", binName);
+const vite = resolve(projectRoot, "node_modules", "vite", "bin", "vite.js");
 const env = {
   ...process.env,
   SITES_ENV_READY: "1",
@@ -26,7 +25,7 @@ const env = {
   npm_config_update_notifier: "false",
 };
 
-const child = spawn(vinext, ["build"], { cwd: projectRoot, env, stdio: "inherit", windowsHide: true, shell: process.platform === "win32" });
+const child = spawn(process.execPath, [vite, "build"], { cwd: projectRoot, env, stdio: "inherit", windowsHide: true });
 const timeoutMs = Number(process.env.SITES_BUILD_TIMEOUT_MS || 180000);
 const timer = setTimeout(() => {
   child.kill("SIGTERM");

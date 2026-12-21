@@ -232,6 +232,9 @@ function emptyAddForm(): AddForm {
   };
 }
 
+// The Worker decides on each request whether the administrator can enter.
+export const dynamic = "force-dynamic";
+
 export default function Home() {
   const [anime, setAnime] = useState<Anime[]>([]);
   const [modal, setModal] = useState<Modal>(null);

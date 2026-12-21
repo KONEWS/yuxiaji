@@ -1,31 +1,26 @@
-import * as devices from "../api/agent/devices/route";
-import * as gallery from "../api/agent/gallery/route";
-import * as media from "../api/agent/media/route";
-import * as storage from "../api/agent/storage/route";
-import * as tags from "../api/agent/tags/route";
 import { createChatGPTContentRequest } from "./agent-auth";
 import { type ContentToolContext, type ContentToolInvoker } from "./mcp-content-tools";
 import { uploadMusicCover } from "./mcp-music-cover";
 
 export type ContentEndpoint = (request: Request) => Promise<Response>;
 
+function endpoints<Method extends "GET" | "POST" | "PATCH" | "DELETE">(
+  resource: string, methods: Method[], load: () => Promise<Record<Method, ContentEndpoint>>,
+): [string, ContentEndpoint][] {
+  return methods.map(method => [
+    method + " /api/agent/" + resource,
+    async request => (await load())[method](request),
+  ]);
+}
+
 // Deliberately enumerate each allowed method. New exports from an Agent route
 // must not become callable by a connector until they are reviewed here.
 const routes = new Map<string, ContentEndpoint>([
-  ["GET /api/agent/media", media.GET],
-  ["POST /api/agent/media", media.POST],
-  ["PATCH /api/agent/media", media.PATCH],
-  ["DELETE /api/agent/media", media.DELETE],
-  ["GET /api/agent/devices", devices.GET],
-  ["POST /api/agent/devices", devices.POST],
-  ["PATCH /api/agent/devices", devices.PATCH],
-  ["DELETE /api/agent/devices", devices.DELETE],
-  ["GET /api/agent/storage", storage.GET],
-  ["POST /api/agent/storage", storage.POST],
-  ["PATCH /api/agent/storage", storage.PATCH],
-  ["DELETE /api/agent/storage", storage.DELETE],
-  ["GET /api/agent/tags", tags.GET],
-  ["POST /api/agent/gallery", gallery.POST],
+  ...endpoints("media", ["GET", "POST", "PATCH", "DELETE"], () => import("../api/agent/media/route")),
+  ...endpoints("devices", ["GET", "POST", "PATCH", "DELETE"], () => import("../api/agent/devices/route")),
+  ...endpoints("storage", ["GET", "POST", "PATCH", "DELETE"], () => import("../api/agent/storage/route")),
+  ...endpoints("tags", ["GET"], () => import("../api/agent/tags/route")),
+  ...endpoints("gallery", ["POST"], () => import("../api/agent/gallery/route")),
 ]);
 
 export function contentInvoker(
