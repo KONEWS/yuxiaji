@@ -232,6 +232,9 @@ function emptyAddForm(): AddForm {
   };
 }
 
+// The Worker decides on each request whether the administrator can enter.
+export const dynamic = "force-dynamic";
+
 export default function Home() {
   const [anime, setAnime] = useState<Anime[]>([]);
   const [modal, setModal] = useState<Modal>(null);
@@ -1288,12 +1291,10 @@ export default function Home() {
         {Object.entries(mediaSaveStates).map(([id, error]) => <div key={id} role={error ? "alert" : "status"}><span>{error || "正在保存收藏…"}</span>{error && <button onClick={() => { const failed = failedMediaSaves.current.get(Number(id)); if (failed) void persistAnime(failed.item, failed.original).catch(() => undefined); }}>重试保存</button>}</div>)}
         {Object.values(mediaSaveStates).some(Boolean) && <button onClick={() => window.location.reload()}>刷新核对云端</button>}
       </section>}
-        {(activeView !== "acg" || activeMedia !== "visual") && <CollectionSummary openGallery={() => {
-          setActiveView("acg");
-          setActiveMedia("visual");
-          setActiveStatus("all");
-          window.scrollTo({ top: 0, behavior: "instant" });
-        }} beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts} activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment} />}
+      {(activeView !== "acg" || activeMedia !== "visual") && <CollectionSummary
+        beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts}
+        activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment}
+      />}
       {activeView === "acg" ? <MediaLibrary
         galleryEditor={{
           load: loadDetail, discard: discardDetailEdits, remove: removeAnime,

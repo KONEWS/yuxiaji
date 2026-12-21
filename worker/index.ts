@@ -63,6 +63,34 @@ function withSecurityHeaders(response: Response, request: Request) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+// The route enforces file sizes separately. Leave room for form fields and
+// multipart boundaries, matching the framework limit in next.config.ts.
+const galleryBodyLimit = 21 * 1024 * 1024;
+
+async function galleryBodyTooLarge(request: Request) {
+  const length = request.headers.get("content-length");
+  if (length !== null && /^\d+$/.test(length)) return Number(length) > galleryBodyLimit;
+  if (!request.body) return false;
+
+  // Chunked requests have no declared length. Count a bounded copy before
+  // dispatch so the multipart parser can still read the original stream.
+  const reader = request.clone().body!.getReader();
+  let bytes = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return false;
+      bytes += chunk.value.byteLength;
+      if (bytes > galleryBodyLimit) {
+        await Promise.allSettled([reader.cancel(), request.body.cancel()]);
+        return true;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
@@ -82,6 +110,13 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     // Agent endpoints deliberately remain Bearer-token-only. They must never
     // fall through to the administrator's browser session.
     const isAgentEndpoint = url.pathname === "/api/agent" || url.pathname.startsWith("/api/agent/");
+    if (request.method === "POST" && /^\/api\/agent\/gallery\/upload\/?$/.test(url.pathname)
+      && /^multipart\/form-data(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")
+      && await galleryBodyTooLarge(request)) {
+      return Response.json({ error: "画廊上传请求不能超过 21 MiB", code: "upload_too_large" }, {
+        status: 413, headers: { "cache-control": "no-store" },
+      });
+    }
     const isAuthEndpoint = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
     const isStatic = url.pathname.startsWith("/_next/") || url.pathname.startsWith("/assets/") || [
       "/favicon.ico",

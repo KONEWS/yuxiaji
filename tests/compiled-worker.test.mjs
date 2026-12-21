@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import wrangler from "wrangler";
 
 const endpoint = "http://localhost/api/agent/gallery/upload";
@@ -17,7 +18,7 @@ function compiledWorker(bindings) {
   const main = resolve(root, config.main);
   const scripts = readdirSync(root, { recursive: true }).filter(name => name.endsWith(".js")).map(name => resolve(root, name));
   const paths = [main, ...scripts.filter(path => path !== main)];
-  return new Miniflare({
+  return new Miniflare(convertV4MiniflareOptions({
     modulesRoot: root,
     modules: paths.map(path => ({ type: "ESModule", path })),
     compatibilityDate: config.compatibility_date,
@@ -26,8 +27,29 @@ function compiledWorker(bindings) {
     r2Buckets: ["BUCKET"],
     // No Images binding. Neither uploads nor retries should need it.
     bindings,
-  });
+  }));
 }
+
+test("a declared oversized gallery upload is rejected without waiting for its body", async t => {
+  const worker = compiledWorker({});
+  t.after(() => worker.dispose());
+  const url = new URL(new URL(endpoint).pathname, await worker.ready);
+  const response = await new Promise((resolve, reject) => {
+    const req = httpRequest(url, {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=oversize", "content-length": 21 * 1024 * 1024 + 1, connection: "close" },
+    }, resolve);
+    req.on("error", reject);
+    req.setTimeout(5000, () => req.destroy(new Error("Worker waited for an oversized body")));
+    t.after(() => req.destroy());
+    req.flushHeaders();
+  });
+  let json = "";
+  for await (const chunk of response.setEncoding("utf8")) json += chunk;
+  assert.equal(response.statusCode, 413);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(JSON.parse(json).code, "upload_too_large");
+});
 
 async function post(worker, token, key, gallery, source) {
   const form = new FormData();

@@ -15,9 +15,11 @@
 
 # next.js
 /.next/
+/.vinext/cache/
 /out/
 
 # misc
+/.codex/config.toml
 .DS_Store
 *.pem
 

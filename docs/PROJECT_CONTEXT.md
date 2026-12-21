@@ -20,8 +20,8 @@
 
 OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证/权限 → 幂等审计 → 同一组媒体/设备/图片存储。
 
-- `package.json`：React 19.2.8、Next 16.3.2、Vinext 0.0.50、Vite 8.0.13、Drizzle ORM 0.45.2、Wrangler 4.92.0；这些是当前锁定版本，不代表外部最新版本。
-- 实际开发命令是 `vite`，构建是 Vinext，不能只看到 Next 依赖就改为普通 Next 部署方式。
+- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.4、Drizzle ORM 0.45.2 和 Wrangler 4.176.0。Node 最低版本为 22.19.0，CI 使用 22.22.2。
+- 开发和构建均通过 Vite 加载 Vinext 与 Cloudflare 插件。`scripts/build-verified.mjs` 使用当前 Node 运行本地 Vite，保持临时文件和工具缓存位于项目内。
 - `vite.config.ts` 将 Vinext 与 Cloudflare Vite plugin 组合，并把开发 Worker 入口指定为 `worker/index.ts`。
 - `worker/index.ts` 负责管理员登录保护、写请求 CSRF、临时密码强制修改、图片优化及 favicon 转发。
 - `wrangler.jsonc`：Worker 名 `tsuki-anime-rebuild`，入口 `dist/server/index.js`，静态资源 `dist/client`；D1 绑定 `DB`（数据库 `yuexiaji-db`）、R2 绑定 `BUCKET`（桶 `yuexiaji-assets`）、Images 绑定 `IMAGES`。
@@ -131,7 +131,12 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 `id`、`mediaId`、`galleryId` 对应月下集数据库内部主键；不能将 Bangumi ID、Pixiv PID、VNDB ID 或上传返回的 `assetId` 当作媒体 ID。`/api/agent/gallery/upload` 的 `assetId` 来自操作记录 ID，已有画廊附图时另有 `galleryImage.id`。
 
-上传检查：输入为有效 JPEG/PNG/WebP，最多 20MB；MIME 和实际内容要一致；通过 Images 按 `width: 1600, fit: scale-down` 转换为 WebP（质量 82），输出最多 5MB，再写 R2。返回 `thumbnailUrl` 是 `/api/media-assets?v=…` 相对 URL，普通图片读取受网站登录保护；OpenClaw 直接无 Cookie 读取此 URL 可能得到 401，应区分上传成功与后续图片预览访问。
+画廊上传前可用 `GET /api/agent/gallery/upload` 读取 405 响应中的 `uploadModes`。Worker 在分派前检查 multipart 请求总量，已声明长度超过 21 MiB 会立即返回 413，分块传输则按实际字节检查。两种模式共用此上限。
+
+- `prepared-v1` 提交原图的 `sourceSha256`、最多 5 MiB 的 `display` 和最多 1 MiB 的 `wallPreview`。服务端检查两份静态 WebP 的结构、尺寸和比例，直接写入 R2，无需 Images。
+- `legacy` 接受最多 20 MiB 的 JPEG、PNG 或 WebP 原图，检查实际类型与 MIME，再由 Images 转换。
+
+返回的 `thumbnailUrl` 是 `/api/media-assets?v=…` 相对 URL。普通图片读取受网站登录保护，OpenClaw 无 Cookie 读取可能得到 401，需另行核对上传回执。
 
 存储 POST 需要 `mediaId`、非空 `provider`、`url`/`path` 至少一项；PATCH/DELETE 还要链接 `id`。URL 仅 http/https，不能嵌用户名密码；递归拒绝访问码、密码、Token、Cookie 等凭据字段。provider 不限 MEGA。首个链接自动成为主存储，多个链接仍只允许一个主存储。
 
@@ -182,13 +187,13 @@ npm test
 npm run build
 ```
 
-`npm test` 自带构建，运行 `tests/rendered-html.test.mjs` 和 `tests/media-storage-links.test.ts`。构建脚本支持 Windows，默认超时 180 秒，产物是 `dist/client` 与 `dist/server`。Linux CI 另有 `scripts/install-ci.sh`。
+`npm test` 自带构建，依次运行 `package.json` 列出的所有测试。默认构建超时 180 秒，产物位于 `dist/client` 与 `dist/server`，成功后生成 `dist/verified-release.json`。
 
-本次已执行：`npx tsc --noEmit` 通过；`npm run lint` 通过；`npm run test:storage` 16/16 通过。本次未运行完整构建/Worker 测试，未启动网页、应用远端迁移、部署或访问生产/OpenClaw 主机。
+`npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 
 本地 Worker 配置放在忽略的 `.dev.vars`；本次没有读取其内容。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、两个 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
 
-更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`；不要使用构建中间的 `dist/server/wrangler.json` 替代生产配置。迁移不会随部署自动执行。
+更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、发布和回读。
 
 用户在本轮指定的网站更新顺序（先完成构建/检查）：
 

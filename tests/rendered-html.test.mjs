@@ -96,7 +96,12 @@ test("renders the login page in the Cloudflare Worker runtime", async () => {
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   assert.match(html, /<html lang="zh-CN">/i);
   assert.match(html, /<title>月下集<\/title>/i);
-  assert.match(html, /href="\/assets\/[^\"]+\.css"/i);
+  const style = html.match(/href="(\/(?:assets|_next\/static)\/[^"]+\.css)"/i);
+  assert.ok(style, "login HTML links to a built stylesheet");
+  const css = await fetchLocal(style[1]);
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get("content-type") ?? "", /^text\/css\b/i);
+  assert.match(await css.text(), /\.auth-card\b/);
 });
 
 test("gallery upload advertises prepared-v1 without accepting GET writes or anonymous POSTs", async () => {
@@ -189,21 +194,24 @@ test("compiled MCP rejects unauthorized POSTs without stalling the next manageme
   }
 });
 
-test("multipart API uploads larger than 1 MiB reach Agent authentication", async () => {
-  const form = new FormData();
-  form.set("image", new Blob([new Uint8Array(1200000)], { type: "image/png" }), "large.png");
-  form.set("idempotencyKey", "upload-size-auth-probe");
-  const response = await uploadRequest(form);
+for (const size of [1200000, 20 * 1024 * 1024]) {
+  test(`multipart API uploads of ${size} bytes plus form fields reach Agent authentication`, async () => {
+    const form = new FormData();
+    form.set("image", new Blob([new Uint8Array(size)], { type: "image/png" }), "large.png");
+    form.set("idempotencyKey", "upload-size-auth-probe");
+    const response = await uploadRequest(form);
 
-  assert.equal(response.status, 401);
-  assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/i);
-  assert.ok((await response.json()).error);
-});
+    assert.equal(response.status, 401);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/i);
+    assert.ok((await response.json()).error);
+  });
+}
 
-test("multipart requests above the 21 MiB framework limit are rejected", async () => {
+test("chunked multipart requests above the 21 MiB limit are rejected by the Worker", async () => {
   const form = new FormData();
   form.set("image", new Blob([new Uint8Array(21 * 1024 * 1024 + 1)], { type: "image/png" }), "oversized.png");
   const response = await uploadRequest(form);
 
   assert.equal(response.status, 413);
+  assert.equal((await response.json()).code, "upload_too_large");
 });

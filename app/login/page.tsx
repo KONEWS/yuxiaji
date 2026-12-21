@@ -1,12 +1,19 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { readLoginStatus, safeLoginNext, type LoginStatus } from "../lib/login-flow";
+
+export const dynamic = "force-dynamic";
+
+// Called only after a client-side status check or a successful sign-in.
+function loginDestination(mustChangePassword?: boolean) {
+  if (mustChangePassword) return "/?security=1&force=1";
+  return safeLoginNext(new URLSearchParams(window.location.search).get("next"));
+}
 
 export default function LoginPage() {
   const router = useRouter();
-  const search = useSearchParams();
   const [status, setStatus] = useState<LoginStatus | null>(null);
   const [statusAttempt, setStatusAttempt] = useState(0);
   const [username, setUsername] = useState("admin");
@@ -25,15 +32,14 @@ export default function LoginPage() {
       .then((nextStatus) => {
         if (!active) return;
         if (nextStatus.authenticated) {
-          const destination = safeLoginNext(search.get("next"));
-          router.replace(nextStatus.account?.mustChangePassword ? "/?security=1&force=1" : destination);
+          router.replace(loginDestination(nextStatus.account?.mustChangePassword));
           return;
         }
         setStatus(nextStatus);
       })
       .catch(() => { if (active) setMessage("认证服务暂时不可用"); });
     return () => { active = false; controller.abort(); };
-  }, [router, search, statusAttempt]);
+  }, [router, statusAttempt]);
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setMessage("");
@@ -44,7 +50,7 @@ export default function LoginPage() {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || "登录失败");
       if (payload.requires2fa) { setStage("2fa"); setCode(""); return; }
-      router.replace(payload.account?.mustChangePassword ? "/?security=1&force=1" : safeLoginNext(search.get("next")));
+      router.replace(loginDestination(payload.account?.mustChangePassword));
     } catch (error) { setMessage(error instanceof Error ? error.message : "登录失败"); }
     finally { setBusy(false); }
   }

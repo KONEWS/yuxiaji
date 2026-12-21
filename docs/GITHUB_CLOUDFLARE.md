@@ -9,7 +9,7 @@ GitHub 仓库：<https://github.com/KONEWS/yuxiaji>。应用根目录就是仓�
 GitHub Actions 需要独立的 Cloudflare 部署 Token 和 Account ID；本地 Wrangler 的登录状态不会传到 GitHub。
 
 1. 在 Cloudflare 创建 API Token，限制到本项目所在账户。授予现有 Worker 的部署权限（Workers Editor；旧界面对应 Workers Scripts Edit），以及 D1 Edit，供迁移和表结构查询使用。仅绑定现有 R2 桶不需要额外的 R2 写权限；如以后需要修改域名或路由，再按实际需要增加对应 Zone 权限。参考 [Cloudflare GitHub Actions 说明](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)、[Workers 权限](https://developers.cloudflare.com/workers/authorization/workers/) 与 [Token 权限](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)。
-   如果将 Editor 限定到指定的 `tsuki-anime-rebuild` Worker，当前锁定的 Wrangler `4.92.0` 在发布收尾时还需要账户级 **Workers Content Read-Only**（旧权限 Workers Scripts Read），用于读取账户的 `workers.dev` 子域名。该权限只增加读取范围，Worker 编辑权限仍限制在指定 Worker。仅有 Individual Workers Editor 时，上传可能已上线，但 CLI 会在子域名查询时报 10000 并以失败结束；不要将失败简单理解成网站未更新。参考 [子域名接口所需权限](https://developers.cloudflare.com/api/resources/workers/subresources/subdomains/methods/get/)。
+   如果将 Editor 限定到指定的 `tsuki-anime-rebuild` Worker，保留账户级 **Workers Content Read-Only**（旧权限 Workers Scripts Read），用于读取账户的 `workers.dev` 子域名。该权限只增加读取范围，Worker 编辑权限仍限制在指定 Worker。历史上 Wrangler `4.92.0` 在仅有 Individual Workers Editor 时曾上传成功，但查询子域名时报 10000。遇到此类报错应先核对线上版本。参考 [子域名接口所需权限](https://developers.cloudflare.com/api/resources/workers/subresources/subdomains/methods/get/)。
 2. 打开 GitHub 仓库的 **Settings → Secrets and variables → Actions**。新增 Secret `CLOUDFLARE_API_TOKEN`；新增 Variable `CLOUDFLARE_ACCOUNT_ID`，填写 `aefc1cf6e93860c276bae6bbc27888b6`（已核对包含现有 D1 和 Worker 的账户，与根配置相同）。工作流也接受同名 Account ID Secret。
 3. 工作流使用 GitHub Environment `production`。可将上述配置放在该 Environment，或沿用仓库级配置。若设置 Environment 保护规则，将允许部署的分支设为 `master`；要求人工审核时，GitHub 会在每次生产部署前等待审核。
 4. 在 **Actions → Check and deploy Cloudflare → Run workflow** 中选择 `master`，执行首次验证和部署。检查全部步骤的实际结果；密钥缺失会明确失败，方便识别未完成的配置。
@@ -21,6 +21,7 @@ GitHub Actions 需要独立的 Cloudflare 部署 Token 和 Account ID；本地 W
 建议在功能分支修改，通过 Pull Request 审阅后合并到 `master`。在具备仓库写入权限的 ChatGPT/Codex 环境中，后续 Agent 可按照同样的流程提交修改。
 
 - 每次分支推送、Pull Request 和手动运行都会执行 `npm ci`、`npm run check`、`npm test`。`npm test` 已包含构建和全部回归测试，采用 Node.js `22.22.2` 与锁文件。
+- Wrangler `4.176.0` 和 Miniflare 5 要求 Node.js `>=22.19.0`。独立部署任务使用根 `wrangler.jsonc` 发布分块模块。Vite 插件只负责构建，会提示忽略 Wrangler 的 `rules`、`no_bundle`，部署任务仍需这两项。
 - `master` 推送（包括合并 Pull Request）通过检查后自动部署生产。其他分支的手动运行只执行检查；生产手动运行必须选择 `master`。
 - 部署 job 下载同一次运行已测试的 `dist/client`、`dist/server` 和 `dist/verified-release.json`，包含构建所需隐藏文件，随后调用 `npm run deploy:built`。Cloudflare 凭据仅提供给凭据检查与部署步骤，Pull Request 检查不接收部署 Token。
 - 正在执行的生产流程不会被后续推送取消。GitHub 保留最新的待运行流程；开始部署前会再核对 `master`，旧提交的重跑会停止，避免覆盖更新版本。
