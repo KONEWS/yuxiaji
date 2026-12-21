@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import wrangler from "wrangler";
+import { checkOperations } from "../scripts/operation-schema.mjs";
 
 const { unstable_splitSqlQuery: splitSqlQuery, unstable_dev } = wrangler;
 const CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -249,6 +250,80 @@ function preparedForm(key, galleryId, source = "prepared source") {
   return form;
 }
 
+test("Nova and Hikari attach prepared files with no Images service and share a single gallery entry", async () => {
+  const before = await transformCount();
+  const gallery = successful(await call("create_media", {
+    type: "visual", title: "Client-side WebP pair", idempotencyKey: "no-binding-pair",
+  })).media;
+  const send = (agent, form) => postGalleryForm(form, "test-" + agent + "-token", "?withoutImages");
+  const form = preparedForm("nova-pair", gallery.id, "shared archived original");
+  form.set("sourceSha256", form.get("sourceSha256").toUpperCase());
+  const first = await send("nova", form);
+  assert.equal(first.response.status, 201);
+  assert.equal(first.body.imageHash, form.get("sourceSha256").toLowerCase());
+  const second = await send("hikari", preparedForm("hikari-pair", gallery.id, "shared archived original"));
+  assert.equal(second.response.status, 200);
+  assert.equal(second.body.skipped, true);
+  assert.equal(second.body.uploadMode, "prepared-v1");
+  assert.equal(second.body.images.length, 1);
+  assert.equal(second.body.thumbnailUrl, first.body.thumbnailUrl);
+  assert.deepEqual(await readAsset(second.body.thumbnailUrl + "&preview=wall"), previewBytes);
+  const replay = await send("nova", form);
+  assert.equal(replay.response.headers.get("x-idempotent-replay"), "true");
+  assert.deepEqual(replay.body, first.body);
+  form.set("sourceSha256", "b".repeat(64));
+  assert.equal((await send("nova", form)).body.code, "idempotency_conflict");
+  assert.equal(await transformCount(), before);
+});
+
+test("ambiguous form fields, damaged static frames and animation never reach a write or Images", async () => {
+  const keys = await assetList();
+  const calls = await transformCount();
+  const key = "ambiguous-gallery-form";
+  const send = form => postGalleryForm(form, "test-hikari-token");
+  for (const name of ["uploadMode", "sourceSha256", "display", "wallPreview", "idempotencyKey"]) {
+    const form = preparedForm(key);
+    form.append(name, form.get(name));
+    assert.equal((await send(form)).response.status, 400, name);
+  }
+  for (const id of ["", "-1", "0", "1.2", "1e3", "9007199254740992"]) {
+    const form = preparedForm(key);
+    form.set("galleryId", id);
+    assert.equal((await send(form)).response.status, 400, id);
+  }
+  const mixed = preparedForm(key);
+  mixed.delete("uploadMode");
+  mixed.set("image", webp(displayBytes));
+  assert.equal((await send(mixed)).response.status, 400);
+  const badId = preparedForm(key, 1);
+  badId.set("id", "2");
+  assert.equal((await send(badId)).response.status, 400);
+  for (const mutate of [
+    bytes => { bytes[20] |= 2; }, // VP8X animation flag
+    bytes => { bytes[24]++; }, // conflicting canvas and frame
+    bytes => { bytes[4]--; }, // inconsistent RIFF size
+    bytes => { bytes.write("ANMF", 30); },
+    bytes => { bytes.writeUInt32LE(0xffffffff, 34); },
+    bytes => { bytes[bytes.indexOf("VP8 ") + 8] |= 1; }, // inter frame
+  ]) {
+    const bytes = Buffer.from(displayBytes);
+    mutate(bytes);
+    const form = preparedForm(key);
+    form.set("display", webp(bytes));
+    assert.equal((await send(form)).response.status, 422);
+  }
+  assert.deepEqual(await query("SELECT id FROM agent_operations WHERE idempotency_key=?", [key]), []);
+  assert.deepEqual(await assetList(), keys);
+  assert.equal(await transformCount(), calls);
+});
+
+test("interrupted prepared pair removes its preview and preserves unrelated R2 keys", async () => {
+  const keys = await assetList();
+  const result = await fetchLocal("/__test/failed-pair", { method: "POST" });
+  assert.equal((await result.json()).interrupted, true);
+  assert.deepEqual(await assetList(), keys);
+});
+
 test("only the legacy upload requires the Images binding", async () => {
   const prepared = preparedForm("prepared-no-images", null, "binding test");
   const legacy = new FormData();
@@ -484,6 +559,9 @@ before(async () => {
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, showInteractiveDevSession: false, testMode: true, watch: false },
   });
   for (const name of (await readdir("drizzle")).filter((entry) => entry.endsWith(".sql")).sort()) {
+    if (name === "0026_agent_operation_recovery.sql") {
+      await sql(["INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,created_at) VALUES ('migration-owner','nova','before-0026','gallery_asset','upload',1)"]);
+    }
     await sql(splitSqlQuery(await readFile(`drizzle/${name}`, "utf8")));
   }
   const setup = await fetchLocal("/__test/setup", { method: "POST" });
@@ -500,6 +578,13 @@ before(async () => {
   deletable = await connection("content:read content:write content:delete offline_access");
 });
 after(async () => { await worker?.stop(); });
+
+test("the real D1 migration preserves pre-hash operations without making them retryable", async () => {
+  const fields = await query("PRAGMA table_info(agent_operations)");
+  checkOperations(fields, ["0026_agent_operation_recovery.sql"]);
+  const [row] = await query("SELECT request_hash,retry_safe,started_at FROM agent_operations WHERE idempotency_key='before-0026'");
+  assert.deepEqual(row, { request_hash: null, retry_safe: 0, started_at: null });
+});
 
 test("concurrent valid 2FA submissions consume a pending challenge only once", async () => {
   const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -805,6 +890,35 @@ test("transport rejects unsupported methods, origins, media types, versions, and
     assert.equal(refused.status, 403);
     assert.equal(refused.headers.get("access-control-allow-origin"), null);
   }
+});
+
+test("MCP rejects tool dispatch without a request ID and keeps a denied origin out of CORS", async () => {
+  const headers = { authorization: "Bearer " + writable.access_token };
+  const params = { name: "create_media", arguments: { title: "No dispatch", type: "music", idempotencyKey: "absent-rpc-id" } };
+  for (const id of [undefined, null, {}, [], false, 1.25]) {
+    const response = await jsonRequest("/mcp", { jsonrpc: "2.0", method: "tools/call", params, id }, headers);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, -32600);
+  }
+  const denied = await jsonRequest("/mcp", { jsonrpc: "2.0", method: "tools/call", params, id: 0 }, {
+    ...headers, origin: "https://chatgpt.com.invalid",
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get("access-control-allow-origin"), null);
+  assert.deepEqual(await query("SELECT id FROM user_subjects WHERE title='No dispatch'"), []);
+});
+
+test("older MCP handshakes work and downscoped access cannot inherit wider grant permissions", async () => {
+  const credentials = await connection();
+  const params = { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" } };
+  const init = await rpc("initialize", params, credentials);
+  assert.equal(init.body.result.protocolVersion, params.protocolVersion);
+  const [grant] = await query("SELECT id FROM mcp_oauth_grants WHERE client_id=?", [credentials.clientId]);
+  assert.match(grant.id, /^[A-Za-z0-9_-]+$/);
+  await sql(["UPDATE mcp_oauth_grants SET scopes_json='[\"content:read\"]' WHERE id='" + grant.id + "'"]);
+  const result = await rpc("tools/list", {}, credentials);
+  assert.equal(result.response.status, 401);
+  assert.equal(result.response.headers.get("cache-control"), "no-store");
 });
 
 test("read-only OAuth connections can read content but cannot write it", async () => {

@@ -74,7 +74,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
     // The content connector owns its OAuth checks. Browser sessions and Agent
     // tokens do not authorize MCP calls; all other routes keep their guards.
-    if (url.pathname === "/mcp") return handleMcpRequest(request);
+    if (url.pathname === "/mcp") return handleMcpRequest(request, { waitUntil: task => ctx.waitUntil(task) });
     if (url.pathname === "/api/backup/openlist") return handleOpenListBackup(request, env);
     const oauthResponse = await handleMcpOAuth(request);
     if (oauthResponse) return oauthResponse;

@@ -38,21 +38,21 @@ export function wallPreviewKey(key: string) {
 }
 
 export async function wallPreview(bucket: R2Bucket, images: ImagesBinding | undefined, key: string) {
-  const previewKey = wallPreviewKey(key);
-  const cached = await bucket.get(previewKey);
-  const headers = { "content-type": "image/webp", "cache-control": "private, max-age=31536000, immutable" };
-  if (cached) return new Response(cached.body, { headers });
-  const source = await bucket.get(key);
-  if (!source) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-  // Agent-prepared assets never use Images, even after a lost preview.
-  // Do not cache the larger fallback in place of a subsequently repaired file.
-  if (!images || source.customMetadata?.wallPreview === "provided") {
-    const fallback = new Headers({ "cache-control": "private, no-store" });
-    source.writeHttpMetadata(fallback);
-    return new Response(source.body, { headers: fallback });
+  const preview = (payload: BodyInit) => new Response(payload, {
+    headers: { "Cache-Control": "private, max-age=31536000, immutable", "Content-Type": "image/webp" },
+  });
+  const derivative = await bucket.get(wallPreviewKey(key));
+  if (derivative) return preview(derivative.body);
+  const display = await bucket.get(key);
+  const headers = new Headers();
+  display?.writeHttpMetadata(headers);
+  headers.set("Cache-Control", "private, no-store");
+  if (!display) return new Response("Not found", { status: 404, headers });
+  if (images && display.customMetadata?.wallPreview !== "provided") {
+    const generated = await generateWallPreview(bucket, images, key, display.body);
+    return generated ? preview(generated) : null;
   }
-  const bytes = await generateWallPreview(bucket, images, key, source.body);
-  return bytes ? new Response(bytes, { headers }) : null;
+  return new Response(display.body, { headers });
 }
 
 // Reuse the display bytes before the upload returns, without reading them back from R2.

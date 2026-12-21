@@ -11,7 +11,9 @@
     "build": "node scripts/build-verified.mjs",
     "start": "vinext start",
     "check": "tsc --noEmit && npm run lint",
-    "test": "npm run build && node --test --test-concurrency=1 tests/rendered-html.test.mjs tests/media-storage-links.test.ts tests/storage-api.test.mjs tests/airing-api.test.mjs tests/airing-title.test.ts tests/mcp-connection.test.mjs tests/mcp-file-image.test.mjs tests/calendar-tracking.test.mjs tests/preferences-sync.test.mjs tests/media-progress.test.ts tests/media-conflicts.test.mjs tests/client-save-state.test.ts tests/frontend-performance.test.ts tests/login-flow.test.ts tests/provider-responses.test.mjs tests/collection-backup.test.mjs tests/cover-framing.test.mjs tests/site-backup-data.test.mjs tests/backup-client.test.ts tests/backup-zip.test.ts tests/backup-archive.test.mjs",
+    "pretest": "node scripts/verified-output.mjs start",
+    "test": "npm run build && node scripts/verified-output.mjs built && node --test --test-concurrency=1 tests/rendered-html.test.mjs tests/media-storage-links.test.ts tests/storage-api.test.mjs tests/airing-api.test.mjs tests/airing-title.test.ts tests/mcp-connection.test.mjs tests/mcp-file-image.test.mjs tests/calendar-tracking.test.mjs tests/preferences-sync.test.mjs tests/media-progress.test.ts tests/media-conflicts.test.mjs tests/client-save-state.test.ts tests/frontend-performance.test.ts tests/login-flow.test.ts tests/provider-responses.test.mjs tests/collection-backup.test.mjs tests/cover-framing.test.mjs tests/site-backup-data.test.mjs tests/backup-client.test.ts tests/backup-zip.test.ts tests/backup-archive.test.mjs tests/release-safety.test.mjs tests/compiled-worker.test.mjs",
+    "posttest": "node scripts/verified-output.mjs pass",
     "test:storage": "node --test tests/media-storage-links.test.ts tests/storage-api.test.mjs",
     "backup:drill": "node scripts/backup-restore-drill.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
@@ -19,7 +21,8 @@
     "db:migrate:remote": "wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc",
     "db:tables:remote": "wrangler d1 execute yuexiaji-db --remote --command \"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;\" --config wrangler.jsonc",
     "verify:content-connector": "node scripts/verify-content-connector.mjs",
-    "deploy:built": "npm run db:migrate:remote && npm run db:tables:remote && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
+    "verify:release": "node scripts/check-release-source.mjs && node scripts/verified-output.mjs verify && node scripts/operation-schema.mjs",
+    "deploy:built": "npm run verify:release && npm run db:migrate:remote && npm run db:tables:remote && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
     "deploy": "npm run check && npm test && npm run deploy:built"
   },
   "dependencies": {
@@ -40,6 +43,7 @@
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
     "eslint-config-next": "16.3.2",
+    "miniflare": "4.20260515.0",
     "react-server-dom-webpack": "19.2.8",
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",

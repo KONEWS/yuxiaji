@@ -61,6 +61,8 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 
 新版每张原图单独发送一次请求，下表各字段恰好一次，不传 `image`。网站不会自动切回旧版。
 
+若 GET 缺少模式声明，暂停写入并核查 Worker 版本，保留归档、原图摘要和两张 WebP。恢复后先查询已有操作记录。表单和请求头中的幂等键必须一致，查询参数与表单中的画廊编号也必须一致。新版字段不能和旧版图片混传。
+
 | 字段 | 内容 |
 | --- | --- |
 | `uploadMode` | `prepared-v1` |
@@ -103,6 +105,8 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 - `app/lib/agent-auth.ts`
 - `app/lib/mcp-oauth.ts`
 - `app/lib/mcp-server.ts`
+- `app/lib/mcp-rpc.ts`
+- `app/lib/mcp-dispatch.ts`
 - `app/lib/mcp-content-tools.ts`
 - `app/lib/media-storage-link-store.ts`
 - `app/lib/media-storage-links.ts`

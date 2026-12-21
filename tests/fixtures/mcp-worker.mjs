@@ -7,6 +7,7 @@ import { uploadMusicCover } from "../../app/lib/mcp-music-cover.ts";
 import { transformCoverImage } from "../../app/lib/mcp-file-image.ts";
 import * as assets from "../../app/api/media-assets/route.ts";
 import { uploadGalleryImage } from "../../app/api/agent/gallery/upload/route.ts";
+import { saveGalleryFiles } from "../../app/lib/gallery-upload-storage.ts";
 import { wallPreview } from "../../app/lib/media-storage.ts";
 import * as twoFactor from "../../app/api/auth/2fa/route.ts";
 
@@ -38,6 +39,23 @@ const worker = {
     const url = new URL(request.url);
     if (url.pathname === "/__test/image-downloads") return Response.json({ count: imageDownloads, transforms: imageTransforms });
     if (url.pathname === "/__test/wall") return wallPreview(env.BUCKET, fixtureImages, url.searchParams.get("key"));
+    if (url.pathname === "/__test/failed-pair") {
+      const key = "test-only/interrupted-upload";
+      const bucket = {
+        head: name => env.BUCKET.head(name),
+        delete: name => env.BUCKET.delete(name),
+        put: async (name, value, options) => {
+          if (name === key) throw new Error("display failure");
+          return env.BUCKET.put(name, value, options);
+        },
+      };
+      try {
+        await saveGalleryFiles(bucket, key, { mode: "prepared-v1", display: fixtureImage, preview: fixtureImage }, false);
+      } catch (error) {
+        return Response.json({ interrupted: error.message === "display failure" });
+      }
+      return Response.json({ interrupted: false });
+    }
     if (url.pathname === "/__test/assets") return Response.json((await env.BUCKET.list()).objects.map(({ key }) => key));
     if (url.pathname === "/__test/delete-asset") {
       const { key } = await request.json();
