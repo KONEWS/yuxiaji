@@ -194,16 +194,18 @@ test("compiled MCP rejects unauthorized POSTs without stalling the next manageme
   }
 });
 
-test("multipart API uploads larger than 1 MiB reach Agent authentication", async () => {
-  const form = new FormData();
-  form.set("image", new Blob([new Uint8Array(1200000)], { type: "image/png" }), "large.png");
-  form.set("idempotencyKey", "upload-size-auth-probe");
-  const response = await uploadRequest(form);
+for (const size of [1200000, 20 * 1024 * 1024]) {
+  test(`multipart API uploads of ${size} bytes plus form fields reach Agent authentication`, async () => {
+    const form = new FormData();
+    form.set("image", new Blob([new Uint8Array(size)], { type: "image/png" }), "large.png");
+    form.set("idempotencyKey", "upload-size-auth-probe");
+    const response = await uploadRequest(form);
 
-  assert.equal(response.status, 401);
-  assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/i);
-  assert.ok((await response.json()).error);
-});
+    assert.equal(response.status, 401);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/i);
+    assert.ok((await response.json()).error);
+  });
+}
 
 test("chunked multipart requests above the 21 MiB limit are rejected by the Worker", async () => {
   const form = new FormData();
