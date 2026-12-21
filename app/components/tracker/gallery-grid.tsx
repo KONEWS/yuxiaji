@@ -36,10 +36,13 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
   </button>;
 }
 
+type LoadedDrawer = typeof import("./media-modals").DetailDrawer;
+
 export function GalleryGrid({ editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
   const starts = useMemo(() => galleryPageStarts(entries), [entries]);
   const { items, anchor, range, total, go } = useCollectionPage(entries, "", starts);
-  const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean } | null>(null);
+  const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean; drawer?: LoadedDrawer } | null>(null);
+  const drawer = useRef<LoadedDrawer | undefined>(undefined);
   const [prepared, setPrepared] = useState<{ items: GalleryPhoto[]; sizes: ReturnType<typeof wallSnapshot> } | null>(null);
   const initial = useMemo(() => wallSnapshot(items), [items]);
   const warm = initial.every(tile => tile.loaded);
@@ -80,6 +83,12 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
     void prepare();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [entries, items, starts, range.page, warm]);
+
+  useEffect(() => {
+    if (canPrefetchGallery()) {
+      void import("./media-modals").then(module => { drawer.current = module.DetailDrawer; }).catch(() => undefined);
+    }
+  }, []);
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -106,7 +115,8 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
         const selected = selectedIds.has(item.id);
         const open = (details: boolean) => {
           if (!src) onDetails(item.id);
-          else setViewer({ photos, index: photo.viewerIndex, details });
+          // Freeze the component choice so a late preload cannot replace an open draft.
+          else setViewer({ photos, index: photo.viewerIndex, details, drawer: drawer.current });
         };
         const label = count > 1 ? `${title} 第 ${position + 1} 张` : title;
         return <article className={`gallery-tile${selected ? " is-selected" : ""}`} key={photo.id} style={sizes[index]}>
@@ -120,6 +130,6 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
       })}
     </div>
     {pager}
-    {viewer && <GalleryViewer photos={viewer.photos} initialIndex={viewer.index} initialDetails={viewer.details} labels={labels} close={() => setViewer(null)} editor={editor} />}
+    {viewer && <GalleryViewer Drawer={viewer.drawer} photos={viewer.photos} initialIndex={viewer.index} initialDetails={viewer.details} labels={labels} close={() => setViewer(null)} editor={editor} />}
   </>;
 }

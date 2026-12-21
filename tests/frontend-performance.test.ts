@@ -7,6 +7,8 @@ import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
+import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
+// @ts-expect-error Node's test runner loads TypeScript directly.
 import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
@@ -119,6 +121,61 @@ test("tag counts and lists share the same media, status and collection scope", (
     { label: "X", rawTags: ["x", "y"], count: 2, pinned: true, hidden: false },
     { label: "z", rawTags: ["z"], count: 1, pinned: false, hidden: true },
   ]);
+});
+
+test("gallery editing validates the exact work and revision without changing the draft", async () => {
+  const item = { id: 9, mediaType: "visual", title: "Local", revision: "r1" } as Anime;
+  const signal = new AbortController().signal;
+  const ready = await checkGalleryEdit(item, async id => {
+    assert.equal(id, item.id);
+    return { ...item };
+  }, signal);
+  assert.deepEqual(ready, { status: "ready", latest: item });
+  for (const latest of [{ ...item, title: "Remote", revision: "r2" }, { ...item, mediaType: "video" as const }]) {
+    const result = await checkGalleryEdit(item, async () => latest, signal);
+    assert.equal(result?.status, "changed");
+    assert.equal(result.latest, latest);
+    assert.equal(item.title, "Local");
+    assert.equal(item.revision, "r1");
+  }
+});
+
+test("gallery checks return current storage links even when the work revision is unchanged", async () => {
+  const item = { id: 8, mediaType: "visual", revision: "r1", storageLinks: [{ provider: "mega", path: "/old" }] } as Anime;
+  for (const storageLinks of [[{ provider: "mega", path: "/new" }], []]) {
+    const result = await checkGalleryEdit(item, async () => ({ ...item, storageLinks }), new AbortController().signal);
+    assert.equal(result?.status, "ready");
+    assert.deepEqual(result.latest.storageLinks, storageLinks);
+    assert.equal(item.storageLinks?.[0].path, "/old");
+  }
+});
+
+test("a failed gallery version check can be retried and never authorizes a write", async () => {
+  const item = { id: 10, mediaType: "visual", revision: "r1" } as Anime;
+  const signal = new AbortController().signal;
+  for (const invalid of [undefined, { ...item, id: 11 }, { ...item, revision: undefined }]) {
+    assert.equal((await checkGalleryEdit(item, async () => invalid, signal))?.status, "error");
+  }
+  const failed = await checkGalleryEdit(item, async () => { throw new Error("Offline"); }, signal);
+  assert.deepEqual(failed, { status: "error", message: "Offline" });
+  assert.equal((await checkGalleryEdit(item, async () => item, signal))?.status, "ready");
+});
+
+test("closing a gallery editor aborts the request and ignores a late response", async () => {
+  const item = { id: 12, mediaType: "visual", revision: "r1" } as Anime;
+  const controller = new AbortController();
+  let aborted = false;
+  const pending = checkGalleryEdit(item, async (_id, signal) => {
+    signal.addEventListener("abort", () => { aborted = true; });
+    return { ...item, revision: "r2" };
+  }, controller.signal);
+  controller.abort();
+  assert.equal(await pending, undefined);
+  assert.ok(aborted);
+  let requested = false;
+  const closed = await checkGalleryEdit(item, async () => { requested = true; return item; }, controller.signal);
+  assert.equal(closed, undefined);
+  assert.equal(requested, false);
 });
 
 test("gallery wall keeps image order, marks covers and skips empty records in the viewer", () => {

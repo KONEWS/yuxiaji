@@ -1,11 +1,12 @@
 "use client";
 
 import { ActionButton, DialogActions, DialogHeading, SegmentedControl } from "./ui";
-import { useDialogBehavior } from "./use-dialog-behavior";
+import { protectUnsavedChanges, useDialogBehavior } from "./use-dialog-behavior";
+import type { GalleryCheck } from "../../lib/gallery-edit";
 import { normalizeEditableProgress } from "../../lib/media-progress";
 import { calendarEntries } from "../../lib/calendar-tracking";
 
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useImperativeHandle, type Ref, useMemo, useRef, useState, type ComponentProps } from "react";
 import { checkTagAliasChange, ClientApiError, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, removeCustomAiring, removeMediaStorageLink, saveCustomAiring, saveMediaStorageLink, syncAiringSchedules, type MediaStorageLink } from "../../lib/client-api";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { week } from "../../lib/anime-airing-time";
@@ -46,13 +47,25 @@ function emptyStorageLink(): MediaStorageLink {
   return { provider: "mega", label: "原图备份", url: "", path: "", isPrimary: false, state: "linked", note: "" };
 }
 
-function StorageLinksField({ mediaId, initialLinks, onChange }: { mediaId: number; initialLinks?: MediaStorageLink[]; onChange: (links: MediaStorageLink[]) => void }) {
+type FieldActivity = "idle" | "draft" | "busy";
+
+function StorageLinksField({ mediaId, initialLinks, onChange, onActivity }: {
+  mediaId: number;
+  initialLinks?: MediaStorageLink[];
+  onChange: (links: MediaStorageLink[]) => void;
+  onActivity?: (activity: FieldActivity) => void;
+}) {
   const [links, setLinks] = useState<MediaStorageLink[]>(() => initialLinks || []);
   // Keep an empty storage area out of the way until the user asks for it.
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<MediaStorageLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const changed = draft && JSON.stringify(draft) !== JSON.stringify(draft.id ? links.find(link => link.id === draft.id) : emptyStorageLink());
+  const lockRows = busy || (onActivity !== undefined && draft !== null);
+  useEffect(() => {
+    onActivity?.(busy ? "busy" : changed ? "draft" : "idle");
+  }, [busy, changed, onActivity]);
   const update = (next: MediaStorageLink[]) => { setLinks(next); onChange(next); };
   const submit = async () => {
     if (!draft || busy) return;
@@ -76,7 +89,7 @@ function StorageLinksField({ mediaId, initialLinks, onChange }: { mediaId: numbe
   return <div className={`detail-storage-links ${open ? "open" : "collapsed"}`}>
     <button type="button" className="detail-source-links-toggle" onClick={() => setOpen((current) => !current)} aria-expanded={open}><span>文件存储 {links.length ? `(${links.length})` : ""}</span><b className={open ? "up" : "down"} aria-hidden="true" /></button>
     {open && <div className="detail-storage-body">
-      {links.map((link) => <article key={link.id || `${link.provider}-${link.path}-${link.url}`}><div><b>{displayProvider(link.provider)}</b>{link.isPrimary && <em>主存储</em>}{link.state === "verified" && <span>已验证</span>}{link.state === "uncertain" && <span className="warn">待核对</span>}<small>{[link.label, link.path].filter(Boolean).join(" · ") || "存储位置"}</small></div><div>{link.url && <a href={link.url} target="_blank" rel="noreferrer">打开</a>}<button type="button" onClick={() => setDraft({ ...link })} disabled={busy}>编辑</button><button type="button" className="danger-text" onClick={() => void remove(link)} disabled={busy}>删除</button></div></article>)}
+      {links.map((link) => <article key={link.id || `${link.provider}-${link.path}-${link.url}`}><div><b>{displayProvider(link.provider)}</b>{link.isPrimary && <em>主存储</em>}{link.state === "verified" && <span>已验证</span>}{link.state === "uncertain" && <span className="warn">待核对</span>}<small>{[link.label, link.path].filter(Boolean).join(" · ") || "存储位置"}</small></div><div>{link.url && <a href={link.url} target="_blank" rel="noreferrer">打开</a>}<button type="button" onClick={() => setDraft({ ...link })} disabled={lockRows}>编辑</button><button type="button" className="danger-text" onClick={() => void remove(link)} disabled={lockRows}>删除</button></div></article>)}
       {!links.length && !draft && <p>还没有关联网盘地址。</p>}
       {draft && <section className="detail-storage-editor"><label>存储服务<RoundedSelect value={draft.provider} onChange={(provider) => setDraft({ ...draft, provider })} options={STORAGE_PROVIDERS.map(([value, label]) => ({ value, label }))} ariaLabel="存储服务" /></label><label>用途<input value={draft.label || ""} onChange={(event) => setDraft({ ...draft, label: event.target.value })} placeholder="例如：原图备份" /></label><label className="wide">网盘链接<input type="url" value={draft.url || ""} onChange={(event) => setDraft({ ...draft, url: event.target.value })} placeholder="https://..." /></label><label className="wide">网盘路径<input value={draft.path || ""} onChange={(event) => setDraft({ ...draft, path: event.target.value })} placeholder="例如：Yuexiaji/originals/pixiv/123456" /></label><label className="check-field wide"><input type="checkbox" checked={Boolean(draft.isPrimary)} onChange={(event) => setDraft({ ...draft, isPrimary: event.target.checked })} />设为主存储</label><div className="detail-storage-editor-actions"><button type="button" onClick={() => setDraft(null)} disabled={busy}>取消</button><ActionButton type="button" variant="primary" onClick={() => void submit()} disabled={busy || (!draft.url?.trim() && !draft.path?.trim())}>{busy ? "保存中…" : "保存"}</ActionButton></div></section>}
       {!draft && <button type="button" className="detail-storage-add" onClick={() => setDraft(emptyStorageLink())}>＋ 添加存储位置</button>}
@@ -87,17 +100,24 @@ function StorageLinksField({ mediaId, initialLinks, onChange }: { mediaId: numbe
 
 type ImageUploader = (file?: File, purpose?: "gallery") => Promise<string | null>;
 
-function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage }: {
+function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage, onActivity }: {
   images: MediaImage[];
   inputId: string;
   uploading: boolean;
   onChange: (images: MediaImage[]) => void;
   uploadImage: ImageUploader;
+  onActivity?: (activity: FieldActivity) => void;
 }) {
   const [urlDraft, setUrlDraft] = useState("");
   const [batchUploading, setBatchUploading] = useState(false);
+  const hasAddress = !!urlDraft.trim();
+  useEffect(() => {
+    onActivity?.(batchUploading ? "busy" : hasAddress ? "draft" : "idle");
+    return () => onActivity?.("idle");
+  }, [batchUploading, hasAddress, onActivity]);
   const normalized = normalizeMediaImages(images);
   const busy = uploading || batchUploading;
+  const pickerDisabled = busy || normalized.length >= MAX_GALLERY_IMAGES || (onActivity !== undefined && hasAddress);
   const commit = (next: MediaImage[]) => {
     const ordered = normalizeMediaImages(next.map((image, index) => ({ ...image, sortOrder: index })));
     onChange(ordered);
@@ -137,7 +157,7 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage 
   };
   return <section className="wide gallery-images-field" aria-labelledby={`${inputId}-label`}>
     <div className="gallery-images-heading"><div><b id={`${inputId}-label`}>画廊图片</b><small>仅保存压缩缩略图，最多 {MAX_GALLERY_IMAGES} 张</small></div><span>{normalized.length} 张</span></div>
-    <span className="file-picker gallery-file-picker"><input id={inputId} className="file-picker-input" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ""; void uploadFiles(files); }} disabled={busy || normalized.length >= MAX_GALLERY_IMAGES} /><ActionButton type="button" className="file-picker-button" onClick={() => document.getElementById(inputId)?.click()} disabled={busy || normalized.length >= MAX_GALLERY_IMAGES}>{busy ? "上传中…" : "选择多张图片"}</ActionButton><small>{normalized.length >= MAX_GALLERY_IMAGES ? "已达到图片数量上限" : normalized.length ? `已加入 ${normalized.length} 张，可继续添加` : "可一次选择多张 JPG、PNG 或 WebP"}</small></span>
+    <span className="file-picker gallery-file-picker"><input id={inputId} className="file-picker-input" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ""; void uploadFiles(files); }} disabled={pickerDisabled} /><ActionButton type="button" className="file-picker-button" onClick={() => document.getElementById(inputId)?.click()} disabled={pickerDisabled}>{busy ? "上传中…" : "选择多张图片"}</ActionButton><small>{normalized.length >= MAX_GALLERY_IMAGES ? "已达到图片数量上限" : normalized.length ? `已加入 ${normalized.length} 张，可继续添加` : "可一次选择多张 JPG、PNG 或 WebP"}</small></span>
     {normalized.length > 0 ? <div className="gallery-image-editor">{normalized.map((image, index) => { const src = mediaImageUrl(image); return <article className={image.isCover ? "cover" : ""} key={`${image.id || "new"}:${src}`}><div className="gallery-image-preview"><img src={src} alt={`画廊图片 ${index + 1}`} loading="lazy" decoding="async" referrerPolicy="no-referrer" />{image.isCover && <span>封面</span>}</div><div className="gallery-image-controls"><button type="button" onClick={() => move(index, -1)} disabled={index === 0} aria-label={`将第 ${index + 1} 张前移`} title="前移">←</button><button type="button" onClick={() => move(index, 1)} disabled={index === normalized.length - 1} aria-label={`将第 ${index + 1} 张后移`} title="后移">→</button><button type="button" className="set-cover" onClick={() => setCover(index)} disabled={Boolean(image.isCover)}>{image.isCover ? "主图" : "设为主图"}</button><button type="button" className="remove" onClick={() => remove(index)} aria-label={`移除第 ${index + 1} 张图片`}>删除</button></div></article>; })}</div> : <p className="gallery-images-empty">还没有图片。上传多张图片后，第一张会作为条目封面。</p>}
     <div className="gallery-image-add-row"><input type="url" value={urlDraft} onChange={(event) => setUrlDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addUrl(); } }} placeholder="粘贴一张图片地址" aria-label="画廊图片地址" disabled={busy || normalized.length >= MAX_GALLERY_IMAGES} /><button type="button" onClick={addUrl} disabled={busy || !urlDraft.trim() || normalized.length >= MAX_GALLERY_IMAGES}>添加地址</button></div>
   </section>;
@@ -423,7 +443,25 @@ function TagManagerModal({ entries, activeTags, setActiveTags, close, setPrefere
   </section></div>;
 }
 
-function DetailDrawer({ embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: { embedded?: boolean; item: Anime; collections: string[]; close: () => void; save: (item: Anime, original?: Anime) => Promise<void>; remove: (id: number) => void; uploadImage: ImageUploader; imageUploading: boolean; visualSubtypeLabels?: SubtypeLabels; videoSubtypeLabels?: SubtypeLabels; syncSettings: SyncSettings }) {
+type DetailDrawerProps = {
+  item: Anime;
+  collections: string[];
+  close: () => void;
+  save: (item: Anime, original?: Anime) => Promise<void>;
+  remove: (id: number) => void;
+  uploadImage: ImageUploader;
+  imageUploading: boolean;
+  visualSubtypeLabels?: SubtypeLabels;
+  videoSubtypeLabels?: SubtypeLabels;
+  syncSettings: SyncSettings;
+  embedded?: boolean;
+  viewerGuard?: Ref<() => boolean>;
+  galleryCheck?: GalleryCheck;
+  retryCheck?: () => void;
+};
+
+function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: DetailDrawerProps) {
+  const verifyBeforeWrite = embedded && galleryCheck?.status !== "ready";
   type ExternalDetail = BangumiDetail & { overview?: string; coverImage?: string; originalTitle?: string; genres?: string[]; source?: string };
   const [originalItem] = useState<Anime>(() => item);
   const [draft, setDraft] = useState<Anime>(() => item);
@@ -441,11 +479,21 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const saveInFlight = useRef(false);
-  // Storage links save independently; they must not count as unsaved edits.
-  const dirty = JSON.stringify({ ...draft, storageLinks: undefined }) !== JSON.stringify({ ...originalItem, storageLinks: undefined })
+  // Saved links are independent of the work, but unfinished fields still belong to this draft.
+  const [imageActivity, setImageActivity] = useState<FieldActivity>("idle");
+  const [storageActivity, setStorageActivity] = useState<FieldActivity>("idle");
+  const busy = saving || imageUploading || imageActivity === "busy" || storageActivity === "busy";
+  const unfinished = storageActivity === "draft" ? "请先保存或取消文件存储中的修改。"
+    : imageActivity === "draft" ? "请先添加或清空管理图片中的地址。" : "";
+  const blockWrite = busy || verifyBeforeWrite || !!unfinished;
+  const dirty = !!unfinished || JSON.stringify({ ...draft, storageLinks: undefined }) !== JSON.stringify({ ...originalItem, storageLinks: undefined })
     || tagText !== splitTags([...originalItem.tags, ...(originalItem.characterTags || [])].join("，")).join("，")
     || JSON.stringify(sourceIdDrafts) !== JSON.stringify(Object.fromEntries(Object.entries(originalItem.metadata?.sources || {}).filter(([provider]) => DETAIL_SOURCE_PROVIDERS.includes(provider as DetailSourceProvider))));
-  const { dialogRef, requestClose } = useDialogBehavior({ close, dirty, busy: saving || imageUploading });
+  const { dialogRef, requestClose, canClose } = useDialogBehavior({ close, dirty, busy });
+  useImperativeHandle(viewerGuard, () => canClose, [canClose]);
+  useEffect(() => {
+    if (embedded && (dirty || busy)) return protectUnsavedChanges();
+  }, [embedded, dirty, busy]);
   useEffect(() => {
     let active = true;
     if (["movie", "tv", "visual", "video"].includes(item.mediaType || "")) return () => { active = false; };
@@ -578,7 +626,7 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
     if (url) setImageValue(url);
   };
   const submit = async () => {
-    if (saveInFlight.current || imageUploading) return;
+    if (saveInFlight.current || blockWrite) return;
     saveInFlight.current = true;
     setSaving(true);
     setSaveError("");
@@ -659,18 +707,31 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
     }
   };
   const imageField = isVisual && <GalleryImagesField images={galleryImages} inputId="detail-gallery-images-input"
-    uploading={imageUploading} uploadImage={uploadImage} onChange={setGalleryImages} />;
-  const saveButton = <ActionButton variant="primary" onClick={() => { void submit(); }} disabled={saving || imageUploading}>
+    uploading={imageUploading} uploadImage={uploadImage} onChange={setGalleryImages} onActivity={embedded ? setImageActivity : undefined} />;
+  // Storage changes do not advance the work revision. Initialize the links
+  // from the verified response before unlocking this field, keeping the work draft mounted.
+  const storageField = <StorageLinksField key={verifyBeforeWrite ? "locked" : "active"} mediaId={draft.id}
+    initialLinks={galleryCheck?.status === "ready" ? galleryCheck.latest.storageLinks : draft.storageLinks}
+    onActivity={embedded ? setStorageActivity : undefined} onChange={(storageLinks) => setDraft((current) => ({ ...current, storageLinks }))} />;
+  const saveButton = <ActionButton variant="primary" onClick={() => { void submit(); }} disabled={blockWrite}
+    title={galleryCheck?.status === "checking" ? "核对版本后即可保存" : undefined}>
     {imageUploading ? "上传中…" : saving ? "保存中…" : saveError ? "重试保存" : embedded ? "保存" : "保存修改"}
   </ActionButton>;
   const errorNotice = saveError && <p className="detail-save-error" role="alert">{saveError}</p>;
-  return <div className={embedded ? "photo-edit-layer" : "overlay detail-overlay"} onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}><aside ref={dialogRef} tabIndex={-1} className={embedded ? "photo-edit-dialog" : "detail-drawer"} role="dialog" aria-modal="true" aria-labelledby="detail-title" aria-busy={saving}>
+  return <div className={embedded ? "photo-edit-layer" : "overlay detail-overlay"} onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
+    <aside ref={dialogRef} tabIndex={-1} className={embedded ? "photo-edit-dialog" : "detail-drawer"}
+      role={embedded ? "region" : "dialog"} aria-modal={embedded ? undefined : true} aria-labelledby="detail-title" aria-busy={busy}>
     {embedded ? <header className="photo-heading">
       <h2 id="detail-title">编辑作品</h2>
-      <button type="button" className="photo-cancel" onClick={requestClose} disabled={saving || imageUploading}>取消</button>
+      <button type="button" className="photo-cancel" onClick={requestClose} disabled={busy}>取消</button>
       {saveButton}
     </header> : <header><h2 id="detail-title">{isVisual ? "编辑画廊作品" : "收藏详情"}</h2><button onClick={requestClose} disabled={saving || imageUploading} aria-label="关闭详情">×</button></header>}
     {embedded && errorNotice}
+    {unfinished && <p className="photo-edit-hint" role="status">{unfinished}</p>}
+    {galleryCheck && "message" in galleryCheck && <p className="detail-save-error" role="alert">
+      {galleryCheck.message}
+      {galleryCheck.status === "error" && <button type="button" onClick={retryCheck}>重新核对</button>}
+    </p>}
     <fieldset className={embedded ? "photo-edit-content editor-fields" : "detail-content editor-fields"} data-media-type={mediaType} disabled={saving}>
       {!embedded && <>
       <section className="detail-hero">
@@ -692,7 +753,7 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
         <label className="wide">中文标题<input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
         {isVisual && <label>作者<input value={draft.author || ""} onChange={(event) => setDraft({ ...draft, author: event.target.value })} /></label>}
         <label className="wide">原名 / 外文名<input value={draft.jp} onChange={(event) => setDraft({ ...draft, jp: event.target.value })} /></label>
-        <label>媒体类型<RoundedSelect closeOnScroll={!embedded} value={mediaType} onChange={(next) => setDraft({ ...draft, mediaType: next, unit: mediaSettings[next].unit, source: next === "movie" || next === "tv" ? "manual" : draft.source === "vndb" && next === "game" ? "vndb" : draft.subjectId ? "bangumi" : "manual" })} options={mediaMeta.filter(([id]) => id !== "all").map(([id, label]) => ({ value: id as MediaType, label }))} ariaLabel="媒体类型" /></label>
+        <label inert={embedded && (imageActivity !== "idle" || imageUploading)}>媒体类型<RoundedSelect closeOnScroll={!embedded} value={mediaType} onChange={(next) => setDraft({ ...draft, mediaType: next, unit: mediaSettings[next].unit, source: next === "movie" || next === "tv" ? "manual" : draft.source === "vndb" && next === "game" ? "vndb" : draft.subjectId ? "bangumi" : "manual" })} options={mediaMeta.filter(([id]) => id !== "all").map(([id, label]) => ({ value: id as MediaType, label }))} ariaLabel="媒体类型" /></label>
         {!isMusic && !isVisual && !isVideo && <label>状态<RoundedSelect value={draft.status} onChange={(value) => setDraft({ ...draft, status: value })} options={[{ value: "watching", label: "进行中" }, { value: "wish", label: "未开始" }, { value: "finished", label: "已完成" }, { value: "library", label: "搁置" }, { value: "dropped", label: "抛弃" }]} ariaLabel="状态" /></label>}
         {!isMusic && !isVisual && !isMovie && !isVideo && <><label>当前进度（{setting.unit}）<input type="number" min="0" max={draft.total} value={draft.progress} onChange={(event) => setDraft({ ...draft, progress: Number(event.target.value) })} /></label><label>总进度（{setting.unit}）<input type="number" min="1" value={draft.total} onChange={(event) => setDraft({ ...draft, total: Number(event.target.value) })} /></label></>}
         {mediaType === "light_novel" && <label>书籍类型<RoundedSelect value={draft.metadata?.bookKind || "light_novel"} onChange={(value) => setDraft({ ...draft, metadata: normalizeMediaMetadata({ ...draft.metadata, bookKind: value }) })} options={[{ value: "light_novel", label: "轻小说" }, { value: "book", label: "普通书籍" }]} ariaLabel="书籍类型" /></label>}
@@ -711,10 +772,12 @@ function DetailDrawer({ embedded = false, item, collections, close, save, remove
       {!isVisual && !isVideo && <div className={`detail-source-links ${sourceLinksOpen ? "open" : "collapsed"}`}><button type="button" className="detail-source-links-toggle" onClick={() => setSourceLinksOpen((current) => !current)} aria-expanded={sourceLinksOpen}><span>关联来源 ID（可选）</span><b className={sourceLinksOpen ? "up" : "down"} aria-hidden="true" /></button>{sourceLinksOpen && <div className="detail-source-links-grid">{DETAIL_SOURCE_PROVIDERS.map((provider) => <label key={provider}><span>{DETAIL_SOURCE_LABELS[provider]}</span><input value={sourceIdDrafts[provider] || ""} onChange={(event) => setSourceId(provider, event.target.value)} placeholder="未绑定" /></label>)}</div>}</div>}
       {embedded && <>
         <Rating score={draft.score} onRate={(score) => setDraft({ ...draft, score })} />
-        {isVisual && <details className="photo-manage"><summary>管理图片 · {galleryImages.length} 张</summary>{imageField}</details>}
+        {isVisual && <details className="photo-manage"><summary>管理图片 · {galleryImages.length} 张</summary>
+          <fieldset className="photo-write-controls" disabled={verifyBeforeWrite || busy}>{imageField}</fieldset>
+        </details>}
       </>}
-      <StorageLinksField mediaId={draft.id} initialLinks={draft.storageLinks} onChange={(storageLinks) => setDraft((current) => ({ ...current, storageLinks }))} />
-      <footer><ActionButton variant="danger" onClick={() => { if (window.confirm(`确定移除《${draft.title}》吗？`)) remove(draft.id); }} disabled={saving || imageUploading}>移除条目</ActionButton>{!embedded && <>{errorNotice}{saveButton}</>}</footer>
+      {embedded ? <fieldset className="photo-write-controls" disabled={verifyBeforeWrite || busy}>{storageField}</fieldset> : storageField}
+      <footer><ActionButton variant="danger" onClick={() => { if (window.confirm(`确定移除《${draft.title}》吗？`)) remove(draft.id); }} disabled={blockWrite}>移除条目</ActionButton>{!embedded && <>{errorNotice}{saveButton}</>}</footer>
     </fieldset>
   </aside></div>;
 }

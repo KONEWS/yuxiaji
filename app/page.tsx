@@ -4,6 +4,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, loadDevices, loadMedia, loadTrackerState, removeDevice, removeMedia, saveDevice, saveMedia, saveTrackerState, searchRemoteAnime, uploadAvatar, uploadCustomBackground, uploadMediaImage, type DevicePayload, type MediaRecordPayload, type MediaUpdatePayload } from "./lib/client-api";
 import { DEFAULT_AVATAR_INITIAL, defaultDeviceCategoryLabels, defaultDeviceSubCategories, defaultSyncSettings, defaultTagPreferences, deviceCategoriesForPreferences, isCollectionMediaType, normalizeDeviceCategoryLabels, normalizeDeviceSubCategories, normalizeMediaMetadata, normalizeMediaType, normalizeSyncSettings, normalizeTagPreferences, normalizeMediaSubtype, normalizeVideoSubtypeLabels, normalizeVisualSubtypeLabels, tagDisplayName, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap, type SyncField, type SyncProvider, type SyncSettings, type TagPreferences, type SubtypeLabels, type SubtypeMedia } from "./lib/constants";
 import { CollectionSummary } from "./components/tracker/collection-summary";
+import { protectUnsavedChanges } from "./components/tracker/use-dialog-behavior";
 import { DeviceLibrary, normalizeDevice } from "./components/tracker/device-library";
 import { CoverImage } from "./components/tracker/common";
 import { defaultBackgroundTransform, defaultCoverFraming, normalizeBackgroundTransform, type BackgroundTransform } from "./lib/cover-framing";
@@ -45,12 +46,6 @@ type CachedTrackerState = {
   accentColor?: string;
   titleMode?: string;
 };
-
-function protectUnsavedChanges() {
-  const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-  window.addEventListener("beforeunload", protect);
-  return () => window.removeEventListener("beforeunload", protect);
-}
 
 function readClientCache<T>(key: string): T | null {
   if (typeof window === "undefined") return null;
@@ -560,7 +555,7 @@ export default function Home() {
       if (existingId && (!loadedAtEnqueue || !confirmed?.revision)) throw new Error("尚未读取到云端最新收藏，请刷新后重试。");
       const pending = [...(pendingMediaChanges.current.get(queueId)?.entries() || [])].filter(([key]) => key <= version).map(([, change]) => change);
       if (existingId && pending.some((change) => change.originalRevision !== undefined && change.originalRevision !== confirmed!.revision)) {
-        throw new Error("编辑期间收藏已更新，请保留草稿并重新打开最新收藏核对，不能直接覆盖。");
+        throw new ClientApiError("编辑期间收藏已更新，请保留草稿并重新打开最新收藏核对，不能直接覆盖。", 409, "media_conflict");
       }
       const combined = mergePendingChanges(pending.map((change) => change.patch));
       let result;
@@ -875,15 +870,16 @@ export default function Home() {
     setCalendarDay(day);
     setModal("calendar");
   };
-  const loadDetail = async (id: number) => {
+  const loadDetail = async (id: number, signal?: AbortSignal) => {
     const queueId = mediaLocalIds.current.get(id) || id;
     if (mediaSaveStates[queueId] !== undefined) throw new Error("这条收藏还有未确认的修改，请先重试保存，或刷新核对云端内容。");
     const requestId = ++detailRequest.current;
-    const payload = await loadMedia({ id: String(id) });
-    if (requestId !== detailRequest.current) return;
+    const payload = await loadMedia({ id: String(id) }, signal);
+    if (signal?.aborted || requestId !== detailRequest.current) return;
     const raw = payload.subjects[0];
     if (!raw) throw new Error("此收藏已被删除，请刷新收藏库。");
     const current = normalizeLoadedAnime(raw as Partial<Anime> & Record<string, unknown>);
+    if (current.id !== id) throw new Error("作品编号不匹配，请重新核对。");
     confirmedMedia.current.set(current.id, current);
     setAnime((items) => items.map((item) => item.id === id ? current : item));
     return current;
@@ -1297,7 +1293,7 @@ export default function Home() {
       />}
       {activeView === "acg" ? <MediaLibrary
         galleryEditor={{
-          load: loadDetail, discard: discardDetailEdits, remove: removeAnime,
+          load: loadDetail, pending: (id) => mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
           save: async (item, original) => {
             await persistAnime(item, original);
             return confirmedMedia.current.get(item.id) || item;
