@@ -1,10 +1,12 @@
 "use client";
 
-import { type ComponentProps, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, type ComponentType, useLayoutEffect, useRef, useState } from "react";
 import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
 import type { Anime } from "../../lib/tracker-types";
+import { ClientApiError } from "../../lib/client-api";
 import { refreshGalleryGroup, type GalleryPhoto } from "../../lib/gallery-layout";
+import { checkGalleryEdit, type GalleryCheck, type GalleryLoader } from "../../lib/gallery-edit";
 import { previewUrl } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 
@@ -16,10 +18,11 @@ function sourceLink(value?: string) {
   } catch { return null; }
 }
 
-function PhotoDetails({ photo, labels, resolution, edit }: {
+function PhotoDetails({ photo, labels, resolution, edit, pending }: {
   photo: GalleryPhoto;
   labels: SubtypeLabels;
   resolution: string;
+  pending: boolean;
   edit: () => void;
 }) {
   const { item, title, image, count, position } = photo;
@@ -31,7 +34,7 @@ function PhotoDetails({ photo, labels, resolution, edit }: {
   return <aside className="photo-details" aria-label="图片详情">
     <div className="photo-heading">
       <div><h2>{title}</h2>{subtitle && subtitle !== title && <p>{subtitle}</p>}</div>
-      <button type="button" onClick={edit}>编辑作品</button>
+      <button type="button" disabled={pending} onClick={edit}>编辑作品</button>
     </div>
     <dl>
       {item.author && <div><dt>作者</dt><dd>{item.author}</dd></div>}
@@ -54,12 +57,14 @@ export type GalleryEditor = Pick<ComponentProps<typeof DetailDrawer>,
   "collections" | "remove" | "uploadImage" | "imageUploading" | "visualSubtypeLabels" | "videoSubtypeLabels" | "syncSettings"
 > & {
   titleMode: string;
-  load: (id: number) => Promise<Anime | undefined>;
+  pending: (id: number) => boolean;
+  load: GalleryLoader;
   save: (item: Anime, original?: Anime) => Promise<Anime>;
   discard: (id: number) => void;
 };
 
 type ViewerProps = {
+  Drawer?: ComponentType<ComponentProps<typeof DetailDrawer>>;
   labels: SubtypeLabels;
   initialDetails: boolean;
   photos: GalleryPhoto[];
@@ -68,7 +73,7 @@ type ViewerProps = {
   editor: GalleryEditor;
 };
 
-export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDetails, labels, close, editor }: ViewerProps) {
+export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, initialIndex, initialDetails, labels, close, editor }: ViewerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -78,8 +83,9 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   const currentThumb = useRef<HTMLButtonElement>(null);
   const [details, setDetails] = useState(() => initialDetails || window.matchMedia("(min-width: 1050px)").matches);
   const [size, setSize] = useState<{ src: string; value: string } | null>(null);
-  const [editing, setEditing] = useState<{ item?: Anime; error?: string } | null>(null);
-  const editRequest = useRef(0);
+  const [editing, setEditing] = useState<GalleryCheck | null>(null);
+  const editRequest = useRef<AbortController | null>(null);
+  const viewerGuard = useRef<(() => boolean) | null>(null);
   const [photos, setPhotos] = useState(initialPhotos);
   const [index, setIndex] = useState(initialIndex);
   const [zoomed, setZoomed] = useState(false);
@@ -90,7 +96,7 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
-    return () => element.close();
+    return () => { editRequest.current?.abort(); element.close(); };
   }, []);
 
   useLayoutEffect(() => {
@@ -98,20 +104,23 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   }, [index, details]);
 
   async function edit() {
-    const request = ++editRequest.current;
-    setEditing({});
-    try {
-      const current = await editor.load(item.id);
-      if (request !== editRequest.current) return;
-      if (current?.mediaType !== "visual") throw new Error("作品类型已变化，请刷新画廊。");
-      setEditing({ item: current });
-    } catch (error) {
-      if (request === editRequest.current) setEditing({ error: error instanceof Error ? error.message : "读取作品失败，请重试。" });
-    }
+    editRequest.current?.abort();
+    const request = new AbortController();
+    editRequest.current = request;
+    setEditing({ status: "checking" });
+    const result = await checkGalleryEdit(item, editor.load, request.signal);
+    if (result && !request.signal.aborted) setEditing(result);
+  }
+
+  function exitViewer() {
+    if (viewerGuard.current && !viewerGuard.current()) return;
+    editRequest.current?.abort();
+    if (editing) editor.discard(item.id);
+    close();
   }
 
   function finish(updated?: Anime) {
-    editRequest.current++;
+    editRequest.current?.abort();
     setEditing(null);
     if (updated) {
       const next = refreshGalleryGroup(photos, index, updated, editor.titleMode);
@@ -124,8 +133,19 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   }
 
   function cancel() {
-    if (editing?.item) editor.discard(item.id);
-    finish(editing?.item);
+    editor.discard(item.id);
+    finish(editing && "latest" in editing ? editing.latest : undefined);
+  }
+
+  async function save(updated: Anime, original?: Anime) {
+    try {
+      finish(await editor.save(updated, original));
+    } catch (error) {
+      if (!(error instanceof ClientApiError) || error.code !== "media_conflict") throw error;
+      // Only drop the rejected queue entry. Keep the open drawer and its draft.
+      editor.discard(item.id);
+      setEditing({ status: "error", message: "保存时作品版本冲突，草稿已保留。" });
+    }
   }
 
   function show(next: number) {
@@ -157,21 +177,21 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   }, [zoomed, src]);
 
   return <dialog ref={dialog} className={details ? "gallery-viewer with-details" : "gallery-viewer"} aria-label="画廊大图"
-    onCancel={(event) => { event.preventDefault(); if (!editing) close(); else if (!editing.item) cancel(); }}
+    onCancel={(event) => { event.preventDefault(); exitViewer(); }}
     onKeyDown={(event) => {
       if (editing) return;
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
       show(index + (event.key === "ArrowRight" ? 1 : -1));
     }}>
-    <header className="viewer-bar" inert={!!editing}>
+    <header className="viewer-bar">
       <div className="viewer-title" aria-live="polite">
         <strong>{details ? "画廊" : title}</strong>
         <small>{!details && item.author && `${item.author} · `}{index + 1} / {photos.length}</small>
       </div>
-      <button type="button" aria-label="切换两倍放大" aria-pressed={zoomed} disabled={broken} onClick={() => setZoomed(!zoomed)}>{zoomed ? "还原" : "2×"}</button>
-      <button type="button" aria-expanded={details} onClick={() => setDetails(!details)}>详情</button>
-      <button type="button" className="viewer-close" aria-label="关闭大图" onClick={close}>×</button>
+      <button type="button" aria-label="切换两倍放大" aria-pressed={zoomed} disabled={broken || !!editing} onClick={() => setZoomed(!zoomed)}>{zoomed ? "还原" : "2×"}</button>
+      <button type="button" disabled={!!editing} aria-expanded={details} onClick={() => setDetails(!details)}>详情</button>
+      <button type="button" className="viewer-close" aria-label="关闭大图" onClick={exitViewer}>×</button>
     </header>
     <div inert={!!editing} className="viewer-stage" ref={stage}
       onTouchStart={(event) => {
@@ -230,18 +250,15 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
     </nav>
     {details && <div className="photo-stack">
       <div className="photo-info" inert={!!editing}>
-        <PhotoDetails key={item.id} photo={photo} labels={labels} edit={edit}
+        <PhotoDetails key={item.id} photo={photo} labels={labels} edit={edit} pending={editor.pending(item.id)}
           resolution={!broken && size?.src === src ? size.value : ""} />
       </div>
       {editing && <div className="photo-editor">
-        {editing.item ? <LazyPanel close={cancel}>
-          <DetailDrawer {...editor} embedded item={editing.item} close={cancel}
+        <LazyPanel close={cancel} fallback={<div className="photo-heading"><button type="button" onClick={cancel}>取消编辑</button></div>}>
+          <Drawer {...editor} embedded item={item} close={cancel} viewerGuard={viewerGuard} galleryCheck={editing} retryCheck={edit}
             remove={(id) => { editor.remove(id); close(); }}
-            save={async (updated, original) => finish(await editor.save(updated, original))} />
-        </LazyPanel> : <div className="photo-heading">
-          <p role={editing.error ? "alert" : "status"}>{editing.error || "正在读取作品…"}</p>
-          <button type="button" onClick={cancel}>返回详情</button>
-        </div>}
+            save={save} />
+        </LazyPanel>
       </div>}
     </div>}
   </dialog>;
