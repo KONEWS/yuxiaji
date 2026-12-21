@@ -87,7 +87,9 @@ ZIP 压缩包不能直接作为封面。批量回填应先解包并根据清单�
 
 只有经过 OAuth 验证的服务端请求，才能创建内部 `chatgpt` 内容身份并调用固定的内容 API。任何客户端 Header、旧 Agent Token 或浏览器 Cookie 都不能直接取得该身份。
 
-核心文件：`app/lib/mcp-server.ts`、`app/lib/mcp-content-tools.ts`、`app/lib/mcp-file-image.ts`、`app/lib/mcp-music-cover.ts`、`app/lib/mcp-oauth.ts`、`app/lib/agent-auth.ts`、`worker/index.ts`。隔离 Worker 回归测试：`tests/mcp-connection.test.mjs`。
+`app/lib/mcp-server.ts` 负责浏览器来源、128 KiB 请求上限和提前拒绝时的请求体处理。`mcp-rpc.ts` 解析 JSON-RPC，无请求 ID 的通知不会执行工具。`mcp-dispatch.ts` 按路径、方法和授权范围分发调用。`mcp-content-tools.ts` 限制可用字段，音乐封面由 `mcp-file-image.ts` 和 `mcp-music-cover.ts` 处理。
+
+通过 `tests/mcp-connection.test.mjs` 验证授权、刷新、撤销、权限隔离和工具调用。`tests/rendered-html.test.mjs` 在编译后的 Worker 上连续执行匿名 MCP POST 和两种管理页 GET，每轮共用 4 秒时限、无重试。未登录的浏览器应收到 302，要求 JSON 的客户端应收到 401。
 
 生产发布先按项目既有顺序应用迁移、查询表名及部署 Worker，再运行 `npm run verify:content-connector`，验证四个 OAuth 表的实际字段和公开 discovery、Muse 回调与浏览器授权提示、匿名拒绝、连接管理登录边界。该检查不签发授权，不读取或修改用户收藏。
 

@@ -160,21 +160,33 @@ test("the compiled production Worker serves MCP discovery before the browser gua
   assert.equal(new URL(issuer.authorization_endpoint).pathname, "/connect/chatgpt");
 });
 
-test("the compiled production Worker keeps MCP separate from browser and Agent routes", async () => {
-  const response = await fetchLocal("/mcp", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-  });
-  assert.equal(response.status, 401);
-  assert.ok(response.headers.get("www-authenticate")?.includes("oauth-protected-resource/mcp"));
-  assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/i);
-  assert.equal((await response.json()).error, "invalid_token");
-
-  const management = await fetchLocal("/connect/chatgpt/manage", { redirect: "manual" });
-  assert.equal(management.status, 302);
-  const login = new URL(management.headers.get("location"));
-  assert.equal(login.pathname, "/login");
-  assert.equal(login.searchParams.get("next"), "/connect/chatgpt/manage");
+test("compiled MCP rejects unauthorized POSTs without stalling the next management request", async () => {
+  const origin = "http://" + worker.address + ":" + worker.port;
+  // No retry and no forced Connection: close. Include the redirect body and
+  // JSON challenge in the same deadline, not just the time to response headers.
+  for (let id = 0; id < 3; id++) {
+    const signal = AbortSignal.timeout(4000);
+    const response = await fetch(origin + "/mcp", {
+      method: "POST", headers: { "content-type": "application/json" }, signal,
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
+    });
+    assert.equal(response.status, 401);
+    assert.ok(response.headers.get("www-authenticate")?.includes("oauth-protected-resource/mcp"));
+    assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/i);
+    assert.equal((await response.json()).error, "invalid_token");
+    const management = await fetch(origin + "/connect/chatgpt/manage", { redirect: "manual", signal });
+    assert.equal(management.status, 302);
+    const login = new URL(management.headers.get("location"));
+    assert.equal(login.origin, origin);
+    assert.equal(login.pathname, "/login");
+    assert.equal(login.searchParams.get("next"), "/connect/chatgpt/manage");
+    await management.arrayBuffer();
+    const api = await fetch(origin + "/connect/chatgpt/manage", {
+      redirect: "manual", headers: { accept: "application/json" }, signal,
+    });
+    assert.equal(api.status, 401);
+    assert.ok((await api.json()).error);
+  }
 });
 
 test("multipart API uploads larger than 1 MiB reach Agent authentication", async () => {

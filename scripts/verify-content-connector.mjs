@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
 
 // Run after deployment using the same scoped Cloudflare credentials. This
 // checks schema and public protocol boundaries without granting OAuth access
@@ -10,25 +8,21 @@ const base = new URL(process.env.YUEXIAJI_BASE_URL || "https://yuexia.luo66ccff.
 const requiredColumns = {
   user_state: ["background_transform_json"],
   user_devices: ["cover_offset_x", "cover_offset_y"],
-  agent_operations: ["request_hash", "retry_safe", "started_at"],
   mcp_oauth_clients: ["client_id", "client_name", "redirect_uris_json", "created_at"],
   mcp_oauth_grants: ["id", "user_key", "client_id", "resource", "scopes_json", "created_at", "last_used_at", "revoked_at"],
   mcp_oauth_codes: ["code_hash", "grant_id", "client_id", "redirect_uri", "resource", "code_challenge", "scopes_json", "expires_at", "consumed_at"],
   mcp_oauth_tokens: ["token_hash", "grant_id", "client_id", "resource", "token_type", "scopes_json", "created_at", "expires_at", "used_at"],
 };
-async function schemaFields(command) {
-  const { stdout } = await promisify(execFile)(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"),
-    "d1", "execute", "yuexiaji-db", "--remote", "--config", "wrangler.jsonc", "--command", command, "--json"],
-  { maxBuffer: 1024 * 1024, timeout: 60000 });
-  const [query] = JSON.parse(stdout);
-  assert.ok(query?.success, `Remote D1 schema query succeeds for ${command}`);
-  return query.results.map((row) => row.name);
+await verifyOperationHistory();
+const tables = Object.keys(requiredColumns);
+const sql = tables.map(table => "PRAGMA table_info('" + table + "');").join(" ");
+const results = await remoteSchema(sql + " PRAGMA index_info('user_subjects_user_updated_idx');");
+assert.equal(results.length, tables.length + 1);
+for (const [index, table] of tables.entries()) {
+  const actual = new Set(results[index].map(row => row.name));
+  for (const column of requiredColumns[table]) assert.ok(actual.has(column), table + "." + column + " missing in production");
 }
-for (const [table, names] of Object.entries(requiredColumns)) {
-  const actual = new Set(await schemaFields(`PRAGMA table_info('${table}')`));
-  for (const name of names) assert.ok(actual.has(name), `${table}.${name} exists in the production database`);
-}
-assert.deepEqual(await schemaFields("PRAGMA index_info('user_subjects_user_updated_idx')"), ["user_key", "updated_at"]);
+assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "updated_at"]);
 console.log("Verified production user_state.background_transform_json and user_subjects_user_updated_idx(user_key, updated_at)");
 console.log("Verified production device cover offsets, all four OAuth tables and Agent operation recovery fields");
 
@@ -48,6 +42,17 @@ async function verify(path, init, check) {
   throw failure;
 }
 
+await verify("/api/agent/gallery/upload", {}, async (response) => {
+  assert.equal(response.status, 405);
+  assert.equal(response.headers.get("allow"), "POST");
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  assert.deepEqual((await response.json()).uploadModes, ["legacy", "prepared-v1"]);
+});
+await verify("/connect/chatgpt/manage", { headers: { accept: "application/json" } }, async response => {
+  assert.equal(response.status, 401);
+  assert.ok((await response.json()).error);
+});
+console.log("Verified gallery prepared-v1 and the anonymous MCP management JSON boundary");
 await verify("/.well-known/oauth-protected-resource/mcp", {}, async (response) => {
   assert.equal(response.status, 200, "Production MCP protected-resource metadata is public");
   const data = await response.json();

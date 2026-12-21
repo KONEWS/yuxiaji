@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { Miniflare } from "miniflare";
+import wrangler from "wrangler";
+
+const endpoint = "http://localhost/api/agent/gallery/upload";
+// Static lossless WebPs, 8x4 and 4x2, respectively.
+const display = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA=", "base64");
+const preview = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQ1UZ0t/+BiOh/AAA=", "base64");
+
+function compiledWorker(bindings) {
+  const root = resolve("dist/server");
+  const config = JSON.parse(readFileSync(join(root, "wrangler.json"), "utf8"));
+  const main = resolve(root, config.main);
+  const scripts = readdirSync(root, { recursive: true }).filter(name => name.endsWith(".js")).map(name => resolve(root, name));
+  const paths = [main, ...scripts.filter(path => path !== main)];
+  return new Miniflare({
+    modulesRoot: root,
+    modules: paths.map(path => ({ type: "ESModule", path })),
+    compatibilityDate: config.compatibility_date,
+    compatibilityFlags: config.compatibility_flags,
+    d1Databases: ["DB"],
+    r2Buckets: ["BUCKET"],
+    // No Images binding. Neither uploads nor retries should need it.
+    bindings,
+  });
+}
+
+async function post(worker, token, key, gallery, source) {
+  const form = new FormData();
+  form.set("galleryId", String(gallery));
+  form.set("uploadMode", "prepared-v1");
+  form.set("sourceSha256", source);
+  form.set("display", new Blob([display], { type: "image/webp" }), "display.webp");
+  form.set("wallPreview", new Blob([preview], { type: "image/webp" }), "wall.webp");
+  const req = new Request(endpoint, { method: "POST", body: form });
+  const response = await worker.dispatchFetch(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "idempotency-key": key,
+      "content-type": req.headers.get("content-type"),
+    },
+    body: await req.arrayBuffer(),
+  });
+  return { status: response.status, replay: response.headers.get("x-idempotent-replay"), body: await response.json() };
+}
+
+async function isolatedWorker(t) {
+  const owner = "isolated-owner";
+  const nova = randomUUID();
+  const hikari = randomUUID();
+  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari });
+  t.after(() => worker.dispose());
+  const db = await worker.getD1Database("DB");
+  for (const name of readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort()) {
+    const sql = wrangler.unstable_splitSqlQuery(readFileSync(join("drizzle", name), "utf8"));
+    await db.batch(sql.map(query => db.prepare(query)));
+  }
+  return { db, worker, owner, nova, hikari };
+}
+
+test("compiled MCP accepts existing grants, enforces their scope and observes immediate revocation", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const resource = "http://localhost/mcp";
+  const token = "yx_access_" + randomBytes(32).toString("base64url");
+  const hash = createHash("sha256").update(token).digest("hex");
+  const scopes = JSON.stringify(["content:read"]);
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO mcp_oauth_clients(client_id,client_name,redirect_uris_json,created_at) VALUES('client','Fixture','[]',?)").bind(now),
+    db.prepare("INSERT INTO mcp_oauth_grants(id,user_key,client_id,resource,scopes_json,created_at) VALUES('grant',?,'client',?,?,?)")
+      .bind(owner, resource, scopes, now),
+    db.prepare(`INSERT INTO mcp_oauth_tokens(token_hash,grant_id,client_id,resource,token_type,scopes_json,created_at,expires_at)
+      VALUES(?,'grant','client',?,'access',?,?,?)`).bind(hash, resource, scopes, now, now + 60000),
+  ]);
+  const send = async (method, params = {}, bearer = token) => {
+    const response = await worker.dispatchFetch(resource, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + bearer },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal((await send("tools/list", {}, nova)).status, 401);
+  assert.equal((await send("tools/list")).body.result.tools.length, 17);
+  const info = await send("tools/call", { name: "connection_info" });
+  assert.deepEqual(info.body.result.structuredContent.scopes, ["content:read"]);
+  const denied = await send("tools/call", { name: "create_media", arguments: {
+    type: "visual", title: "Out of scope", idempotencyKey: "read-only-grant",
+  } });
+  assert.equal(denied.body.result.isError, true);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subjects").first()).n, 0);
+  await db.prepare("UPDATE mcp_oauth_grants SET revoked_at=? WHERE id='grant'").bind(Date.now()).run();
+  assert.equal((await send("tools/list")).status, 401);
+});
+
+test("compiled Worker accepts both agents' prepared uploads without Images and keeps one pair per original", async t => {
+  const { db, worker, owner, nova, hikari } = await isolatedWorker(t);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(91,?,'visual','Compiled WebP',1)").bind(owner).run();
+  const probe = await worker.dispatchFetch(endpoint);
+  assert.equal(probe.status, 405);
+  assert.equal(probe.headers.get("allow"), "POST");
+  assert.deepEqual((await probe.json()).uploadModes, ["legacy", "prepared-v1"]);
+  const hash = "a".repeat(64);
+  assert.equal((await post(worker, randomUUID(), "invalid", 91, hash)).status, 401);
+  const first = await post(worker, nova, "nova-test", 91, hash);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(first.body.uploadMode, "prepared-v1");
+  const again = await post(worker, nova, "nova-test", 91, hash);
+  assert.equal(again.replay, "true");
+  assert.deepEqual(again.body, first.body);
+  const second = await post(worker, hikari, "hikari-test", 91, hash);
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.skipped, true);
+  assert.equal(second.body.thumbnailUrl, first.body.thumbnailUrl);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  const key = first.body.objectKey;
+  const primary = await r2.get(key);
+  assert.equal(primary.customMetadata.wallPreview, "provided");
+  assert.deepEqual(Buffer.from(await primary.arrayBuffer()), display);
+  assert.deepEqual(Buffer.from(await (await r2.get(key + ".wall-v1.webp")).arrayBuffer()), preview);
+  assert.equal((await r2.list()).objects.length, 2);
+  const rows = await db.prepare("SELECT width,height,image_hash FROM user_subject_images WHERE subject_id=91").all();
+  assert.deepEqual(rows.results, [{ width: 8, height: 4, image_hash: hash }]);
+  assert.equal((await post(worker, hikari, "hikari-new", 91, "b".repeat(64))).status, 201);
+  assert.equal((await r2.list()).objects.length, 4);
+
+  const same = "c".repeat(64);
+  const race = await Promise.all([nova, hikari, nova, hikari].map((agent, i) =>
+    post(worker, agent, "concurrent-" + i, 91, same)));
+  assert.deepEqual(race.map(item => item.status).sort(), [200, 200, 200, 201]);
+  assert.equal(new Set(race.map(item => item.body.thumbnailUrl)).size, 1);
+  assert.equal((await r2.list()).objects.length, 6);
+  const totals = await db.prepare("SELECT COUNT(*) AS n, SUM(is_cover) AS covers FROM user_subject_images WHERE subject_id=91").first();
+  assert.deepEqual(totals, { n: 3, covers: 1 });
+  const firstCover = await db.prepare("SELECT thumbnail FROM user_subjects WHERE id=91").first();
+  assert.equal(firstCover.thumbnail, first.body.thumbnailUrl);
+
+  // Leave a single free slot, then race two distinct original hashes.
+  await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM n WHERE i<59)
+    INSERT INTO user_subject_images(user_key,subject_id,thumbnail,sort_order,created_at,updated_at)
+    SELECT ?,91,'fixture-' || i,i-1,1,1 FROM n`).bind(owner).run();
+  const finalSlot = await Promise.all([
+    post(worker, nova, "last-slot-1", 91, "d".repeat(64)),
+    post(worker, hikari, "last-slot-2", 91, "e".repeat(64)),
+  ]);
+  assert.deepEqual(finalSlot.map(item => item.status).sort(), [201, 409]);
+  const filled = await db.prepare("SELECT COUNT(*) AS n, SUM(is_cover) AS covers FROM user_subject_images WHERE subject_id=91").first();
+  assert.deepEqual(filled, { n: 60, covers: 1 });
+  assert.equal((await r2.list()).objects.length, 8);
+});

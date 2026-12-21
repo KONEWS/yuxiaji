@@ -139,7 +139,7 @@ npm test
 npm run deploy:built
 ```
 
-`npm test` 会先构建，再运行本地测试，覆盖存储链接/画廊分批查询、存储 API、Agent 放送代理、本地 Cloudflare Worker 登录页、内容 MCP/OAuth、日历追更、偏好同步、媒体进度与保存冲突等。`npm run deploy:built` 按项目要求先应用远端 D1 迁移，再查询表名、部署已验证的 Worker，最后只读验证 MCP OAuth 字段和线上协议边界。也可执行 `npm run deploy` 一次完成检查、构建、测试和生产部署。
+`npm test` 构建 Worker 后运行本地测试，覆盖双 WebP 上传与去重、内容 MCP/OAuth、存储、放送、登录、偏好与媒体保存等。全部通过后生成发布校验记录。`npm run deploy:built` 先核对当前分支、测试产物及 D1 迁移历史，再应用远端迁移、查询表名、部署 Worker，最后只读验证线上画廊和 MCP 协议。详见[部署说明](docs/GITHUB_CLOUDFLARE.md)。也可执行 `npm run deploy` 一次完成检查、构建、测试和生产部署。
 
 生产密钥使用 `wrangler secret put` 配置，不要写入 `wrangler.jsonc`；`dist/server/wrangler.json` 是构建中间产物，生产命令使用根配置。根配置已固定当前生产账户，避免多个 Cloudflare 账户时部署到错误目标。
 

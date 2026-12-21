@@ -380,35 +380,52 @@ async function revokeToken(request: Request) {
 }
 
 async function manage(request: Request) {
-  const wantsJson = request.headers.get("accept")?.includes("application/json") === true;
-  const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: headers() });
-  const modalUrl = new URL("/?security=1&mcp=1", request.url);
-  if (request.method === "POST") {
-    const failure = csrfFailure(request);
-    if (failure) return failure;
+  const writing = request.method === "POST";
+  const api = request.headers.get("accept")?.split(",").some(item => item.trim().split(";")[0] === "application/json");
+  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: headers() });
+  const dialog = () => redirect(new URL("/?security=1&mcp=1", request.url));
+  if (writing) {
+    const denied = csrfFailure(request);
+    if (denied) return denied;
   }
-  const current = await admin(request);
-  if (current instanceof Response) {
-    if (!wantsJson) return current;
-    const loginRequired = new URL(current.headers.get("location")!).pathname === "/login";
-    return reply({ error: loginRequired ? "请重新登录" : "请先修改临时密码" }, loginRequired ? 401 : 403);
+  const session = await getAdminSession(request);
+  if (!session) {
+    if (api) return reply({ error: "请登录后管理连接" }, 401);
+    const login = new URL("/login", request.url);
+    login.searchParams.set("next", "/connect/chatgpt/manage");
+    return redirect(login);
   }
-  if (!wantsJson && request.method === "GET") return redirect(modalUrl);
-  const owner = getCurrentUser();
-  if (request.method === "POST") {
-    const params = await form(request);
-    if (!await validCsrf(request, current, params.get("csrf_token"))) return reply({ error: "授权列表已过期，请重新读取后再撤销。" }, 403);
-    const grantId = required(params, "grant_id", 160);
-    if (required(params, "action", 16) !== "revoke") throw new OAuthError("invalid_request", "Unsupported action");
-    await getDb().update(mcpOAuthGrants).set({ revokedAt: new Date() }).where(and(eq(mcpOAuthGrants.id, grantId), eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt)));
-    return wantsJson ? reply({ ok: true }) : redirect(modalUrl);
+  if (session.account.mustChangePassword) {
+    return api ? reply({ error: "请先更新临时密码" }, 403) : redirect(new URL("/?security=1&force=1", request.url));
   }
-  const grants = await getDb().select({ id: mcpOAuthGrants.id, scopes: mcpOAuthGrants.scopesJson, createdAt: mcpOAuthGrants.createdAt, lastUsedAt: mcpOAuthGrants.lastUsedAt, clientName: mcpOAuthClients.clientName }).from(mcpOAuthGrants).innerJoin(mcpOAuthClients, eq(mcpOAuthGrants.clientId, mcpOAuthClients.clientId)).where(and(eq(mcpOAuthGrants.userKey, owner), isNull(mcpOAuthGrants.revokedAt))).orderBy(desc(mcpOAuthGrants.createdAt));
-  const csrf = await csrfToken(request, current);
-  return reply({ csrf, grants: grants.map(({ lastUsedAt, ...grant }) => ({
-    ...grant, createdAt: grant.createdAt.toISOString(), scopes: storedScopes(grant.scopes),
-    status: lastUsedAt ? "completed" : "pending",
-  })) });
+  if (!writing && !api) return dialog();
+
+  const grants = mcpOAuthGrants;
+  const owned = and(eq(grants.userKey, getCurrentUser()), isNull(grants.revokedAt));
+  if (writing) {
+    const values = await form(request);
+    if (!await validCsrf(request, session, values.get("csrf_token"))) {
+      return reply({ error: "请重新打开连接管理，再尝试撤销" }, 403);
+    }
+    if (values.get("action") !== "revoke") return reply({ error: "仅支持撤销连接" }, 400);
+    const id = required(values, "grant_id", 160);
+    await getDb().update(grants).set({ revokedAt: new Date() }).where(and(owned, eq(grants.id, id)));
+    return api ? reply({ ok: true }) : dialog();
+  }
+
+  const list = getDb().select({
+    id: grants.id, clientName: mcpOAuthClients.clientName, createdAt: grants.createdAt,
+    scopesJson: grants.scopesJson, lastUsed: grants.lastUsedAt,
+  }).from(grants).innerJoin(mcpOAuthClients, eq(grants.clientId, mcpOAuthClients.clientId))
+    .where(owned).orderBy(desc(grants.createdAt), desc(grants.id));
+  const [csrf, rows] = await Promise.all([csrfToken(request, session), list]);
+  return reply({
+    csrf,
+    grants: rows.map(row => ({
+      id: row.id, clientName: row.clientName, createdAt: row.createdAt.toISOString(),
+      scopes: storedScopes(row.scopesJson), status: row.lastUsed === null ? "pending" : "completed",
+    })),
+  });
 }
 
 /** Exact OAuth routes run before the browser guard; consent still requires it. */
@@ -443,24 +460,36 @@ export async function handleMcpOAuth(request: Request): Promise<Response | null>
   }
 }
 
-/** MCP accepts its own opaque access tokens only, never browser or Agent auth. */
-export async function authenticateMcpRequest(request: Request): Promise<{ grantId: string; userKey: string; scopes: string[] } | Response> {
-  const unauthorized = (description: string) => {
-    const response = oauthError("invalid_token", description, 401);
-    response.headers.set("www-authenticate", `Bearer resource_metadata="${new URL(request.url).origin}/.well-known/oauth-protected-resource/mcp", scope="${SCOPES.join(" ")}", error="invalid_token"`);
-    return response;
+// Resolve the bearer, client, resource, owner and non-revoked grant together.
+// The caller never supplies an identity or a set of trusted scopes.
+export async function authenticateMcpRequest(request: Request) {
+  const denied = () => {
+    const metadata = new URL("/.well-known/oauth-protected-resource/mcp", request.url);
+    const challenge = 'Bearer resource_metadata="' + metadata.href + '", scope="' + SCOPES.join(" ") + '", error="invalid_token"';
+    const responseHeaders = headers();
+    responseHeaders.set("WWW-Authenticate", challenge);
+    return Response.json({ error: "invalid_token", error_description: "A valid content authorization is required" },
+      { status: 401, headers: responseHeaders });
   };
-  const value = request.headers.get("authorization");
-  const token = value?.match(/^Bearer (yx_access_[A-Za-z0-9_-]{43})$/i)?.[1];
-  if (!token) return unauthorized("A content-connector OAuth access token is required");
+  const bearer = /^Bearer (yx_access_[A-Za-z0-9_-]{43})$/i.exec(request.headers.get("authorization") ?? "");
+  if (!bearer) return denied();
+  const t = mcpOAuthTokens;
+  const g = mcpOAuthGrants;
   try {
-    const [row] = await getDb().select().from(mcpOAuthTokens).where(and(eq(mcpOAuthTokens.tokenHash, (await digest(token)).hex), eq(mcpOAuthTokens.tokenType, "access"), eq(mcpOAuthTokens.resource, resource(request)))).limit(1);
-    if (!row || row.expiresAt.getTime() <= Date.now()) return unauthorized("Access token is invalid or expired");
-    const grant = await activeGrant(row.grantId, row.clientId, resource(request));
-    if (!grant) return unauthorized("This content authorization has been revoked");
-    const scopes = storedScopes(row.scopesJson);
-    const grantedScopes = storedScopes(grant.scopesJson);
-    if (scopes.some((scope) => !grantedScopes.includes(scope))) return unauthorized("Access token scopes are invalid");
-    return { grantId: grant.id, userKey: grant.userKey, scopes };
-  } catch { return oauthError("server_error", "Authentication service is temporarily unavailable", 503); }
+    const hash = await digest(bearer[1]);
+    const [row] = await getDb().select({
+      userKey: g.userKey, grantId: g.id, granted: g.scopesJson, tokenScopes: t.scopesJson,
+    }).from(t).innerJoin(g, and(eq(t.grantId, g.id), eq(t.clientId, g.clientId), eq(t.resource, g.resource)))
+      .where(and(
+        eq(t.tokenHash, hash.hex), eq(t.tokenType, "access"), gt(t.expiresAt, new Date()),
+        eq(t.resource, resource(request)), eq(g.userKey, getCurrentUser()), isNull(g.revokedAt),
+      )).limit(1);
+    if (!row) return denied();
+    const scopes = storedScopes(row.tokenScopes);
+    const grant = new Set(storedScopes(row.granted));
+    if (!scopes.includes("content:read") || !scopes.every(scope => grant.has(scope))) return denied();
+    return { userKey: row.userKey, grantId: row.grantId, scopes };
+  } catch {
+    return Response.json({ error: "server_error" }, { status: 503, headers: headers() });
+  }
 }

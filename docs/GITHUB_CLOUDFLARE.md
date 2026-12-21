@@ -22,13 +22,21 @@ GitHub Actions 需要独立的 Cloudflare 部署 Token 和 Account ID；本地 W
 
 - 每次分支推送、Pull Request 和手动运行都会执行 `npm ci`、`npm run check`、`npm test`。`npm test` 已包含构建和全部回归测试，采用 Node.js `22.22.2` 与锁文件。
 - `master` 推送（包括合并 Pull Request）通过检查后自动部署生产。其他分支的手动运行只执行检查；生产手动运行必须选择 `master`。
-- 部署 job 下载同一次运行已测试的 `dist/client` 与 `dist/server`，包含构建所需隐藏文件，随后调用 `npm run deploy:built`。Cloudflare 凭据仅提供给凭据检查与部署步骤；Pull Request 检查不接收部署 Token。
+- 部署 job 下载同一次运行已测试的 `dist/client`、`dist/server` 和 `dist/verified-release.json`，包含构建所需隐藏文件，随后调用 `npm run deploy:built`。Cloudflare 凭据仅提供给凭据检查与部署步骤，Pull Request 检查不接收部署 Token。
 - 正在执行的生产流程不会被后续推送取消。GitHub 保留最新的待运行流程；开始部署前会再核对 `master`，旧提交的重跑会停止，避免覆盖更新版本。
 - 如果仓库配置了 Cloudflare Workers Builds 或其他部署服务，请只启用一个生产自动部署入口，避免同一个提交重复部署或漏掉数据库迁移。
 
 GitHub 工作流位于 [`.github/workflows/cloudflare.yml`](../.github/workflows/cloudflare.yml)。Actions 的生产 job 记录迁移、表名查询和 Worker 版本；完成后仍需核对真实网站与本次修改涉及的 API。
 
 ## 部署顺序与数据库
+
+本地发布前执行 `npm run check` 和 `npm test`。测试开始时记录源码、配置、依赖锁文件、迁移与测试的摘要，构建结束后记录产物摘要。整套测试通过且两个摘要均未改变时才生成 `dist/verified-release.json`。单独运行构建不能生成完整测试记录。
+
+`npm run verify:release` 只读核对线上分支、测试记录、Wrangler 发布位置和 D1 迁移状态。本地 Git 提交必须包含远端当前 `master`，Actions 则校验部署 job 从 GitHub 查询的最新提交。无法访问远端或分支落后时停止。请保留未提交改动，在基于最新 `master` 的工作区中完成变更和验证。避免从旧目录直接运行 Wrangler 发布。
+
+发布前会比对根配置和产物中的账户、Worker 名称、入口、静态资源、D1 数据库和 R2 存储桶，并校验绑定名。若设置了 `CLOUDFLARE_ACCOUNT_ID`，它也必须与项目配置一致。
+
+迁移 `0026_agent_operation_recovery.sql` 负责三列。`request_hash` 为可空 TEXT，`started_at` 为可空 INTEGER，二者均无默认值。`retry_safe` 为非空 INTEGER，默认 false。已记录正式迁移且三列一致时，允许历史库多出一条 `0026_agent_operation_request_hash.sql` 记录，无需补文件或修改迁移表。若正式记录缺失但字段已存在，先核实库的历史和备份，禁止盲目重放加列语句。
 
 `npm run deploy:built` 使用已验证产物，严格按照项目指定顺序运行：
 
@@ -43,7 +51,7 @@ GitHub CI 无交互运行迁移，Wrangler 会跳过确认并捕获备份；失�
 
 Schema 变更必须提交经过审阅的 `drizzle/*.sql` 和对应元数据。尽量采用与当前线上版本兼容的迁移；迁移已成功而 Worker 部署失败时，数据库仍保留新 Schema。涉及删表、删列或改变已有数据含义的迁移，先按项目要求安排备份与验证，再合并生产分支。表名查询用于核对数据库对象，新增/更改列还需要检查实际字段与生产 API 回读。
 
-内容插件发布后，`verify:content-connector` 通过远端只读 SQL 验证背景构图列、收藏排序索引的列顺序和四个 OAuth 表的实际列，再核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界；不创建授权、不访问或修改收藏。验证步骤使用部署步骤已有的 Cloudflare 凭据，不能仅以表名存在代替字段核对。
+发布后，`verify:content-connector` 通过远端只读 SQL 验证操作恢复字段、背景构图列、收藏排序索引的列顺序和四个 OAuth 表的实际列。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `prepared-v1` 声明。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。
 
 GitHub 保存源码、迁移、测试和配置。生产 D1 数据、R2 图片、管理员信息与密钥保存在原有 Cloudflare 资源中；更换账户或新建环境时，需要另行迁移数据并配置资源绑定和密钥。
 

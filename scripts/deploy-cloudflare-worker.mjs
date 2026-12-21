@@ -3,7 +3,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyOutput } from "./verified-output.mjs";
+import { checkReleaseSource } from "./check-release-source.mjs";
 
+checkReleaseSource(process.cwd());
+verifyOutput("verify");
 const { YUEXIAJI_OPENLIST_BACKUP_TOKEN: token, ...env } = process.env;
 const args = ["deploy", "--config", "wrangler.jsonc"];
 const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));

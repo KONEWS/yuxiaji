@@ -43,7 +43,8 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 | 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方直接显示登录会话，列表在卡片内滚动） |
 | Bangumi 账户与来源同步设置 | 首页「设置 → 数据源与同步」中的 `app/components/security-panel.tsx` |
 | 前端类型、枚举和规范化 | `app/lib/tracker-types.ts`、`constants.ts`、`tracker-data.ts` |
-| ChatGPT、Claude 及桌面 MCP 内容连接、OAuth 与撤销 | `app/lib/mcp-server.ts`、`mcp-content-tools.ts`、`mcp-oauth.ts`、`docs/CHATGPT_CONTENT_PLUGIN.md` |
+| Agent 画廊上传、WebP 校验与入库 | `app/api/agent/gallery/upload/route.ts`、`app/lib/gallery-upload-input.ts`、`gallery-webp.ts`、`gallery-upload-storage.ts`、`gallery-upload-attachment.ts` |
+| ChatGPT、Claude 及桌面 MCP 内容连接、OAuth 与撤销 | `app/lib/mcp-server.ts`、`mcp-rpc.ts`、`mcp-dispatch.ts`、`mcp-content-tools.ts`、`mcp-oauth.ts`、`docs/CHATGPT_CONTENT_PLUGIN.md` |
 | ChatGPT 音乐封面附图上传 | `app/lib/mcp-file-image.ts`、`mcp-music-cover.ts`；经 OAuth 内部调用，未增加公开 Agent 入口 |
 
 媒体类型：`anime`、`movie`、`tv`、`game`、`light_novel`、`manga`、`music`、`visual`、`video`。`book`/`novel` 在部分 API 中归一为 `light_novel`。`Anime` 是历史类型名，实际承载多种媒体。`visual` 表示画廊。
@@ -238,6 +239,7 @@ npx wrangler deploy --config wrangler.jsonc
 - 设置的「外观与显示」提供默认浅色「月华」和灰紫色「紫夜」。`app/layout.tsx` 在首屏读取本机 `yuexiaji:theme`，`app/components/tracker/theme.tsx` 让左上角月亮与主题选项共用主题选择。满月表示月华，残月表示紫夜，点击月亮切换时保留当前筛选，`app/ziye.css` 复用月华布局和动效。主题选择不写入账户偏好，主辅色仍由原有设置管理。
 - `app/yuehua-components.css` 集中按钮/危险操作/焦点/选中状态令牌，旧二级页面也消费相同令牌。原有 `YuehuaMotion` 继续管理选中高亮；没有新增轮询或自动加载收藏。
 - 迁移 `0026_agent_operation_recovery.sql` 仅为 `agent_operations` 增加 `request_hash`、`retry_safe`、`started_at`。历史行默认不能重跑，无摘要历史回执仍兼容重放。
+- 发布前由 `scripts/operation-schema.mjs` 比对本地 SQL、Drizzle 日志、远端迁移记录与字段定义。历史库可能额外记录 `0026_agent_operation_request_hash.sql`。只有正式迁移和字段核对通过时才兼容该记录，勿补写同名文件或再执行加列。
 - 请求摘要包含方法、路径、排序后的查询参数、资源、操作、目标 ID 与规范化 JSON；只存 SHA-256。音乐封面以条目/标题/文件 ID 的摘要作为稳定文件身份，临时下载地址变化不使同一文件重试冲突。画廊上传包含文件 hash、来源及封面标记。超过 160 字符的键拒绝，不截断。
 - 只有明确在持久写入前失败才可设置 `retrySafe`。音乐封面的服务/下载/转换阶段临时故障和画廊 Images 缺失已接入；未知 D1/R2 写入结果不会自动恢复执行。安全重试等待 5 秒，使用条件更新领取同一记录，成功回执不可被后续错误覆盖。
 - 102 状态超过 10 分钟会报告 `uncertain`，不删除锁、不自动重跑；原执行者仍可完成回执。`GET /api/agent/operations` 只返回当前用户及当前 Agent 的指定键状态和下一步建议。
@@ -307,4 +309,5 @@ npx wrangler deploy --config wrangler.jsonc
 - `gallery-previews.ts` 复用进行中的请求，最多保留 120 条解码记录。媒体首页预取画廊组件和默认排序前两页的站内预览。进入画廊后先按筛选与排序预解码后两页，再以低优先级、最多 5 路并发预取其余站内预览到浏览器私有缓存，跳过的前页最后补齐。省流量或页面隐藏时停止派发，画廊重新可见后继续。检测到蜂窝网络或 3G 及以下时只预取近页。翻页、修改筛选或离开画廊会停止旧队列。当前页优先整页解码后显示，1.2 秒后若仅余少数慢图就固定版式，最迟 4 秒放行。预览失败回退展示图，仍失败时可手动重试。
 - 网页新增或编辑画廊时，浏览器从展示图画布等比缩小生成 512 × 640 以内的 WebP 预览（质量 0.76），随 `image`、`purpose=gallery` 一起以 `wallPreview` 上传到 `/api/media-assets`。服务端检查 WebP 文件头、长度（最多 1 MiB）和尺寸，合格时直接存为展示对象旁的 `.wall-v1.webp`，不调用 Images。旧网页、浏览器编码失败或预览校验未通过时才由 Images 补生成。普通封面忽略预览字段。
 - Agent 旧版上传仍由 Images 生成展示图与预览。新版 [prepared-v1](../SELF_HOSTING.md#agent-画廊上传) 由 Agent 本地生成两张静态 WebP。网站检查文件结构、尺寸、比例和大小，将两份文件原样存入 R2，不调用 Images。原图的 SHA-256 由已认证 Agent 声明，网站无法复算原图摘要。幂等校验还包含网站分别计算的两张图的摘要。同条目重复上传可补齐缺失的预览，展示图丢失时沿用原地址修复。
+- 同一画廊的并发上传在 D1 批次内判断原图摘要、剩余容量和封面。未被采用的 R2 对象在核对引用后清理。`tests/compiled-worker.test.mjs` 通过编译后的 Worker、临时 D1/R2 和随机测试凭据验证，测试环境没有 Images 绑定。
 - 登录后访问 `/api/media-assets?v=…&preview=wall` 优先读取 R2 已有预览。新版 Agent 存入的展示图带 R2 自定义元数据 `wallPreview=provided`，缺预览时返回展示图并标记 `private, no-store`，无需 Images。网页和旧版存量展示图仍可按需转换，失败时回退展示图。展示图删除时同时清理预览，备份、编辑和大图仍使用展示图 URL。
