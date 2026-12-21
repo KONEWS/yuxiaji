@@ -356,6 +356,58 @@ test("prepared gallery stores both WebPs verbatim and binds replay to both files
   assert.equal(await transformCount(), count);
 });
 
+test("same-gallery external duplicates keep their URL and can become the cover without storage writes", async () => {
+  const external = "https://cdn.example.org/api/media-assets?v=123";
+  const imageHash = createHash("sha256").update(displayBytes).digest("hex");
+  const created = await jsonRequest("/api/agent/media", {
+    type: "visual", title: "External images", idempotencyKey: "external-gallery",
+    images: ["https://cdn.example.org/cover.webp", { thumbnail: external, imageHash, mime: "image/png" }],
+  }, { authorization: "Bearer test-nova-token" });
+  assert.equal(created.status, 201);
+  const { subject } = await created.json();
+  const existing = subject.images[1];
+  const keys = await assetList();
+  const calls = await transformCount();
+
+  const legacy = await galleryUpload(displayBytes, "external-legacy", subject.id);
+  assert.equal(legacy.response.status, 200, JSON.stringify(legacy.body));
+  assert.equal(legacy.body.galleryImage.isCover, false);
+  const form = preparedForm("external-cover", subject.id, displayBytes);
+  form.set("isCover", "true");
+  const promoted = await postGalleryForm(form);
+  assert.equal(promoted.response.status, 200, JSON.stringify(promoted.body));
+  for (const { body } of [legacy, promoted]) {
+    assert.equal(body.duplicate, true);
+    assert.equal(body.skipped, true);
+    assert.equal(body.warnings[0].existingImageId, existing.id);
+    assert.equal(body.thumbnailUrl, external);
+    assert.equal(body.galleryImage.id, existing.id);
+    assert.equal(body.assetId, null);
+    assert.equal(body.objectKey, "");
+    assert.equal(body.asset.contentType, "image/png");
+  }
+  assert.deepEqual(promoted.body.images.map(image => image.isCover), [false, true]);
+  assert.deepEqual(await query("SELECT thumbnail FROM user_subjects WHERE id=?", [subject.id]), [{ thumbnail: external }]);
+  const replay = await postGalleryForm(form);
+  assert.equal(replay.response.headers.get("x-idempotent-replay"), "true");
+  assert.deepEqual(replay.body, promoted.body);
+  assert.deepEqual(await assetList(), keys);
+  assert.equal(await transformCount(), calls);
+});
+
+test("an invalid local asset URL cannot be reused as an external duplicate", async () => {
+  const form = preparedForm("invalid-local-upload", null, "invalid local asset");
+  const created = await jsonRequest("/api/agent/media", {
+    type: "visual", title: "Invalid local asset", idempotencyKey: "invalid-local-gallery",
+    images: [{ thumbnail: "/api/media-assets?v=0", imageHash: form.get("sourceSha256") }],
+  }, { authorization: "Bearer test-nova-token" });
+  assert.equal(created.status, 201);
+  form.set("galleryId", String((await created.json()).subject.id));
+  const result = await postGalleryForm(form);
+  assert.equal(result.response.status, 409);
+  assert.equal(result.body.error, "无法确认已有图片的存储位置");
+});
+
 test("prepared attachments fall back to display, repair missing assets and deduplicate across Agent versions", async () => {
   const gallery = successful(await call("create_media", { type: "visual", title: "Prepared images", idempotencyKey: "prepared-create" })).media;
   const original = new Uint8Array([...webpBytes, 87]);

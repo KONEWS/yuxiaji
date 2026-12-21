@@ -17,6 +17,10 @@ export function GET() {
   return agentJson({ error: "请使用 POST 上传画廊图片", uploadModes }, 405, { Allow: "POST" });
 }
 
+function isExternalImage(url: string) {
+  return /^(?:https?:)?\/\//i.test(url) && URL.canParse(url, "https://local.invalid");
+}
+
 async function persist(identity: AgentIdentity, input: GalleryUpload, operation: number, images?: ImagesBinding | null) {
   const db = getDb();
   const { userKey, agent, source } = identity;
@@ -26,19 +30,22 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
   if (!prior && rows.length >= MAX_GALLERY_IMAGES) throw new UploadProblem(409, "画廊已达到图片数量上限");
   const url = prior?.thumbnail ?? "/api/media-assets?v=" + operation;
   const key = await mediaAssetObjectKey(url, userKey);
-  if (!key) throw new UploadProblem(409, "无法确认已有图片的存储位置");
+  if (!key && !(prior && isExternalImage(url))) throw new UploadProblem(409, "无法确认已有图片的存储位置");
   let duplicate: UploadDuplicate | null = prior
     ? { image: url, existingId: galleryId, existingImageId: prior.id }
     : await findUploadDuplicate(userKey, imageHash, galleryId);
 
-  const exists = Boolean(prior && await env.BUCKET.head(key));
-  if (exists) await fillMissingPreview(env.BUCKET, key, input);
-  else await saveGalleryFiles(env.BUCKET, key, input, Boolean(prior), images);
+  // A matching external row is sufficient evidence. Never probe or repair its URL.
+  const reuse = Boolean(prior && (!key || await env.BUCKET.head(key)));
+  if (key) {
+    if (reuse) await fillMissingPreview(env.BUCKET, key, input);
+    else await saveGalleryFiles(env.BUCKET, key, input, Boolean(prior), images);
+  }
 
   let attachment: Awaited<ReturnType<typeof attachUpload>> | undefined;
   if (galleryId) {
     try {
-      attachment = await attachUpload(userKey, galleryId, url, input);
+      attachment = await attachUpload(userKey, galleryId, key ? url : null, input);
     } finally {
       // A concurrent request may have attached the same original first. Check
       // D1 references before discarding any new object, even on a failed write.
@@ -46,11 +53,13 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
     }
   }
   const thumbnailUrl = attachment?.image.thumbnail ?? url;
-  const skipped = exists || thumbnailUrl !== url;
+  const skipped = reuse || thumbnailUrl !== url;
   if (thumbnailUrl !== url) {
     duplicate = { existingId: galleryId, existingImageId: attachment?.image.id, image: thumbnailUrl };
   }
-  const version = new URL(thumbnailUrl, "https://local.invalid").searchParams.get("v");
+  const external = isExternalImage(thumbnailUrl);
+  const version = external ? null : new URL(thumbnailUrl, "https://local.invalid").searchParams.get("v");
+  const contentType = external ? attachment?.image.mime || undefined : "image/webp";
   const asset = {
     assetId: version && /^\d+$/.test(version) ? Number(version) : null,
     ...(galleryId ? { galleryId } : {}),
@@ -60,7 +69,7 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
     status: skipped ? 200 : 201,
     body: {
       ok: true, source, agent, ...asset,
-      asset: { ...asset, thumbnail: thumbnailUrl, contentType: "image/webp" },
+      asset: { ...asset, thumbnail: thumbnailUrl, contentType },
       ...(input.mode === "prepared-v1" ? { uploadMode: input.mode } : {}),
       ...(duplicate ? duplicateUploadWarning(duplicate, skipped) : {}),
       ...(prior && !skipped ? { restored: true, warnings: [{
