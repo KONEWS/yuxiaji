@@ -4,7 +4,7 @@ import { userSubjectImages, userSubjects } from "../../db/schema";
 import { MAX_GALLERY_IMAGES } from "./gallery-images";
 import { type GalleryUpload, UploadProblem } from "./gallery-upload-input";
 
-export async function attachUpload(userKey: string, subjectId: number, url: string, input: GalleryUpload) {
+export async function attachUpload(userKey: string, subjectId: number, insertUrl: string | null, input: GalleryUpload) {
   const db = getDb();
   const rows = userSubjectImages;
   const now = Date.now();
@@ -16,12 +16,13 @@ export async function attachUpload(userKey: string, subjectId: number, url: stri
 
   // Each Agent owns its own operation key. Arbitrate cross-Agent writes in
   // D1 itself, including the final slot, cover choice and returned snapshot.
+  // A null insertUrl allows promotion but cannot recreate a removed external row.
   const [, , , images] = await db.batch([
     db.insert(rows).select(db.select({
       id: sql`NULL`.as("incoming_id"),
       userKey: sql`${userKey}`.as("incoming_userKey"),
       subjectId: sql`${subjectId}`.as("incoming_subjectId"),
-      thumbnail: sql`${url}`.as("incoming_thumbnail"),
+      thumbnail: sql`${insertUrl}`.as("incoming_thumbnail"),
       sourceUrl: sql`${input.sourceUrl.trim().slice(0, 1000)}`.as("incoming_sourceUrl"),
       imageHash: sql`${input.imageHash}`.as("incoming_imageHash"),
       sortOrder: sql`COALESCE(MAX(sort_order), -1) + 1`.as("incoming_sortOrder"),
@@ -32,8 +33,8 @@ export async function attachUpload(userKey: string, subjectId: number, url: stri
       createdAt: sql`${now}`.as("incoming_createdAt"),
       updatedAt: sql`${now}`.as("incoming_updatedAt"),
     }).from(rows).where(album).having(sql`
-      COUNT(*) < ${MAX_GALLERY_IMAGES}
-      AND COUNT(*) FILTER (WHERE image_hash = ${input.imageHash} OR thumbnail = ${url}) = 0
+      ${insertUrl} IS NOT NULL AND COUNT(*) < ${MAX_GALLERY_IMAGES}
+      AND COUNT(*) FILTER (WHERE image_hash = ${input.imageHash} OR thumbnail = ${insertUrl}) = 0
       AND EXISTS (SELECT 1 FROM ${userSubjects} WHERE ${owned})
     `)),
     db.update(rows).set({ isCover: sql`(id = ${selected})`, updatedAt: new Date(now) }).where(and(
