@@ -215,18 +215,15 @@ test("renamed identical music files warn without replacing the cover, resetting 
   assert.deepEqual(replay.warnings, duplicate.warnings);
 });
 
-async function galleryUpload(bytes, key, galleryId, token = "test-nova-token", fileName = "image.webp", extra = {}) {
-  const form = new FormData();
-  form.set("image", new Blob([bytes], { type: "image/webp" }), fileName);
-  form.set("idempotencyKey", key);
-  if (galleryId) form.set("galleryId", String(galleryId));
-  for (const [name, value] of Object.entries(extra)) form.set(name, String(value));
+function galleryUpload(source, key, galleryId, token, fileName) {
+  const form = preparedForm(key, galleryId, source);
+  if (fileName) form.set("display", webp(displayBytes), fileName);
   return postGalleryForm(form, token);
 }
 
-async function postGalleryForm(form, token = "test-nova-token", query = "") {
+async function postGalleryForm(form, token = "test-nova-token") {
   const request = new Request("http://localhost/api/agent/gallery/upload", { method: "POST", body: form });
-  const response = await fetchLocal("/api/agent/gallery/upload" + query, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": request.headers.get("content-type") }, body: await request.arrayBuffer() });
+  const response = await fetchLocal("/api/agent/gallery/upload", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": request.headers.get("content-type") }, body: await request.arrayBuffer() });
   return { response, body: await response.json() };
 }
 const webpBytes = new Uint8Array([0x52,0x49,0x46,0x46,12,0,0,0,0x57,0x45,0x42,0x50,0x56,0x50,0x38,0x20]);
@@ -255,7 +252,7 @@ test("Nova and Hikari attach prepared files with no Images service and share a s
   const gallery = successful(await call("create_media", {
     type: "visual", title: "Client-side WebP pair", idempotencyKey: "no-binding-pair",
   })).media;
-  const send = (agent, form) => postGalleryForm(form, "test-" + agent + "-token", "?withoutImages");
+  const send = (agent, form) => postGalleryForm(form, "test-" + agent + "-token");
   const form = preparedForm("nova-pair", gallery.id, "shared archived original");
   form.set("sourceSha256", form.get("sourceSha256").toUpperCase());
   const first = await send("nova", form);
@@ -324,16 +321,23 @@ test("interrupted prepared pair removes its preview and preserves unrelated R2 k
   assert.deepEqual(await assetList(), keys);
 });
 
-test("only the legacy upload requires the Images binding", async () => {
-  const prepared = preparedForm("prepared-no-images", null, "binding test");
-  const legacy = new FormData();
-  legacy.set("image", webp(displayBytes));
-  legacy.set("idempotencyKey", "legacy-no-images");
-  const post = form => postGalleryForm(form, "test-nova-token", "?withoutImages");
-  assert.equal((await post(prepared)).response.status, 201);
-  const unavailable = await post(legacy);
-  assert.equal(unavailable.response.status, 503);
-  assert.equal(unavailable.body.retryable, true);
+test("original-only uploads are rejected before reserving a key or writing assets", async () => {
+  const keys = await assetList();
+  const calls = await transformCount();
+  const key = "retired-original";
+  const form = new FormData();
+  form.set("image", webp(displayBytes), "original.webp");
+  form.set("idempotencyKey", key);
+  for (const mode of [undefined, "legacy", "prepared-v1"]) {
+    if (mode) form.set("uploadMode", mode);
+    const result = await postGalleryForm(form);
+    assert.equal(result.response.status, 400);
+    assert.match(result.body.error, /prepared-v1/);
+  }
+  assert.deepEqual(await query("SELECT id FROM agent_operations WHERE idempotency_key=?", [key]), []);
+  assert.deepEqual(await assetList(), keys);
+  assert.equal(await transformCount(), calls);
+  assert.equal((await postGalleryForm(preparedForm(key, null, "corrected"))).response.status, 201);
 });
 
 test("prepared gallery stores both WebPs verbatim and binds replay to both files without Images", async () => {
@@ -369,14 +373,14 @@ test("same-gallery external duplicates keep their URL and can become the cover w
   const keys = await assetList();
   const calls = await transformCount();
 
-  const legacy = await galleryUpload(displayBytes, "external-legacy", subject.id);
-  assert.equal(legacy.response.status, 200, JSON.stringify(legacy.body));
-  assert.equal(legacy.body.galleryImage.isCover, false);
+  const duplicate = await galleryUpload(displayBytes, "external-duplicate", subject.id);
+  assert.equal(duplicate.response.status, 200, JSON.stringify(duplicate.body));
+  assert.equal(duplicate.body.galleryImage.isCover, false);
   const form = preparedForm("external-cover", subject.id, displayBytes);
   form.set("isCover", "true");
   const promoted = await postGalleryForm(form);
   assert.equal(promoted.response.status, 200, JSON.stringify(promoted.body));
-  for (const { body } of [legacy, promoted]) {
+  for (const { body } of [duplicate, promoted]) {
     assert.equal(body.duplicate, true);
     assert.equal(body.skipped, true);
     assert.equal(body.warnings[0].existingImageId, existing.id);
@@ -408,7 +412,7 @@ test("an invalid local asset URL cannot be reused as an external duplicate", asy
   assert.equal(result.body.error, "无法确认已有图片的存储位置");
 });
 
-test("prepared attachments fall back to display, repair missing assets and deduplicate across Agent versions", async () => {
+test("prepared attachments fall back to display, repair missing assets and deduplicate across Agents", async () => {
   const gallery = successful(await call("create_media", { type: "visual", title: "Prepared images", idempotencyKey: "prepared-create" })).media;
   const original = new Uint8Array([...webpBytes, 87]);
   const count = await transformCount();
@@ -436,19 +440,10 @@ test("prepared attachments fall back to display, repair missing assets and dedup
   assert.equal(repaired.body.images.length, 1);
   assert.deepEqual(await readAsset(thumbnailUrl), displayBytes);
   assert.deepEqual(await assetList(), keys);
-  const legacy = await galleryUpload(original, "legacy-after-prepared", gallery.id, "test-hikari-token");
-  assert.equal(legacy.body.skipped, true);
-  assert.equal(legacy.body.thumbnailUrl, thumbnailUrl);
-  assert.equal(await transformCount(), count);
-
-  const other = new Uint8Array([...webpBytes, 88]);
-  const old = await galleryUpload(other, "legacy-before-prepared", gallery.id);
-  assert.equal(old.response.status, 201);
-  assert.equal(await transformCount(), count + 2);
-  const repeat = await postGalleryForm(preparedForm("prepared-after-legacy", gallery.id, other), "test-codex-token");
+  const repeat = await galleryUpload(original, "repeat-after-repair", gallery.id, "test-hikari-token");
   assert.equal(repeat.body.skipped, true);
-  assert.equal(repeat.body.thumbnailUrl, old.body.thumbnailUrl);
-  assert.equal(await transformCount(), count + 2);
+  assert.equal(repeat.body.thumbnailUrl, thumbnailUrl);
+  assert.equal(await transformCount(), count);
 });
 
 test("invalid prepared uploads never fall back to Images or write files", async () => {
@@ -980,6 +975,25 @@ test("read-only OAuth connections can read content but cannot write it", async (
   const afterCount = (await query("SELECT COUNT(*) AS count FROM user_subjects"))[0].count;
   assert.equal(afterCount, beforeCount);
   toolDenied(await call("delete_media", { id: 9100, expectedTitle: "Private foreign music", confirm: true, idempotencyKey: "readonly-delete-denied" }, readable));
+});
+
+test("MCP rejects gallery ratings and still allows updates to gallery details", async () => {
+  toolDenied(await call("create_media", {
+    type: "visual", title: "Denied gallery score", score: 8, idempotencyKey: "gallery-denied-score",
+  }));
+  assert.deepEqual(await query("SELECT id FROM user_subjects WHERE title='Denied gallery score'"), []);
+  const { media } = successful(await call("create_media", {
+    type: "visual", title: "Unrated gallery", idempotencyKey: "unrated-gallery",
+  }));
+  await sql([`UPDATE user_subjects SET score=9, global_score=8.5 WHERE id=${media.id}`]);
+  toolDenied(await call("update_media", { id: media.id, globalScore: 6, idempotencyKey: "gallery-denied-external" }));
+  const saved = successful(await call("update_media", {
+    id: media.id, note: "Updated without scores", idempotencyKey: "gallery-note-only",
+  })).media;
+  assert.equal(saved.note, "Updated without scores");
+  assert.equal("score" in saved, false);
+  assert.equal("globalScore" in saved, false);
+  assert.deepEqual(await query("SELECT score,global_score FROM user_subjects WHERE id=?", [media.id]), [{ score: 9, global_score: 8.5 }]);
 });
 
 test("real music creation, retrieval, and duration patch preserve unrelated fields in D1", async () => {

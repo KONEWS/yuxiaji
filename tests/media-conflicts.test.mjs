@@ -261,6 +261,42 @@ test("revisions do not grant access to another owner's media", async () => {
   assert.equal(row.results[0].title, "Private");
 });
 
+test("browser and Agent gallery edits omit ratings and leave historical values untouched", async () => {
+  const created = await create({
+    mediaType: "visual", title: "No gallery ratings", score: 9, globalScore: 8.5,
+    images: [{ thumbnail: "/test/no-rating.webp" }],
+  });
+  const assertUnrated = (subject) => {
+    assert.equal("score" in subject, false);
+    assert.equal("globalScore" in subject, false);
+    assert.equal(subject.images[0].thumbnail, "/test/no-rating.webp");
+  };
+  const scores = async () => (await sql([`SELECT score, global_score FROM user_subjects WHERE id=${created.id}`]))[0].results[0];
+  assertUnrated(created);
+  assert.deepEqual(await scores(), { score: null, global_score: null });
+  await sql([`UPDATE user_subjects SET score=8, global_score=7.5 WHERE id=${created.id}`]);
+  const legacy = await read(created.id);
+  assertUnrated(legacy);
+  const browser = await api("POST", {
+    id: created.id, expectedRevision: legacy.revision, note: "Browser edit", score: 5, globalScore: null,
+  });
+  assert.equal(browser.status, 200, JSON.stringify(browser.body));
+  assert.equal(browser.body.subject.note, "Browser edit");
+  assertUnrated(browser.body.subject);
+  assert.deepEqual(await scores(), { score: 8, global_score: 7.5 });
+  const agent = await api("PATCH", { id: created.id, author: "Agent edit", score: null, globalScore: 6 }, "/api/agent/gallery", {
+    authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "gallery-without-ratings",
+  });
+  assert.equal(agent.status, 200, JSON.stringify(agent.body));
+  assert.equal(agent.body.gallery.author, "Agent edit");
+  assertUnrated(agent.body.gallery);
+  assert.deepEqual(await scores(), { score: 8, global_score: 7.5 });
+
+  const anime = await create({ score: 7, globalScore: 8.5 });
+  assert.equal(anime.score, 7);
+  assert.equal(anime.globalScore, 8.5);
+});
+
 test("Agent gallery writes remain compatible with their independent authorization and idempotency contract", async () => {
   const result = await api("POST", { title: "Agent gallery", images: [{ thumbnail: "/test/agent.webp" }] }, "/api/agent/gallery", {
     authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "agent-gallery-create",

@@ -199,12 +199,6 @@ html:has(.gallery-viewer[open]) { overflow: hidden; }
 .photo-editor .rounded-select-menu button { color: var(--ink); font-size: 13px; min-height: 38px; }
 .photo-editor .rounded-select-menu button:is(:hover,.active,[aria-selected=true]) { background: var(--control-selected); color: var(--accent); }
 .photo-editor .tag-editor-preview em { background: transparent; color: var(--accent); padding: 0; }
-.photo-editor .rating { background: none; padding: 0; border: none; display: grid; gap: 8px; margin: 16px 0; }
-.photo-editor .rating-stars { display: flex; justify-content: space-between; }
-.photo-editor .rating-stars button { flex: 1; font-size: 20px; height: 32px; color: var(--line-strong); }
-.photo-editor .rating-stars button.on { color: var(--accent); }
-.photo-editor .rating span { display: flex; align-items: center; gap: 10px; }
-.photo-editor .rating span > * { color: var(--muted); font-size: 13px; }
 .photo-editor .photo-manage, .photo-editor .detail-storage-links { border-top: 1px solid var(--panel-line); margin: 0; }
 .photo-editor :is(.photo-manage summary, .detail-source-links-toggle) {
   padding: 14px 0; background: transparent; color: var(--ink); font-size: 14px; font-weight: 500; cursor: pointer;

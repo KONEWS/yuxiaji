@@ -15,7 +15,7 @@ import { SettingsModal } from "./components/tracker/settings-modal";
 import { LazyPanel } from "./components/tracker/lazy-panel";
 import { ActionButton } from "./components/tracker/ui";
 import { flushClientCache, queueClientCache } from "./lib/client-cache";
-import { countTags, mediaInScope } from "./lib/library-filters";
+import { countTags, libraryControls, mediaInScope } from "./lib/library-filters";
 import { defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
 import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter } from "./lib/client-save-state";
 import { calendarSourceTokens, calendarEntryMatches, isTrackedCalendarEntry, setCalendarTracking } from "./lib/calendar-tracking";
@@ -139,7 +139,7 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
     total,
     status: item.status === "wish" || item.status === "finished" || item.status === "library" || item.status === "dropped" ? item.status : "watching",
     kind,
-    score: Number.isInteger(score) && score >= 1 && score <= 10 ? score : undefined,
+    score: mediaType !== "visual" && Number.isInteger(score) && score >= 1 && score <= 10 ? score : undefined,
     next: typeof item.next === "string" ? item.next : undefined,
     image,
     cover: typeof item.cover === "string" ? item.cover : undefined,
@@ -148,7 +148,7 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
     subjectId,
     mediaType,
     unit: typeof item.unit === "string" ? item.unit : mediaSettings[mediaType].unit,
-    globalScore: Number.isFinite(globalScore) && globalScore > 0 && globalScore <= 10 ? globalScore : undefined,
+    globalScore: mediaType !== "visual" && Number.isFinite(globalScore) && globalScore > 0 && globalScore <= 10 ? globalScore : undefined,
     source: ["visual", "movie", "tv", "video"].includes(mediaType) ? (mediaType === "visual" && item.source === "local" ? "local" : "manual") : normalizeMediaSource(typeof item.source === "string" ? item.source : undefined, subjectId ? "bangumi" : "manual"),
     collection: sanitizeCollectionName(typeof item.collection === "string" ? item.collection : ""),
     tags: personalTags,
@@ -186,13 +186,12 @@ function mediaPayload(item: Anime, id?: number): MediaRecordPayload {
     total: item.total,
     status: item.status,
     kind: item.kind,
-    score: item.score ?? null,
+    ...(item.mediaType === "visual" ? {} : { score: item.score ?? null, globalScore: item.globalScore ?? null }),
     next: item.next ?? null,
     image: item.image || "",
     cover: item.cover,
     thumbnail: item.thumbnail || "",
     ...(item.mediaType === "visual" ? { images: (item.images || []).map((image) => ({ ...image, url: mediaImageUrl(image), thumbnail: image.thumbnail || mediaImageUrl(image) })) } : {}),
-    globalScore: item.globalScore ?? null,
     source: item.source,
     collection: item.collection,
     tags,
@@ -249,8 +248,9 @@ export default function Home() {
   const [activeMedia, setActiveMedia] = useState<MediaType | "all">("all");
   const [includeStandaloneMedia, setIncludeStandaloneMedia] = useState(false);
   const [mediaOrder, setMediaOrder] = useState<MediaTab[]>(defaultMediaOrder);
-  const [sortMode, setSortMode] = useState<SortMode>("newest");
-  const [scoreFloor, setScoreFloor] = useState(0);
+  const [selectedSort, setSortMode] = useState<SortMode>("newest");
+  const [minimumScore, setScoreFloor] = useState(0);
+  const { sortMode, scoreFloor, sortOptions } = libraryControls(activeMedia, selectedSort, minimumScore);
   const [ratingScope, setRatingScope] = useState<"all" | "personal" | "global">("personal");
   const [collections, setCollections] = useState<string[]>([]);
   const [activeCollection, setActiveCollection] = useState("all");
@@ -916,7 +916,8 @@ export default function Home() {
   };
   const rateAnime = (id: number, score: number, now: number) => {
     const current = anime.find((item) => item.id === id);
-    if (current) saveInBackground({ ...current, score, updatedAt: now }, `已评分 ${score} · ${scoreLabels[score]}`);
+    if (!current || current.mediaType === "visual") return;
+    saveInBackground({ ...current, score, updatedAt: now }, `已评分 ${score} · ${scoreLabels[score]}`);
     setAnime((items) => items.map((item) => item.id === id ? { ...item, score, updatedAt: now } : item));
   };
 
@@ -1305,7 +1306,7 @@ export default function Home() {
         activeMedia={activeMedia} setActiveMedia={setActiveMedia} includeStandaloneMedia={includeStandaloneMedia} setIncludeStandaloneMedia={setIncludeStandaloneMedia} mediaOrder={mediaOrder} mediaDragIndex={mediaDragIndex} moveMediaTab={moveMediaTab}
         activeCollection={activeCollection} setActiveCollection={setActiveCollection} selectCollection={selectCollection} openCollectionManager={() => setModal("collection_manager")}
         openAdd={() => setModal("add")} openCollection={() => setModal("collection")} openSubtypeManager={openSubtypeManager} acgLayout={acgLayout} setAcgLayout={setAcgLayout} musicLayout={musicLayout} setMusicLayout={setMusicLayout}
-        ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagCounts={tagCounts} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortMode={sortMode} setSortMode={setSortMode}
+        ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagCounts={tagCounts} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortOptions={sortOptions} sortMode={sortMode} setSortMode={setSortMode}
         musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels}
         onAdjust={(id, delta) => adjust(id, delta, Date.now())} onDetails={openDetails} onRate={(id, score) => rateAnime(id, score, Date.now())} onBatchDelete={deleteSelectedAnime} titleMode={titleMode} openCalendar={openCalendar} toggleCalendarTracking={(entry) => toggleCalendarTracking(entry, Date.now())} airingSchedules={airingSchedules} airingBySubjectId={airingBySubjectId}
       /> : <DeviceLibrary

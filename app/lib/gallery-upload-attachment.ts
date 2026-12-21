@@ -12,7 +12,6 @@ export async function attachUpload(userKey: string, subjectId: number, insertUrl
   const album = and(eq(rows.subjectId, subjectId), eq(rows.userKey, userKey));
   const match = and(album, eq(rows.imageHash, input.imageHash));
   const selected = sql`(SELECT id FROM ${rows} WHERE ${match} ORDER BY sort_order, id LIMIT 1)`;
-  const dimensions = input.mode === "prepared-v1" ? input.size : null;
 
   // Each Agent owns its own operation key. Arbitrate cross-Agent writes in
   // D1 itself, including the final slot, cover choice and returned snapshot.
@@ -27,8 +26,8 @@ export async function attachUpload(userKey: string, subjectId: number, insertUrl
       imageHash: sql`${input.imageHash}`.as("incoming_imageHash"),
       sortOrder: sql`COALESCE(MAX(sort_order), -1) + 1`.as("incoming_sortOrder"),
       isCover: sql`0`.as("incoming_isCover"),
-      width: sql`${dimensions?.width ?? null}`.as("incoming_width"),
-      height: sql`${dimensions?.height ?? null}`.as("incoming_height"),
+      width: sql`${input.size.width}`.as("incoming_width"),
+      height: sql`${input.size.height}`.as("incoming_height"),
       mime: sql`'image/webp'`.as("incoming_mime"),
       createdAt: sql`${now}`.as("incoming_createdAt"),
       updatedAt: sql`${now}`.as("incoming_updatedAt"),

@@ -6,7 +6,7 @@ import * as devices from "../../app/api/agent/devices/route.ts";
 import { uploadMusicCover } from "../../app/lib/mcp-music-cover.ts";
 import { transformCoverImage } from "../../app/lib/mcp-file-image.ts";
 import * as assets from "../../app/api/media-assets/route.ts";
-import { uploadGalleryImage } from "../../app/api/agent/gallery/upload/route.ts";
+import { POST as uploadGalleryImage } from "../../app/api/agent/gallery/upload/route.ts";
 import { saveGalleryFiles } from "../../app/lib/gallery-upload-storage.ts";
 import { wallPreview } from "../../app/lib/media-storage.ts";
 import * as twoFactor from "../../app/api/auth/2fa/route.ts";
@@ -50,7 +50,7 @@ const worker = {
         },
       };
       try {
-        await saveGalleryFiles(bucket, key, { mode: "prepared-v1", display: fixtureImage, preview: fixtureImage }, false);
+        await saveGalleryFiles(bucket, key, { display: fixtureImage, preview: fixtureImage }, false);
       } catch (error) {
         return Response.json({ interrupted: error.message === "display failure" });
       }
@@ -92,7 +92,7 @@ const worker = {
     const oauth = await handleMcpOAuth(request);
     if (oauth) return oauth;
     if (url.pathname === "/mcp") return handleMcpRequest(request, { musicCoverUploader: (req) => uploadMusicCover(req, (bytes) => transformCoverImage(bytes, fixtureImages)) });
-    if (url.pathname === "/api/agent/gallery/upload") return uploadGalleryImage(request, url.searchParams.has("withoutImages") ? null : fixtureImages);
+    if (url.pathname === "/api/agent/gallery/upload") return uploadGalleryImage(request);
     const routes = { "/api/agent/media": media, "/api/agent/devices": devices, "/api/media-assets": assets };
     return routes[url.pathname]?.[request.method]?.(request) ?? new Response("Not found", { status: 404 });
   },
