@@ -68,6 +68,12 @@
       "brace-expansion": "5.1.6"
     },
     "typescript-eslint": "8.76.0",
-    "semver@6.3.1": "6.3.2"
+    "semver@6.3.1": "6.3.2",
+    "satori@0.33.5": {
+      "fflate": "0.7.5"
+    },
+    "@esbuild-kit/core-utils@3.3.2": {
+      "esbuild": "0.25.12"
+    }
   }
 }
