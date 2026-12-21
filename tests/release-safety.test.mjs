@@ -4,9 +4,26 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { ESLint } from "eslint";
+import ts from "typescript";
 import { checkReleaseSource } from "../scripts/check-release-source.mjs";
 import { verifyOutput } from "../scripts/verified-output.mjs";
 import { checkJournal, checkOperations, remoteSchema } from "../scripts/operation-schema.mjs";
+
+test("local checks include application code and skip nested worktrees and generated files", async t => {
+  const { directory, put } = sandbox(t);
+  const roots = ["work/old-checkout", ".codex", ".wrangler", ".vinext/cache", ".sites-runtime", "dist", "outputs", "coverage"];
+  const sample = "app/route.ts";
+  const paths = roots.map(root => root + "/" + sample);
+  for (const name of [sample, ...paths]) put(name, "export {};");
+  const { config, error } = ts.readConfigFile("tsconfig.json", ts.sys.readFile);
+  assert.equal(error, undefined);
+  const parsed = ts.parseJsonConfigFileContent(config, ts.sys, directory);
+  assert.deepEqual(parsed.fileNames.map(name => name.replaceAll("\\", "/")), [join(directory, sample).replaceAll("\\", "/")]);
+  const eslint = new ESLint();
+  assert.equal(await eslint.isPathIgnored(sample), false);
+  for (const name of paths) assert.equal(await eslint.isPathIgnored(name), true, name);
+});
 
 function sandbox(t) {
   const directory = mkdtempSync(join(tmpdir(), "yuexiaji-release-"));
