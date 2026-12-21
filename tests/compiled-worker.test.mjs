@@ -120,13 +120,50 @@ test("compiled MCP accepts existing grants, enforces their scope and observes im
   assert.equal((await send("tools/list")).status, 401);
 });
 
+test("compiled Worker rejects raw originals with or without a legacy mode before writes", async t => {
+  const { db, worker, nova } = await isolatedWorker(t);
+  const form = new FormData();
+  form.set("image", new Blob([display], { type: "image/webp" }), "original.webp");
+  form.set("idempotencyKey", "original-upload");
+  for (const mode of [undefined, "legacy"]) {
+    if (mode) form.set("uploadMode", mode);
+    const req = new Request(endpoint, { method: "POST", body: form });
+    const response = await worker.dispatchFetch(endpoint, {
+      method: "POST", body: await req.arrayBuffer(),
+      headers: { authorization: "Bearer " + nova, "content-type": req.headers.get("content-type") },
+    });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /prepared-v1/);
+  }
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
+  assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 0);
+});
+
+test("prepared uploads reuse pre-existing gallery objects without dimensions or preview metadata", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const hash = "f".repeat(64);
+  const url = "/api/media-assets?v=789";
+  const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/789";
+  const r2 = await worker.getR2Bucket("BUCKET");
+  await r2.put(key, display);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(90,?,'visual','Historical',1)").bind(owner).run();
+  await db.prepare("INSERT INTO user_subject_images(user_key,subject_id,thumbnail,image_hash,is_cover,created_at,updated_at) VALUES(?,90,?,?,1,1,1)").bind(owner, url, hash).run();
+  const result = await post(worker, nova, "existing-image", 90, hash);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.skipped, true);
+  assert.equal(result.body.thumbnailUrl, url);
+  assert.equal(result.body.images.length, 1);
+  assert.deepEqual(Buffer.from(await (await r2.get(key + ".wall-v1.webp")).arrayBuffer()), preview);
+  assert.equal((await r2.list()).objects.length, 2);
+});
+
 test("compiled Worker accepts both agents' prepared uploads without Images and keeps one pair per original", async t => {
   const { db, worker, owner, nova, hikari } = await isolatedWorker(t);
   await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(91,?,'visual','Compiled WebP',1)").bind(owner).run();
   const probe = await worker.dispatchFetch(endpoint);
   assert.equal(probe.status, 405);
   assert.equal(probe.headers.get("allow"), "POST");
-  assert.deepEqual((await probe.json()).uploadModes, ["legacy", "prepared-v1"]);
+  assert.deepEqual((await probe.json()).uploadModes, ["prepared-v1"]);
   const hash = "a".repeat(64);
   assert.equal((await post(worker, randomUUID(), "invalid", 91, hash)).status, 401);
   const first = await post(worker, nova, "nova-test", 91, hash);

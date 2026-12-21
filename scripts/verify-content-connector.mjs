@@ -46,7 +46,7 @@ await verify("/api/agent/gallery/upload", {}, async (response) => {
   assert.equal(response.status, 405);
   assert.equal(response.headers.get("allow"), "POST");
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
-  assert.deepEqual((await response.json()).uploadModes, ["legacy", "prepared-v1"]);
+  assert.deepEqual((await response.json()).uploadModes, ["prepared-v1"]);
 });
 await verify("/connect/chatgpt/manage", { headers: { accept: "application/json" } }, async response => {
   assert.equal(response.status, 401);

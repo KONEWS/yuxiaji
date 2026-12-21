@@ -55,11 +55,9 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 
 ### Agent 画廊上传
 
-使用原有 Bearer 认证，向 `/api/agent/gallery/upload` 发送 multipart POST。GET 只返回 405，可以查看 JSON 的 `uploadModes` 是否包含 `prepared-v1`。两种模式均须提供 `idempotencyKey`（1 至 160 个字符），可选 `galleryId`、`sourceUrl`、`isCover`。省略画廊 ID 时为独立上传。
+使用原有 Bearer 认证，向 `/api/agent/gallery/upload` 发送 multipart POST。GET 返回 405，JSON 中的 `uploadModes` 为 `["prepared-v1"]`。每次上传须提供 `idempotencyKey`（1 至 160 个字符），可选 `galleryId`、`sourceUrl`、`isCover`。省略画廊 ID 时为独立上传。
 
-旧版继续传 `image`，单文件上限 20 MiB，由 Images 转换。Vinext 对 multipart API 请求也先执行 progressive-action 解析，`next.config.ts` 保留 21 MiB 框架上限以容纳表单开销。
-
-新版每张原图单独发送一次请求，下表各字段恰好一次，不传 `image`。网站不会自动切回旧版。
+每张原图单独发送一次请求，下表各字段恰好一次。省略 `uploadMode`、指定 `legacy` 或携带 `image` 字段均返回 400，不占用幂等键，不写入图片。历史上传回执仍可查询。
 
 若 GET 缺少模式声明，暂停写入并核查 Worker 版本，保留归档、原图摘要和两张 WebP。恢复后先查询已有操作记录。表单和请求头中的幂等键必须一致，查询参数与表单中的画廊编号也必须一致。新版字段不能和旧版图片混传。
 
@@ -70,7 +68,7 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 | `display` | 静态 `image/webp` 文件，等比缩小，宽 ≤ 1600、高 ≤ 16383，质量建议 82，最多 5 MiB |
 | `wallPreview` | 从相同构图等比缩小的静态 `image/webp` 文件，宽 ≤ 512、高 ≤ 640，不放大，质量建议 76，最多 1 MiB |
 
-先应用原图方向，保留透明通道。建议对两个编码结果做本地解码检查。原图按现有流程归档，网站不接收新版原图。生成失败或网站返回 400、413、415、422 时检查并修正请求，不改传旧版。成功返回 200 或 201，核对 `ok`、`uploadMode`、`imageHash`、`thumbnailUrl`，保留重复警告。
+先应用原图方向，保留透明通道。建议对两个编码结果做本地解码检查。原图按现有流程归档，网站不接收原图。生成失败或网站返回 400、413、415、422 时检查并修正请求。成功返回 200 或 201，核对 `ok`、`uploadMode`、`imageHash`、`thumbnailUrl`，保留重复警告。
 
 请求超时先查询 `GET /api/agent/operations?idempotencyKey=…`。重试要复用同一幂等键、业务字段和两张图的确切字节。原图摘要、展示图、预览图任一改变都会影响请求摘要。遇到 409 时核对操作状态与目标条目，不换键盲重试。新上传的展示图带 R2 自定义元数据 `wallPreview=provided`，复制或迁移对象时应保留此标记，以便预览缺失时直接回退展示图。
 

@@ -8,20 +8,20 @@ import {
   cleanupDeletedGalleryAssets, galleryImagesForSubject, MAX_GALLERY_IMAGES, presentGalleryImage,
 } from "../../../../lib/gallery-images";
 import { attachUpload } from "../../../../lib/gallery-upload-attachment";
-import { parseGalleryUpload, uploadModes, UploadProblem, type GalleryUpload } from "../../../../lib/gallery-upload-input";
+import { galleryUploadMode, parseGalleryUpload, UploadProblem, type GalleryUpload } from "../../../../lib/gallery-upload-input";
 import { fillMissingPreview, saveGalleryFiles } from "../../../../lib/gallery-upload-storage";
 import { mediaAssetObjectKey } from "../../../../lib/media-storage";
 import { duplicateUploadWarning, findUploadDuplicate, type UploadDuplicate } from "../../../../lib/upload-duplicates";
 
 export function GET() {
-  return agentJson({ error: "请使用 POST 上传画廊图片", uploadModes }, 405, { Allow: "POST" });
+  return agentJson({ error: "请使用 POST 上传画廊图片", uploadModes: [galleryUploadMode] }, 405, { Allow: "POST" });
 }
 
 function isExternalImage(url: string) {
   return /^(?:https?:)?\/\//i.test(url) && URL.canParse(url, "https://local.invalid");
 }
 
-async function persist(identity: AgentIdentity, input: GalleryUpload, operation: number, images?: ImagesBinding | null) {
+async function persist(identity: AgentIdentity, input: GalleryUpload, operation: number) {
   const db = getDb();
   const { userKey, agent, source } = identity;
   const { galleryId, imageHash } = input;
@@ -39,7 +39,7 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
   const reuse = Boolean(prior && (!key || await env.BUCKET.head(key)));
   if (key) {
     if (reuse) await fillMissingPreview(env.BUCKET, key, input);
-    else await saveGalleryFiles(env.BUCKET, key, input, Boolean(prior), images);
+    else await saveGalleryFiles(env.BUCKET, key, input, Boolean(prior));
   }
 
   let attachment: Awaited<ReturnType<typeof attachUpload>> | undefined;
@@ -70,7 +70,7 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
     body: {
       ok: true, source, agent, ...asset,
       asset: { ...asset, thumbnail: thumbnailUrl, contentType },
-      ...(input.mode === "prepared-v1" ? { uploadMode: input.mode } : {}),
+      uploadMode: input.fingerprint.uploadMode,
       ...(duplicate ? duplicateUploadWarning(duplicate, skipped) : {}),
       ...(prior && !skipped ? { restored: true, warnings: [{
         code: "duplicate_file", match: "sha256", existingId: galleryId, existingImageId: prior.id,
@@ -81,7 +81,7 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
   };
 }
 
-export async function uploadGalleryImage(request: Request, images: ImagesBinding | null | undefined = env.IMAGES) {
+export async function POST(request: Request) {
   const identity = authenticateAgent(request);
   if (!isAgentIdentity(identity)) return identity;
   let input: GalleryUpload;
@@ -108,19 +108,13 @@ export async function uploadGalleryImage(request: Request, images: ImagesBinding
 
   let outcome;
   try {
-    outcome = await persist(identity, input, operation.id, images);
+    outcome = await persist(identity, input, operation.id);
   } catch (error) {
     const problem = error instanceof UploadProblem ? error : new UploadProblem(500, "保存状态未确认，请先查询操作记录");
-    // Only a failed conversion, before any R2 or gallery write, permits retry.
-    const retrySafe = problem.status === 503;
-    const payload = { error: problem.message, retryable: retrySafe, ...(retrySafe ? { retryAfterSeconds: 5 } : {}) };
-    await finishAgentOperation(operation.id, problem.status, payload, { retrySafe });
-    return agentJson(payload, problem.status, retrySafe ? { "retry-after": "5" } : {});
+    const payload = { error: problem.message, retryable: false };
+    await finishAgentOperation(operation.id, problem.status, payload);
+    return agentJson(payload, problem.status);
   }
   await finishAgentOperation(operation.id, outcome.status, outcome.body);
   return agentJson(outcome.body, outcome.status);
-}
-
-export function POST(request: Request) {
-  return uploadGalleryImage(request);
 }

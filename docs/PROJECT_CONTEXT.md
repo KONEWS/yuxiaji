@@ -123,7 +123,7 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 | --- | --- |
 | `/api/agent/media` | 通用媒体 GET/POST/PATCH/DELETE；单条 GET 用内部 `id`，返回 `subject`/`subjects`；POST 带 `id` 会更新 |
 | `/api/agent/gallery` | 强制 `visual` 的画廊接口；返回 `gallery`/`galleries`，按 Pixiv/来源 URL/metadata imageHash 检查重复 |
-| `/api/agent/gallery/upload` | POST multipart，旧版传 `image`，新版传 `uploadMode=prepared-v1`、`display`、`wallPreview`、`sourceSha256`。均需幂等键，可选 `galleryId`/`id`、`sourceUrl`、`isCover` |
+| `/api/agent/gallery/upload` | POST multipart，只接受 `uploadMode=prepared-v1`、`display`、`wallPreview`、`sourceSha256`。需幂等键，可选 `galleryId`/`id`、`sourceUrl`、`isCover` |
 | `/api/agent/video` | 强制 `video`；返回 `video`/`videos`，兼容 cover/description/url/subtype 等别名 |
 | `/api/agent/devices` | 设备读写，Hikari 无权使用 |
 | `/api/agent/tags` | 标签读取和管理；Hikari 只读 |
@@ -133,12 +133,12 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 `id`、`mediaId`、`galleryId` 对应月下集数据库内部主键；不能将 Bangumi ID、Pixiv PID、VNDB ID 或上传返回的 `assetId` 当作媒体 ID。`/api/agent/gallery/upload` 的 `assetId` 来自操作记录 ID，已有画廊附图时另有 `galleryImage.id`。
 
-画廊上传前可用 `GET /api/agent/gallery/upload` 读取 405 响应中的 `uploadModes`。Worker 在分派前检查 multipart 请求总量，已声明长度超过 21 MiB 会立即返回 413，分块传输则按实际字节检查。两种模式共用此上限。
+画廊上传前可用 `GET /api/agent/gallery/upload` 读取 405 响应中的 `uploadModes`。Worker 在分派前检查 multipart 请求总量，已声明长度超过 21 MiB 会立即返回 413，分块传输则按实际字节检查。
 
 - `prepared-v1` 提交原图的 `sourceSha256`、最多 5 MiB 的 `display` 和最多 1 MiB 的 `wallPreview`。服务端检查两份静态 WebP 的结构、尺寸和比例，直接写入 R2，无需 Images。
-- `legacy` 接受最多 20 MiB 的 JPEG、PNG 或 WebP 原图，检查实际类型与 MIME，再由 Images 转换。
+- 缺少模式、指定 `legacy` 或包含原图字段 `image` 时返回 400。校验早于操作预留和图片写入。
 
-返回的 `thumbnailUrl` 是 `/api/media-assets?v=…` 相对 URL。普通图片读取受网站登录保护，OpenClaw 无 Cookie 读取可能得到 401，需另行核对上传回执。
+复用外链时 `thumbnailUrl` 保留原地址。站内图片的 `thumbnailUrl` 是 `/api/media-assets?v=…` 相对 URL。普通图片读取受网站登录保护，OpenClaw 无 Cookie 读取可能得到 401，需另行核对上传回执。
 
 存储 POST 需要 `mediaId`、非空 `provider`、`url`/`path` 至少一项；PATCH/DELETE 还要链接 `id`。URL 仅 http/https，不能嵌用户名密码；递归拒绝访问码、密码、Token、Cookie 等凭据字段。provider 不限 MEGA。首个链接自动成为主存储，多个链接仍只允许一个主存储。
 
@@ -247,8 +247,8 @@ npx wrangler deploy --config wrangler.jsonc
 - `app/yuehua-components.css` 集中按钮/危险操作/焦点/选中状态令牌，旧二级页面也消费相同令牌。原有 `YuehuaMotion` 继续管理选中高亮；没有新增轮询或自动加载收藏。
 - 迁移 `0026_agent_operation_recovery.sql` 仅为 `agent_operations` 增加 `request_hash`、`retry_safe`、`started_at`。历史行默认不能重跑，无摘要历史回执仍兼容重放。
 - 发布前由 `scripts/operation-schema.mjs` 比对本地 SQL、Drizzle 日志、远端迁移记录与字段定义。历史库可能额外记录 `0026_agent_operation_request_hash.sql`。只有正式迁移和字段核对通过时才兼容该记录，勿补写同名文件或再执行加列。
-- 请求摘要包含方法、路径、排序后的查询参数、资源、操作、目标 ID 与规范化 JSON；只存 SHA-256。音乐封面以条目/标题/文件 ID 的摘要作为稳定文件身份，临时下载地址变化不使同一文件重试冲突。画廊上传包含文件 hash、来源及封面标记。超过 160 字符的键拒绝，不截断。
-- 只有明确在持久写入前失败才可设置 `retrySafe`。音乐封面的服务/下载/转换阶段临时故障和画廊 Images 缺失已接入；未知 D1/R2 写入结果不会自动恢复执行。安全重试等待 5 秒，使用条件更新领取同一记录，成功回执不可被后续错误覆盖。
+- 请求摘要包含方法、路径、排序后的查询参数、资源、操作、目标 ID 与规范化 JSON；只存 SHA-256。音乐封面以条目/标题/文件 ID 的摘要作为稳定文件身份，临时下载地址变化不使同一文件重试冲突。画廊上传包含原图、展示图和预览图的摘要、上传模式、来源及封面标记。超过 160 字符的键拒绝，不截断。
+- 只有明确在持久写入前失败才可设置 `retrySafe`。音乐封面的服务/下载/转换阶段临时故障已接入；未知 D1/R2 写入结果不会自动恢复执行。安全重试等待 5 秒，使用条件更新领取同一记录，成功回执不可被后续错误覆盖。
 - 102 状态超过 10 分钟会报告 `uncertain`，不删除锁、不自动重跑；原执行者仍可完成回执。`GET /api/agent/operations` 只返回当前用户及当前 Agent 的指定键状态和下一步建议。
 - 大回执不再直接截断 JSON；超过上限返回明确的核对提示，避免错误重放。ChatGPT 内容工具仅转发固定错误码、布尔重试标记与固定等待时间，不返回签名地址或原始文件引用。
 - 新增隔离测试涵盖摘要冲突、查询参数冲突、键长度、历史回执、超时、Agent 隔离、四请求并发恢复、成功回执保护、大回执和 MCP 封面故障恢复。上线状态以对应 PR、Actions 与实际生产验证为准。
@@ -258,7 +258,7 @@ npx wrangler deploy --config wrangler.jsonc
 - `app/lib/upload-duplicates.ts` 供 Agent 画廊上传和 MCP 音乐封面共用：按源文件 SHA-256 查询当前用户的画廊图片及成功上传回执。音乐封面必须仍指向该回执图片；替换后的旧封面不会导致新操作被跳过。独立画廊上传也检查回执。查询不按 Agent 隔离，以识别 Nova/Hikari/Codex/ChatGPT 之间的重复。
 - 只对网站自身的 R2 URL 做 HEAD 存在性校验，不下载旧图、不访问外部地址。非法历史 JSON、失败回执、其他用户和已删除对象不作为重复证据。重复候选按当前目标优先，回执按当前封面/URL去重，避免重试回执造成候选膨胀。
 - 返回 `duplicate: true`、`skipped` 和结构化 `warnings`，固定码 `duplicate_file`、`match: sha256`，附已有条目/图片/资产 ID，不返回文件节点、签名地址或其他 Agent 的请求。MCP 对警告重新做字段白名单投影；工具说明与 Agent discovery 要求调用方向用户报告，不得将警告吞成纯成功。
-- 同一画廊内，旧版和 `prepared-v1` 上传按原图 SHA-256 复用已有图片，指定 `isCover` 可设为封面。命中 HTTP(S) 外链时直接返回原地址和图片 ID，`assetId` 为 `null`，不访问外链或 R2。仅站内图片可补预览或在展示图缺失时按原地址恢复，恢复展示图返回 `restored: true, skipped: false`。
+- 同一画廊内，`prepared-v1` 上传按原图 SHA-256 复用已有图片，指定 `isCover` 可设为封面。命中 HTTP(S) 外链时直接返回原地址和图片 ID，`assetId` 为 `null`，不访问外链或 R2。仅站内图片可补预览或在展示图缺失时按原地址恢复，恢复展示图返回 `restored: true, skipped: false`。
 - 同一音乐条目的相同文件跳过转换和 R2 新写入，保留现有裁切。跨条目及独立上传仅警告并保留各自对象，避免删除其中一个条目破坏另一条目的图片。
 - 这是对已完成上传的预检，不是跨不同幂等键的全局并发锁；调用方仍须复用原键重试。文件名不参与判断，重新编码/压缩后的图片可能有不同摘要。无历史摘要的图片不补造证据；浏览器背景/缩略图上传及外部网盘原图不在范围内。本轮无 Schema 变更，无后台扫描或页面自动刷新。
 - 隔离 Worker 测试覆盖改名和换键、跨 Agent、跨画廊/音乐、独立上传、删除后再传、缺失图片恢复、旧封面替换、裁切保留、警告重放、用户隔离、损坏/失败回执和删除一个条目不影响其他文件。
@@ -316,6 +316,6 @@ npx wrangler deploy --config wrangler.jsonc
 - `gallery-grid.tsx` 按图片墙条目分页，每页最多 60 项。跨页的 12 张以内作品整体移到下一页。`app/lib/gallery-layout.ts` 按整页宽高比和分组选择换行位置，优先让同组图片同行，保持原顺序并保留小数像素。整页只有一行时限制图片高度。
 - `gallery-previews.ts` 复用进行中的请求，最多保留 120 条解码记录。媒体首页预取画廊组件和默认排序前两页的站内预览。进入画廊后先按筛选与排序预解码后两页，再以低优先级、最多 5 路并发预取其余站内预览到浏览器私有缓存，跳过的前页最后补齐。省流量或页面隐藏时停止派发，画廊重新可见后继续。检测到蜂窝网络或 3G 及以下时只预取近页。翻页、修改筛选或离开画廊会停止旧队列。当前页优先整页解码后显示，1.2 秒后若仅余少数慢图就固定版式，最迟 4 秒放行。预览失败回退展示图，仍失败时可手动重试。
 - 网页新增或编辑画廊时，浏览器从展示图画布等比缩小生成 512 × 640 以内的 WebP 预览（质量 0.76），随 `image`、`purpose=gallery` 一起以 `wallPreview` 上传到 `/api/media-assets`。服务端检查 WebP 文件头、长度（最多 1 MiB）和尺寸，合格时直接存为展示对象旁的 `.wall-v1.webp`，不调用 Images。旧网页、浏览器编码失败或预览校验未通过时才由 Images 补生成。普通封面忽略预览字段。
-- Agent 旧版上传仍由 Images 生成展示图与预览。新版 [prepared-v1](../SELF_HOSTING.md#agent-画廊上传) 由 Agent 本地生成两张静态 WebP。网站检查文件结构、尺寸、比例和大小，将两份文件原样存入 R2，不调用 Images。原图的 SHA-256 由已认证 Agent 声明，网站无法复算原图摘要。幂等校验还包含网站分别计算的两张图的摘要。同条目重复上传可补齐缺失的预览，展示图丢失时沿用原地址修复。
+- Agent 上传仅支持 [prepared-v1](../SELF_HOSTING.md#agent-画廊上传) 由 Agent 本地生成两张静态 WebP。网站检查文件结构、尺寸、比例和大小，将两份文件原样存入 R2，不调用 Images。原图的 SHA-256 由已认证 Agent 声明，网站无法复算原图摘要。幂等校验还包含网站分别计算的两张图的摘要。同条目重复上传可补齐缺失的预览，展示图丢失时沿用原地址修复。
 - 同一画廊的并发上传在 D1 批次内判断原图摘要、剩余容量和封面。未被采用的 R2 对象在核对引用后清理。`tests/compiled-worker.test.mjs` 通过编译后的 Worker、临时 D1/R2 和随机测试凭据验证，测试环境没有 Images 绑定。
 - 登录后访问 `/api/media-assets?v=…&preview=wall` 优先读取 R2 已有预览。新版 Agent 存入的展示图带 R2 自定义元数据 `wallPreview=provided`，缺预览时返回展示图并标记 `private, no-store`，无需 Images。网页和旧版存量展示图仍可按需转换，失败时回退展示图。展示图删除时同时清理预览，备份、编辑和大图仍使用展示图 URL。
