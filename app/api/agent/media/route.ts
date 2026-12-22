@@ -1,3 +1,5 @@
+import { updateAgentSubject, agentWriteStatus } from "../../../lib/agent-gallery-write";
+import { mediaSnapshotSelection } from "../../../lib/media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
@@ -128,7 +130,7 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
     let row: typeof userSubjects.$inferSelect;
     let status = 201;
     if (id) {
-      const [existing] = await db.select().from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
+      const [existing] = await db.select(mediaSnapshotSelection).from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
       if (!existing) {
         const payload = { error: "媒体记录不存在或无权修改", details: `id=${id}` };
         const finishError = await finishOperation(reservation.id, 404, payload);
@@ -136,16 +138,7 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
         return agentJson(payload, 404);
       }
       const next = sanitizeSubject(mergeMediaPatch(existing, body));
-      const [updated] = await db.update(userSubjects).set(next).where(mediaScope(id, identity.userKey)).returning();
-      if (!updated) throw new Error(`媒体记录更新后无法读取: id=${id}, userKey=${identity.userKey}`);
-      if (updated.type === "visual") {
-        if (body.images !== undefined) await syncGalleryImages(db, identity.userKey, id, body.images);
-        else if (updated.thumbnail && updated.thumbnail !== existing.thumbnail) await appendGalleryImage(db, identity.userKey, id, { thumbnail: updated.thumbnail, isCover: true });
-      } else if (existing.type === "visual") {
-        const oldUrls = await deleteGalleryImagesForSubjects(db, identity.userKey, [id]);
-        if (existing.thumbnail) oldUrls.push(existing.thumbnail);
-        await cleanupDeletedGalleryAssets(db, identity.userKey, oldUrls);
-      }
+      await updateAgentSubject(db, identity, existing, next, body);
       [row] = await db.select().from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
       if (!row) throw new Error("保存后的媒体记录无法读取");
       status = 200;
@@ -167,10 +160,10 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
     if (finishError) return errorJson(finishError, "媒体已写入，但操作记录失败");
     return agentJson(payload, status);
   } catch (error) {
-    const payload = { error: "保存媒体记录失败", details: errorDetails(error) };
-    const finishError = await finishOperation(reservation.id, 500, payload);
-    if (finishError) payload.details = `${payload.details}; 操作记录更新失败: ${errorDetails(finishError)}`.slice(0, 2000);
-    return agentJson(payload, 500);
+    const status = agentWriteStatus(error);
+    const payload = { error: status !== 500 && error instanceof Error ? error.message : "保存媒体记录失败", details: errorDetails(error) };
+    await finishOperation(reservation.id, status, payload);
+    return agentJson(payload, status);
   }
 }
 

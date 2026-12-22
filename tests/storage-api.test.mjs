@@ -334,3 +334,19 @@ test("uncertain failures are replayed, oversized receipts stay valid JSON, and l
   await sql(["INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at) VALUES ('storage-test-owner','nova','legacy-replay','fixture','create',200,'{\"ok\":true}',1)"]);
   assert.equal((await api("/__test/reserve", "POST", {}, undefined, "legacy-replay")).replay, "true");
 });
+
+test("restricted gallery writes keep existing images through both routes", async () => {
+  const token = "test-hikari-token";
+  for (const route of ["gallery", "media"]) {
+    const denied = await api("/api/agent/" + route, "PATCH", { id: 17, title: "refused", images: [] }, token, "deny-remove-" + route);
+    assert.equal(denied.status, 403);
+  }
+  assert.equal((await api("/api/agent/media", "PATCH", { id: 17, mediaType: "video" }, token, "deny-change-type")).status, 403);
+  const before = (await api("/api/agent/media?id=17")).body.subject;
+  assert.equal(before.title, "gallery-17");
+  assert.equal(before.images.length, 1);
+  const images = [{ thumbnail: "/test/add.webp", isCover: true }, ...before.images];
+  const result = await api("/api/agent/gallery", "PATCH", { id: 17, images }, token, "append-retaining-images");
+  assert.equal(result.status, 200);
+  assert.equal((await api("/api/agent/media?id=17")).body.subject.images.length, 2);
+});

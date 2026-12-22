@@ -115,3 +115,5 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 - `worker/index.ts`
 
 更换这些实现并保留接口契约后，`app/page.tsx`、响应式样式和用户数据结构可以继续使用。
+
+受限 Agent 在通用媒体和画廊接口提交 images 时必须保留已有图片地址，可追加、调整顺序或选封面。删除或将画廊转出需 gallery:delete。仅改文字可省略 images。上传继续使用 prepared-v1。

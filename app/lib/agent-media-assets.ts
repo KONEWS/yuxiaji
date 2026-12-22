@@ -1,3 +1,5 @@
+import { updateAgentSubject, agentWriteStatus } from "./agent-gallery-write";
+import { mediaSnapshotSelection } from "./media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userSubjects } from "../../db/schema";
@@ -222,9 +224,9 @@ async function writeAsset(request: Request, identity: AgentIdentity, type: Agent
   if (reservation.kind !== "reserved") return reservation.response;
   try {
     const db = getDb();
-    let existing: typeof userSubjects.$inferSelect | undefined;
+    let existing: (typeof userSubjects.$inferSelect & { snapshot: string }) | undefined;
     if (action === "update" && id) {
-      [existing] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
+      [existing] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
       if (!existing) {
         const payload = { error: `${type === "visual" ? "画廊" : "视频"}记录不存在或无权修改` };
         await finishAgentOperation(reservation.id, 404, payload);
@@ -247,11 +249,7 @@ async function writeAsset(request: Request, identity: AgentIdentity, type: Agent
     let row: typeof userSubjects.$inferSelect;
     let status = 201;
     if (existing && id) {
-      await db.update(userSubjects).set(next).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type)));
-      if (type === "visual") {
-        if (body.images !== undefined) await syncGalleryImages(db, identity.userKey, id, body.images);
-        else if (next.thumbnail && next.thumbnail !== existing.thumbnail) await appendGalleryImage(db, identity.userKey, id, { thumbnail: next.thumbnail, isCover: true });
-      }
+      await updateAgentSubject(db, identity, existing, next, body);
       [row] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
       if (!row) throw new Error("保存后的画廊记录无法读取");
       status = 200;
@@ -278,8 +276,9 @@ async function writeAsset(request: Request, identity: AgentIdentity, type: Agent
     return agentJson(payload, status);
   } catch (error) {
     const payload = { error: error instanceof Error ? error.message : "保存记录失败" };
-    await finishAgentOperation(reservation.id, 500, payload);
-    return agentJson(payload, 500);
+    const status = agentWriteStatus(error);
+    await finishAgentOperation(reservation.id, status, payload);
+    return agentJson(payload, status);
   }
 }
 
@@ -370,8 +369,9 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
     return agentJson(payload);
   } catch (error) {
     const payload = { error: error instanceof Error ? error.message : "删除记录失败" };
-    await finishAgentOperation(reservation.id, 500, payload);
-    return agentJson(payload, 500);
+    const status = agentWriteStatus(error);
+    await finishAgentOperation(reservation.id, status, payload);
+    return agentJson(payload, status);
   }
 }
 
