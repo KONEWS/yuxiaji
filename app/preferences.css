@@ -207,3 +207,29 @@
   .preferences-sidebar ~ .preferences-content .moon-landscape { max-height: 104px; }
   .preferences-sidebar ~ .preferences-content .preferences-details { padding-block: 10px; }
 }
+
+.cache-settings { font-variant-numeric: tabular-nums; color: var(--ink); }
+.cache-settings p, .cache-summary > span {
+  font-size: 13px; line-height: 1.7; color: var(--muted);
+}
+.cache-settings p { margin: 14px 0 18px; }
+.cache-summary {
+  padding: clamp(16px, 3vw, 24px); border: 1px solid var(--glass-border);
+  border-radius: 20px; background: var(--glass-inset);
+}
+.cache-summary strong { display: block; font-size: 30px; line-height: 1.4; margin: 2px 0 12px; }
+.cache-summary [data-section=media] { --swatch: var(--primary); }
+.cache-summary [data-section=devices] { --swatch: var(--accent); }
+.cache-summary [data-section=preferences] { --swatch: #e4a463; }
+.cache-summary [data-section=airing] { --swatch: #58baa3; }
+.cache-bar { display: flex; background: var(--rail); height: 9px; border-radius: 9px; overflow: hidden; }
+.cache-bar i { background: var(--swatch); }
+.cache-summary dl { margin: 12px 0 -8px; font-size: 14px; }
+.cache-summary dl div, .cache-summary dt, .cache-actions { display: flex; align-items: center; gap: 10px; }
+.cache-summary dl div { min-height: 41px; justify-content: space-between; }
+.cache-summary dl div + div { border-top: 1px solid var(--line); }
+.cache-summary dt::before { content: ""; width: 9px; height: 9px; background: var(--swatch); border-radius: 50%; }
+.cache-summary dd { margin: 0; }
+.cache-confirm { padding-top: 16px; border-top: 1px solid var(--line); }
+.cache-confirm p { margin: 5px 0 12px; }
+.cache-actions { flex-wrap: wrap; }

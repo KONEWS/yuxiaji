@@ -1,10 +1,15 @@
-type Section = "media" | "devices" | "preferences" | "airing";
+const sections = ["media", "devices", "preferences", "airing"] as const;
+type Section = typeof sections[number];
 type Versions = Record<Section | "scope", string>;
 type Snapshot = { scope: string; version: string; data: unknown };
 const database = "yuexiaji-library";
 const store = "snapshots";
 const logoutKey = "yuexiaji:logout";
+const clearedKey = "yuexiaji:cache-cleared";
+export const cacheChanged = "yuexiaji:cache-changed";
 let connection: Promise<IDBDatabase> | undefined;
+let generation = 0;
+let clearing = false;
 
 function openDatabase() {
   return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -17,18 +22,62 @@ function openDatabase() {
       db.onversionchange = () => { db.close(); connection = undefined; };
       resolve(db);
     };
+  }).catch(error => {
+    connection = undefined;
+    throw error;
   });
 }
 
-async function readSnapshot(key: Section): Promise<Snapshot | undefined> {
+function readStoredSnapshot(snapshots: IDBObjectStore, key: Section) {
+  return new Promise<Snapshot | undefined>((resolve, reject) => {
+    const request = snapshots.get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function readSnapshot(key: Section) {
   try {
     const db = await openDatabase();
-    return await new Promise<Snapshot | undefined>((resolve, reject) => {
-      const request = db.transaction(store).objectStore(store).get(key);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    return await readStoredSnapshot(db.transaction(store).objectStore(store), key);
   } catch { return undefined; }
+}
+
+// Measure only the serialized snapshots that this control can clear.
+// Origin-wide storage estimates also include unrelated data and browser overhead.
+export async function measureLibraryCache() {
+  const db = await openDatabase();
+  const snapshots = db.transaction(store).objectStore(store);
+  const rows = await Promise.all(sections.map(key => readStoredSnapshot(snapshots, key)));
+  return sections.map((key, index) => ({
+    key,
+    bytes: rows[index] === undefined ? 0 : new Blob([JSON.stringify(rows[index])]).size,
+  }));
+}
+
+function invalidateSnapshots() {
+  generation++;
+  window.dispatchEvent(new Event(cacheChanged));
+}
+
+// Unlike sign-out, manual cleanup leaves the session and local preferences alone.
+// Fence off late downloads and delayed saves from pages open before the clear.
+export async function clearLibrarySnapshots() {
+  if (clearing) throw new Error("正在清理缓存");
+  clearing = true;
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(store, "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+      transaction.objectStore(store).clear();
+    });
+    invalidateSnapshots();
+    try { localStorage.setItem(clearedKey, String(Date.now())); } catch { /* cross-tab notice unavailable */ }
+  } finally {
+    clearing = false;
+  }
 }
 
 export function removeLegacyCache() {
@@ -49,7 +98,10 @@ export function clearLibraryCache() {
 
 export function watchLogout(stop: () => void) {
   const exit = () => { stop(); window.location.replace("/login"); };
-  const storage = (event: StorageEvent) => { if (event.key === logoutKey) exit(); };
+  const storage = (event: StorageEvent) => {
+    if (event.key === logoutKey) exit();
+    if (event.key === clearedKey) invalidateSnapshots();
+  };
   const restore = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
   window.addEventListener("storage", storage);
   window.addEventListener("pageshow", restore);
@@ -83,6 +135,7 @@ async function getVersions(signal: AbortSignal): Promise<Versions | null | "unau
 // Read versions before downloading any data. A concurrent write can cause
 // an extra refresh next time, but cannot label old data with a newer token.
 export class LibraryCache {
+  private readonly generation = generation;
   private scope: string | undefined;
   private versions: Promise<Versions | null | "unauthorized">;
   private signal: AbortSignal;
@@ -107,8 +160,10 @@ export class LibraryCache {
     if (!this.scope || this.signal.aborted) return;
     try {
       const db = await openDatabase();
-      if (this.signal.aborted) return;
-      db.transaction(store, "readwrite").objectStore(store).put({ scope: this.scope, version, data }, key);
+      if (this.signal.aborted || clearing || this.generation !== generation) return;
+      const transaction = db.transaction(store, "readwrite");
+      transaction.oncomplete = () => window.dispatchEvent(new Event(cacheChanged));
+      transaction.objectStore(store).put({ scope: this.scope, version, data }, key);
     } catch { /* Quota, private mode and serialization errors never block cloud saves. */ }
   }
 

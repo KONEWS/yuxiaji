@@ -10,6 +10,7 @@ import { SegmentedControl } from "./ui";
 
 const SecurityPanel = lazy(() => import("../security-panel").then(module => ({ default: module.SecurityPanel })));
 const McpManagementDialog = lazy(() => import("../mcp-management-dialog").then(module => ({ default: module.McpManagementDialog })));
+const CacheSettings = lazy(() => import("./cache-settings"));
 const BackgroundSettings = lazy(() => import("./background-settings"));
 
 function ThemeColorControl({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
@@ -24,6 +25,7 @@ const icons = {
   background: "M6 4h12q2 0 2 2v12q0 2-2 2H6q-2 0-2-2V6q0-2 2-2ZM4 16l5-5 5 5 3-3 3 3M15.5 8.5h.3",
   account: "M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6ZM9 12l2 2 4-4",
   integrations: "M4 11a8 8 0 0 1 14-4l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 4l-2-2m0 5v-5h5",
+  cache: "M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
   backup: "M7 18H6a4 4 0 0 1-1-8 7 7 0 0 1 14-1 5 5 0 0 1-1 9h-1M12 21V11m-3 3 3-3 3 3",
   mcp: "M9 4v5m6-5v5M5 9h14M7 9v3a5 5 0 0 0 10 0V9m-5 8v4",
 };
@@ -130,6 +132,7 @@ export function SettingsModal(props: {
       {navItem("account")}
       {navItem("integrations")}
       {navItem("backup")}
+      {navItem("cache")}
       {navItem("mcp")}
     </nav>
     {profile}
@@ -138,6 +141,7 @@ export function SettingsModal(props: {
   if (page) return <LazyPanel key={page} close={close}
     fallback={<SettingsFrame page={page} {...navigation}><p role="status">正在加载…</p></SettingsFrame>}>
     {page === "mcp" ? <McpManagementDialog {...navigation} />
+      : page === "cache" ? <CacheSettings {...navigation} />
       : page === "background" ? <SettingsFrame page={page} {...navigation}>
         <BackgroundSettings src={props.backgroundUrl} transform={props.backgroundTransform} setTransform={props.setBackgroundTransform}
           softness={props.softness} setSoftness={props.setSoftness} upload={props.uploadBackground}
@@ -176,6 +180,7 @@ export function SettingsModal(props: {
         {route("account")}
         {route("integrations")}
         {route("backup")}
+        {route("cache")}
         {route("mcp")}
       </div>
     </section>}
