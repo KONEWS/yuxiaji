@@ -4,7 +4,7 @@ import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../db/
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
 import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
-import { appendGalleryImage, presentGalleryImage, presentLegacyGalleryImage, deleteGalleryImagesForSubjects, cleanupDeletedGalleryAssets, syncGalleryImages, planGalleryImageSync, MAX_GALLERY_IMAGES, type GalleryImageRow } from "../../lib/gallery-images";
+import { createWithGallery, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planGalleryImageSync, MAX_GALLERY_IMAGES, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
 import { groupStorageLinkRows } from "../../lib/media-storage-link-batches";
 import { presentMediaStorageLink } from "../../lib/media-storage-links";
@@ -326,12 +326,7 @@ export async function POST(request: Request) {
       }
       createOperationId = reservation.id;
     }
-    const [created] = await db.insert(userSubjects).values({ ...next, userKey: key }).returning();
-    if (!created) return Response.json({ error: "写入失败" }, { status: 500 });
-    if (created.type === "visual") {
-      if (body.images !== undefined) await syncGalleryImages(db, key, created.id, body.images);
-      else if (created.thumbnail) await appendGalleryImage(db, key, created.id, { thumbnail: created.thumbnail, isCover: true });
-    }
+    const created = await createWithGallery(db, { ...next, userKey: key }, body.images);
     const payload = { ok: true, subject: await readSavedSubject(db, key, created.id) };
     if (createOperationId !== null) await finishAgentOperation(createOperationId, 201, payload);
     return Response.json(payload, { status: 201, headers: { "cache-control": "no-store" } });
@@ -357,7 +352,7 @@ export async function DELETE(request: Request) {
     const db = getDb();
     const [existing] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key))).limit(1);
     if (!existing) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
-    const imageUrls = existing.type === "visual" ? await deleteGalleryImagesForSubjects(db, key, [id]) : [];
+    const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, key, [id]) : [];
     const deleted = await db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key))).returning({ id: userSubjects.id });
     if (!deleted.length) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
     if (existing.thumbnail) imageUrls.push(existing.thumbnail);

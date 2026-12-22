@@ -6,7 +6,7 @@ import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
 import { mergeTags, parseMetadata, presentSubject, sanitizeSubject } from "../../media/route";
-import { appendGalleryImage, cleanupDeletedGalleryAssets, deleteGalleryImagesForSubjects, galleryImagesBySubjectIds, syncGalleryImages, type GalleryImageRow } from "../../../lib/gallery-images";
+import { createWithGallery, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../../lib/media-storage-link-store";
 
 const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
@@ -145,12 +145,7 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
       status = 200;
     } else {
       const next = sanitizeSubject(body);
-      const [created] = await db.insert(userSubjects).values({ ...next, userKey: identity.userKey }).returning();
-      if (!created) throw new Error("写入媒体记录失败");
-      if (created.type === "visual") {
-        if (body.images !== undefined) await syncGalleryImages(db, identity.userKey, created.id, body.images);
-        else if (created.thumbnail) await appendGalleryImage(db, identity.userKey, created.id, { thumbnail: created.thumbnail, isCover: true });
-      }
+      const created = await createWithGallery(db, { ...next, userKey: identity.userKey }, body.images);
       [row] = await db.select().from(userSubjects).where(mediaScope(created.id, identity.userKey)).limit(1);
       if (!row) throw new Error("写入后的媒体记录无法读取");
     }
@@ -258,7 +253,7 @@ export async function DELETE(request: Request) {
       if (finishError) return errorJson(finishError, "媒体操作记录失败");
       return agentJson(payload, 404);
     }
-    const imageUrls = existing.type === "visual" ? await deleteGalleryImagesForSubjects(db, identity.userKey, [id]) : [];
+    const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
     const deleted = await db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey))).returning({ id: userSubjects.id });
     if (!deleted.length) {
       const payload = { error: "媒体记录不存在或无权删除", details: `id=${id}` };

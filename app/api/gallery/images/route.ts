@@ -4,7 +4,7 @@ import { userSubjects } from "../../../../db/schema";
 import { getCurrentUser } from "../../../lib/current-user";
 import { guardBrowserApi } from "../../../lib/admin-auth";
 import {
-  appendGalleryImage,
+  appendGalleryImages,
   galleryImagesForSubject,
   presentGalleryImage,
   removeGalleryImage,
@@ -58,12 +58,7 @@ export async function POST(request: Request) {
   if (!subject) return Response.json({ error: "画廊记录不存在或无权修改" }, { status: 404 });
   try {
     const values = Array.isArray(body.images) ? body.images : [body.image || body];
-    const added = [];
-    for (const value of values) {
-      const result = await appendGalleryImage(db, userKey, subject.id, value);
-      if (!result.duplicate) added.push(result.image);
-    }
-    const rows = await galleryImagesForSubject(db, userKey, subject.id);
+    const { added, images: rows } = await appendGalleryImages(db, userKey, subject.id, values);
     return Response.json({ ok: true, subjectId: subject.id, added: added.map(presentGalleryImage), images: rows.map(presentGalleryImage) }, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "添加画廊图片失败" }, { status: 400 });

@@ -528,3 +528,21 @@ test("unversioned browser forms and stale Agent patches cannot roll back manual 
   assert.equal(current.score, 9);
   assert.deepEqual(current.tags, ["manual"]);
 });
+
+test("failed child creation and failed parent deletion leave no partial gallery", async () => {
+  await sql(["CREATE TRIGGER fail_child BEFORE INSERT ON user_subject_images WHEN NEW.thumbnail='/test/fail' BEGIN SELECT RAISE(ABORT,'fixture'); END"]);
+  const failed = await api("POST", { title: "Rollback fixture", mediaType: "visual", images: ["/test/ok", "/test/fail"] });
+  assert.ok(failed.status >= 400);
+  await sql(["DROP TRIGGER fail_child"]);
+  assert.equal((await api()).body.subjects.some(item => item.title === "Rollback fixture"), false);
+  const gallery = await create({ mediaType: "visual", images: ["/test/a", "/test/b"] });
+  await sql([`CREATE TRIGGER fail_parent BEFORE DELETE ON user_subjects WHEN OLD.id=${gallery.id} BEGIN SELECT RAISE(ABORT,'fixture'); END`]);
+  try {
+    for (const route of ["media", "agent/gallery", "agent/media"]) {
+      const result = await api("DELETE", undefined, "/api/" + route + "?id=" + gallery.id,
+        route === "media" ? {} : { authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "rollback-" + route.split("/").pop() });
+      assert.equal(result.status, 500);
+      assert.equal((await read(gallery.id)).images.length, 2);
+    }
+  } finally { await sql(["DROP TRIGGER fail_parent"]); }
+});
