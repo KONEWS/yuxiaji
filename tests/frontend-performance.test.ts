@@ -11,7 +11,7 @@ import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 // @ts-expect-error Node loads the source TypeScript directly.
-import { LibraryCache } from "../app/lib/library-cache.ts";
+import { LibraryCache, clearLibrarySnapshots, measureLibraryCache } from "../app/lib/library-cache.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, libraryControls, mediaInScope } from "../app/lib/library-filters.ts";
@@ -369,7 +369,7 @@ test("multi-row galleries fill every row, including pages ending in a landscape 
   }
 });
 
-test("authenticated previews reuse only matching versions and recover from version service failures", async t => {
+test("authenticated previews, manual cache cleanup and recovery", async t => {
   const records = new Map<string, unknown>();
   const versions = { scope: "s1", devices: "a", media: "m", preferences: "p", airing: "t" };
   const request = (result: unknown) => {
@@ -382,9 +382,22 @@ test("authenticated previews reuse only matching versions and recover from versi
     put: (value: unknown, key: string) => records.set(key, value),
   };
   const globals = globalThis as unknown as Record<string, unknown>;
-  const db = { transaction: () => ({ objectStore: () => store }) };
+  let failClear = false;
+  const db = { transaction: () => {
+    const transaction = {
+      oncomplete: () => {}, onabort: () => {},
+      objectStore: () => ({ ...store, clear() {
+        queueMicrotask(() => {
+          if (failClear) return transaction.onabort();
+          records.clear();
+          transaction.oncomplete();
+        });
+      } }),
+    };
+    return transaction;
+  } };
   globals.indexedDB = { open: () => request(db) };
-  globals.window = { setTimeout };
+  globals.window = Object.assign(new EventTarget(), { setTimeout });
   t.after(() => { delete globals.window; delete globals.indexedDB; });
   const service = t.mock.method(globalThis, "fetch", async () => Response.json(versions));
   let downloads = 0;
@@ -407,4 +420,23 @@ test("authenticated previews reuse only matching versions and recover from versi
   service.mock.mockImplementation(async () => new Response(null, { status: 503 }));
   assert.deepEqual(await load(), ["5!"]);
   assert.equal(downloads, 5);
+
+  service.mock.mockImplementation(async () => Response.json(versions));
+  const existingPage = new LibraryCache(new AbortController().signal);
+  await existingPage.load("media", async () => [{ id: 1, title: "已保存" }], () => {});
+  const rows = await measureLibraryCache();
+  assert.equal(rows.length, 4);
+  assert.equal(rows.find(row => row.key === "media")?.bytes, Buffer.byteLength(JSON.stringify(records.get("media"))));
+  assert.equal(rows.find(row => row.key === "preferences")?.bytes, 0);
+  assert.equal(records.size, 2, "measuring does not delete any record");
+  failClear = true;
+  await assert.rejects(clearLibrarySnapshots());
+  assert.deepEqual(await measureLibraryCache(), rows);
+  failClear = false;
+  await clearLibrarySnapshots();
+  assert.ok((await measureLibraryCache()).every(row => row.bytes === 0));
+  await existingPage.save("media", [{ id: 1, title: "延迟写入" }]);
+  assert.equal(records.size, 0);
+  assert.deepEqual(await load(), ["6!"]);
+  assert.deepEqual(await load(), ["6!"]);
 });
