@@ -117,3 +117,5 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 更换这些实现并保留接口契约后，`app/page.tsx`、响应式样式和用户数据结构可以继续使用。
 
 受限 Agent 在通用媒体和画廊接口提交 images 时必须保留已有图片地址，可追加、调整顺序或选封面。删除或将画廊转出需 gallery:delete。仅改文字可省略 images。上传继续使用 prepared-v1。
+
+单条 Agent 媒体读取及 MCP get_media 返回 revision。更新可携带 expectedRevision，409 时先重读并人工核对差异，改变请求内容需新幂等键。浏览器完整表单必须提交版本，设备表单提交毫秒 expectedUpdatedAt。Agent 省略版本仍保留原有局部更新契约。

@@ -1,5 +1,5 @@
 import { updateAgentSubject, agentWriteStatus } from "../../../lib/agent-gallery-write";
-import { mediaSnapshotSelection } from "../../../lib/media-revisions";
+import { mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "../../../lib/media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
@@ -84,6 +84,7 @@ function mergeMediaPatch(existing: typeof userSubjects.$inferSelect, body: Recor
   if (body.metadata && typeof body.metadata === "object" && !Array.isArray(body.metadata)) {
     merged.metadata = { ...base.metadata, ...(body.metadata as Record<string, unknown>) };
   }
+  if (body.type !== undefined && body.mediaType === undefined) merged.mediaType = body.type;
   if (body.note === undefined && body.description !== undefined) merged.note = body.description;
   if (body.image === undefined && body.cover !== undefined) merged.image = body.cover;
   if (body.thumbnail === undefined && body.thumbnailUrl !== undefined) merged.thumbnail = body.thumbnailUrl;
@@ -183,10 +184,12 @@ export async function GET(request: Request) {
     // An id lookup must use exactly the same ownership scope as PATCH.
     // Do not let list filters (type/status/tag/query) hide an existing row.
     if (Number.isInteger(id) && id > 0) {
-      const [row] = await getDb().select().from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
-      const imageMap = row ? await galleryImagesBySubjectIds(getDb(), identity.userKey, row.type === "visual" ? [row.id] : []) : new Map();
+      const [row] = await getDb().select(mediaSnapshotSelection).from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
       const storageMap = row ? await mediaStorageLinksByMediaIds(getDb(), identity.userKey, [row.id]) : new Map();
-      const subject = row ? agentSubject(row, imageMap.get(row.id), storageMap.get(row.id)) : null;
+      const subject = row ? await (async () => {
+        const { snapshot, ...fields } = row;
+        return { ...agentSubject(fields, snapshotGalleryImages(snapshot), storageMap.get(row.id)), revision: await mediaRevision(snapshot) };
+      })() : null;
       return agentJson({ subjects: subject ? [subject] : [], subject, source: "openclaw", agent: identity.agent });
     }
     const conditions = [eq(userSubjects.userKey, identity.userKey)];

@@ -1040,7 +1040,7 @@ export default function Home() {
     };
     const isNew = !deviceDraft;
     const requested: DevicePayload = {
-      id: deviceDraft?.id, name: device.name, category: device.category, subCategory: device.subCategory, status: device.status,
+      id: deviceDraft?.id, expectedUpdatedAt: deviceDraft?.updatedAt, name: device.name, category: device.category, subCategory: device.subCategory, status: device.status,
       price: device.price, currency: device.currency, purchaseDate: device.purchaseDate, receiptImage: device.receiptImage, coverImage: device.coverImage,
       coverPositionX: device.coverPositionX, coverPositionY: device.coverPositionY, coverZoom: device.coverZoom,
       coverOffsetX: device.coverOffsetX, coverOffsetY: device.coverOffsetY, tags: device.tags, rating: device.rating, review: device.review,

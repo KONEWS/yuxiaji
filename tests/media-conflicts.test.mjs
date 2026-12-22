@@ -510,3 +510,21 @@ test("bulk library snapshots match individual reads and keep links scoped to the
   assert.ok(plan.results.some(row => row.detail.includes("user_subjects_user_updated_idx")));
   assert.ok(!plan.results.some(row => row.detail.includes("TEMP B-TREE")));
 });
+
+test("unversioned browser forms and stale Agent patches cannot roll back manual edits", async () => {
+  const first = await create({ note: "old", score: 6, tags: ["old"] });
+  const headers = { authorization: "Bearer media-conflicts-nova" };
+  const agent = await api("GET", undefined, "/api/agent/media?id=" + first.id, headers);
+  assert.equal(agent.body.subject.revision, first.revision);
+  assert.equal(agent.body.subject.snapshot, undefined);
+  const saved = await api("POST", { id: first.id, expectedRevision: first.revision, note: "manual", score: 9, tags: ["manual"] });
+  assert.equal(saved.status, 200);
+  conflict(await api("POST", { id: first.id, title: first.title, note: "old", tags: ["old"] }));
+  const stale = await api("PATCH", { id: first.id, expectedRevision: first.revision, note: "old" }, "/api/agent/media",
+    { ...headers, "Idempotency-Key": "stale-review" });
+  assert.equal(stale.status, 409);
+  const current = await read(first.id);
+  assert.equal(current.note, "manual");
+  assert.equal(current.score, 9);
+  assert.deepEqual(current.tags, ["manual"]);
+});

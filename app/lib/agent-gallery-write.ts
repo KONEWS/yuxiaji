@@ -4,7 +4,7 @@ import { userSubjectImages, userSubjects } from "../../db/schema";
 import type { sanitizeSubject } from "../api/media/route";
 import { hasAgentPermission, type AgentIdentity } from "./agent-auth";
 import { cleanupDeletedGalleryAssets, MAX_GALLERY_IMAGES, planGalleryImageSync, sanitizeGalleryImages } from "./gallery-images";
-import { MediaConflictError, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
+import { mediaRevision, MediaConflictError, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
 
 export class GalleryPermissionError extends Error {
   constructor() { super("当前身份不能移除已有画廊图片或将画廊转为其他类型"); }
@@ -16,6 +16,7 @@ export function agentWriteStatus(error: unknown) {
 
 export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity: AgentIdentity,
   existing: typeof userSubjects.$inferSelect & { snapshot: string }, next: ReturnType<typeof sanitizeSubject>, body: Record<string, unknown>) {
+  if (body.expectedRevision !== undefined && body.expectedRevision !== await mediaRevision(existing.snapshot)) throw new MediaConflictError();
   const { userKey } = identity;
   const { id } = existing;
   const canRemove = hasAgentPermission(identity, "gallery:delete");

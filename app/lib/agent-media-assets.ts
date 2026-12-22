@@ -1,5 +1,5 @@
 import { updateAgentSubject, agentWriteStatus } from "./agent-gallery-write";
-import { mediaSnapshotSelection } from "./media-revisions";
+import { mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "./media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userSubjects } from "../../db/schema";
@@ -314,10 +314,12 @@ async function listAssets(request: Request, identity: AgentIdentity, type: Agent
       )!);
     }
     const db = getDb();
-    const rows = await db.select().from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt));
-    const imageMap = await galleryImagesBySubjectIds(db, identity.userKey, type === "visual" ? rows.map((row) => row.id) : []);
+    const rows = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt));
     const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, rows.map((row) => row.id));
-    const assets = rows.map((row) => assetWithAgent(row, type, identity.agent, imageMap.get(row.id), storageMap.get(row.id)));
+    const assets = await Promise.all(rows.map(async ({ snapshot, ...row }) => ({
+      ...assetWithAgent(row, type, identity.agent, snapshotGalleryImages(snapshot), storageMap.get(row.id)),
+      revision: await mediaRevision(snapshot),
+    })));
     return agentJson({
       [config.plural]: assets,
       [config.singular]: Number.isInteger(id) && id > 0 ? assets[0] || null : undefined,

@@ -311,6 +311,7 @@ export function customBackgroundUrl(version: number) {
 }
 
 export type DevicePayload = {
+  expectedUpdatedAt?: number;
   idempotencyKey?: string;
   id?: number;
   name: string;

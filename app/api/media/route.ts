@@ -263,10 +263,11 @@ export async function POST(request: Request) {
       const [existing] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key))).limit(1);
       if (!existing) return Response.json({ error: "媒体记录不存在或无权修改" }, { status: 404 });
       const expectedRevision = body.expectedRevision;
-      // Old browser tabs must never replace an image set without proving which
-      // set they edited. Agent and MCP writes use their own routes/contracts.
-      if (expectedRevision !== undefined && expectedRevision !== await mediaRevision(existing.snapshot)
-        || body.images !== undefined && typeof expectedRevision !== "string") throw new MediaConflictError();
+      // Older single-field edits remain compatible. Full form posts and image
+      // replacement must prove which snapshot was edited.
+      const fields = Object.keys(body).filter(name => !["id", "expectedRevision", "idempotencyKey"].includes(name));
+      if (expectedRevision !== undefined ? expectedRevision !== await mediaRevision(existing.snapshot)
+        : fields.length > 1 || ["images", "type", "mediaType"].some(name => Object.hasOwn(body, name))) throw new MediaConflictError();
       const existingImages = snapshotGalleryImages(existing.snapshot);
       const merged = { ...editableSubject(existing), ...body };
       if (body.metadata !== undefined) {

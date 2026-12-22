@@ -1,3 +1,4 @@
+import * as agentMedia from "../../app/api/agent/media/route.ts";
 import * as media from "../../app/api/media/route.ts";
 import * as devices from "../../app/api/devices/route.ts";
 import * as avatar from "../../app/api/avatar/route.ts";
@@ -57,6 +58,7 @@ const testWorker = {
         throw error;
       }
     }
+    if (url.pathname === "/api/agent/media") return agentMedia[request.method](request);
     if (url.pathname === "/api/agent/gallery") return handleAgentAsset(request, "visual");
     if (url.pathname === "/api/devices") return devices[request.method]?.(request) ?? new Response("Method not allowed", { status: 405 });
     if (url.pathname === "/api/avatar") return avatar[request.method]?.(request) ?? new Response("Method not allowed", { status: 405 });

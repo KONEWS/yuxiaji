@@ -130,16 +130,13 @@ export async function POST(request: Request) {
     if (Number.isInteger(requestedId) && requestedId > 0) {
       const [existing] = await db.select().from(userDevices).where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key))).limit(1);
       if (!existing) return Response.json({ error: "设备不存在或无权修改" }, { status: 404 });
-      const update = {
-        ...next,
-        coverPositionX: body.coverPositionX === undefined ? existing.coverPositionX : next.coverPositionX,
-        coverPositionY: body.coverPositionY === undefined ? existing.coverPositionY : next.coverPositionY,
-        coverZoom: body.coverZoom === undefined ? existing.coverZoom : next.coverZoom,
-        coverOffsetX: body.coverOffsetX === undefined ? existing.coverOffsetX : next.coverOffsetX,
-        coverOffsetY: body.coverOffsetY === undefined ? existing.coverOffsetY : next.coverOffsetY,
-      };
-      await db.update(userDevices).set(update).where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key)));
-      device = { ...existing, ...update, id: requestedId };
+      const conflict = () => Response.json({ error: "藏品已变更，请重新读取后保存", code: "device_conflict" }, { status: 409 });
+      if (body.expectedUpdatedAt !== undefined ? body.expectedUpdatedAt !== existing.updatedAt.getTime() :
+        Object.keys(body).some(key => ["review", "tags", "rating", "receiptImage"].includes(key))) return conflict();
+      const patch = Object.fromEntries(Object.entries(next).filter(([name]) => Object.hasOwn(body, name)));
+      [device] = await db.update(userDevices).set({ ...patch, updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) })
+        .where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key), eq(userDevices.updatedAt, existing.updatedAt))).returning();
+      if (!device) return conflict();
     } else {
       if (Object.prototype.hasOwnProperty.call(body, "idempotencyKey") || request.headers.has("idempotency-key") || request.headers.has("x-idempotency-key")) {
         const reservation = await reserveAgentOperation({ agent: "browser", source: "browser", userKey: key }, {

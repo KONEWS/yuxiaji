@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userDevices } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
@@ -33,9 +33,20 @@ async function writeDevice(request: Request, identity: AgentIdentity, action: "c
         return agentJson(payload, 404);
       }
       // Only write explicitly supplied fields. Concurrent unrelated edits survive.
-      const update = Object.fromEntries(Object.entries(next).filter(([key]) => key === "updatedAt" || Object.hasOwn(body, key)));
-      [row] = await db.update(userDevices).set(update).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning();
-      if (!row) throw new Error("设备已移除");
+      const update: Partial<typeof userDevices.$inferInsert> = Object.fromEntries(Object.entries(next).filter(([key]) => key === "updatedAt" || Object.hasOwn(body, key)));
+      if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt.getTime()) {
+        const payload = { error: "藏品已变更，请重新读取" };
+        await finishAgentOperation(reservation.id, 409, payload);
+        return agentJson(payload, 409);
+      }
+      [row] = await db.update(userDevices).set({ ...update, updatedAt: sql`max(${userDevices.updatedAt}+1, ${Date.now()})` })
+        .where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey),
+          body.expectedUpdatedAt !== undefined ? eq(userDevices.updatedAt, existing.updatedAt) : undefined)).returning();
+      if (!row) {
+        const payload = { error: "藏品已变更，请重新读取" };
+        await finishAgentOperation(reservation.id, 409, payload);
+        return agentJson(payload, 409);
+      }
       status = 200;
     } else {
       const [created] = await db.insert(userDevices).values({ ...next, userKey: identity.userKey }).returning();
