@@ -265,6 +265,7 @@ export async function DELETE(request: Request) {
       if (finishError) return errorJson(finishError, "媒体操作记录失败");
       return agentJson(payload, 404);
     }
+    if (existing.image) imageUrls.push(existing.image);
     if (existing.thumbnail) imageUrls.push(existing.thumbnail);
     if (imageUrls.length) await cleanupDeletedGalleryAssets(db, identity.userKey, imageUrls);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id } };

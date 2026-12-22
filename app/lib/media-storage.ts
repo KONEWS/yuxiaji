@@ -91,3 +91,21 @@ export async function deleteMediaAsset(value: unknown, userKey: string) {
     return false;
   }
 }
+
+export function assetIdentity(value: unknown) {
+  const media = versionFromUrl(value);
+  if (media) return "media/" + media;
+  if (typeof value !== "string" || !value.trim().startsWith("/api/device-assets?")) return null;
+  const params = new URL(value, "https://local.invalid").searchParams;
+  const purpose = params.get("purpose") || "receipt";
+  if (purpose !== "receipt" && purpose !== "cover") return null;
+  const version = versionFromUrl("/api/media-assets?" + params.toString());
+  return version ? "device/" + purpose + "/" + version : null;
+}
+
+export async function removeOwnedAsset(value: string, user: string) {
+  const key = assetIdentity(value);
+  if (!key) return;
+  if (key.startsWith("media/")) return deleteMediaAsset(value, user);
+  await env.BUCKET.delete("device-assets/" + encodeURIComponent(user) + "/" + key.slice(7)).catch(() => undefined);
+}

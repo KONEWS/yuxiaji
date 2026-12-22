@@ -322,3 +322,21 @@ test("duplicate configured Agent identities fail closed", async t => {
   const { worker } = await isolatedWorker(t, { YUEXIAJI_NOVA_TOKEN: fixture, YUEXIAJI_HIKARI_TOKEN: fixture });
   assert.equal((await worker.dispatchFetch("http://localhost/api/agent", { headers: { authorization: "Bearer " + fixture } })).status, 401);
 });
+
+test("receipt cleanup retains shared device references and never deletes the other purpose", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const prefix = "device-assets/" + owner;
+  for (const purpose of ["receipt","cover"]) await bucket.put(prefix + "/" + purpose + "/999", display);
+  for (const id of [1, 2]) {
+    await db.prepare("INSERT INTO user_devices(id,user_key,name,category,receipt_image,updated_at) VALUES(?,?,'Device','audio',?,1)")
+      .bind(id, owner, "/api/device-assets?purpose=receipt&v=999&ref=" + id).run();
+  }
+  for (const id of [1, 2]) {
+    const res = await worker.dispatchFetch("http://localhost/api/agent/devices?id=" + id,
+      { method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "device-remove-" + id } });
+    assert.equal(res.status, 200);
+    assert.equal(Boolean(await bucket.head(prefix + "/receipt/999")), id === 1);
+    assert.ok(await bucket.head(prefix + "/cover/999"));
+  }
+});

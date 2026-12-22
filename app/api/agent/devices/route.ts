@@ -1,3 +1,4 @@
+import { cleanupDeviceAssets } from "../../../lib/gallery-images";
 import { captureDeletion } from "../../../lib/deletion-snapshot";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
@@ -48,6 +49,7 @@ async function writeDevice(request: Request, identity: AgentIdentity, action: "c
         await finishAgentOperation(reservation.id, 409, payload);
         return agentJson(payload, 409);
       }
+      await cleanupDeviceAssets(db, identity.userKey, existing, row);
       status = 200;
     } else {
       const [created] = await db.insert(userDevices).values({ ...next, userKey: identity.userKey }).returning();
@@ -121,13 +123,14 @@ export async function DELETE(request: Request) {
     const db = getDb();
     const [, result] = await db.batch([
       captureDeletion(db, reservation.id, identity.userKey, id, "device"),
-      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id }),
+      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id, coverImage: userDevices.coverImage, receiptImage: userDevices.receiptImage }),
     ] as const);
     if (!result.length) {
       const payload = { error: "设备不存在或无权删除" };
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
+    await cleanupDeviceAssets(db, identity.userKey, result[0]);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id } };
     await finishAgentOperation(reservation.id, 200, payload);
     return agentJson(payload);

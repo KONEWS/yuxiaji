@@ -23,6 +23,8 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
   const rows = snapshotGalleryImages(existing.snapshot);
   const writes: MediaWriteQuery[] = [db.update(userSubjects).set(next).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, userKey)))];
   const unused: string[] = [];
+  if (canRemove && existing.image && existing.image !== next.image) unused.push(existing.image);
+  if (canRemove && existing.type !== "visual" && existing.thumbnail && existing.thumbnail !== next.thumbnail) unused.push(existing.thumbnail);
   if (next.type === "visual") {
     let images = body.images;
     if (images === undefined && next.thumbnail && next.thumbnail !== existing.thumbnail) {

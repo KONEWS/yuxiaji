@@ -363,6 +363,7 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
+    if (existing.image) imageUrls.push(existing.image);
     if (existing.thumbnail) imageUrls.push(existing.thumbnail);
     if (imageUrls.length) await cleanupDeletedGalleryAssets(db, identity.userKey, imageUrls);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id, type } };

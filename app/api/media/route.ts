@@ -281,7 +281,7 @@ export async function POST(request: Request) {
       if (body.image === undefined && body.cover !== undefined) merged.image = body.cover;
       const updated = sanitizeSubject(merged);
       const writes: MediaWriteQuery[] = [db.update(userSubjects).set(updated).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))];
-      const unusedUrls: string[] = [];
+      const unusedUrls: string[] = existing.image && updated.image !== existing.image ? [existing.image] : [];
       if (updated.type === "visual") {
         let images = body.images;
         if (images === undefined && updated.thumbnail && updated.thumbnail !== existing.thumbnail) {
@@ -355,6 +355,7 @@ export async function DELETE(request: Request) {
     const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, key, [id]) : [];
     const deleted = await db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key))).returning({ id: userSubjects.id });
     if (!deleted.length) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
+    if (existing.image) imageUrls.push(existing.image);
     if (existing.thumbnail) imageUrls.push(existing.thumbnail);
     if (imageUrls.length) await cleanupDeletedGalleryAssets(db, key, imageUrls);
     return Response.json({ ok: true });
