@@ -1,13 +1,30 @@
+// @ts-expect-error Node's native TypeScript tests require the explicit extension.
+import { acquireGalleryImage, discardBrokenImage, previewPrefetchPaused } from "./gallery-cache.ts";
+// @ts-expect-error Node's native TypeScript tests require the explicit extension.
+import { galleryCleared } from "./library-cache.ts";
 import type { GalleryPhoto } from "./gallery-layout";
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { COLLECTION_PAGE_SIZE } from "./collection-page.ts";
 
 // The mounted wall holds its own images. Keep at most two pages of decoded
-// previews for navigation, and only URLs for the more distant HTTP cache.
-const ready = new Map<string, { ratio: number; fallback: boolean; image?: HTMLImageElement }>();
+// previews for navigation, and only URLs for the more distant persistent cache.
+const ready = new Map<string, { ratio: number; fallback: boolean; image?: HTMLImageElement; release?: () => void }>();
 const pending = new Map<string, Promise<void>>();
 const downloaded = new Set<string>();
 const downloading = new Set<string>();
+
+let generation = 0;
+if (typeof window !== "undefined") window.addEventListener(galleryCleared, event => {
+  const target = (event as CustomEvent).detail;
+  generation++;
+  pending.clear();
+  if (target !== "displays") downloaded.clear();
+  for (const [src, item] of ready) {
+    if (target === "displays" && !item.fallback || target === "previews" && item.fallback) continue;
+    item.release?.();
+    ready.delete(src);
+  }
+});
 
 export function previewUrl(src: string) {
   return /^\/api\/media-assets\?v=[\w-]+$/.test(src) ? src + "&preview=wall" : src;
@@ -17,7 +34,7 @@ export function canPrefetchGallery(distant = false) {
   const connection = (navigator as Navigator & {
     connection?: { saveData?: boolean; type?: string; effectiveType?: string };
   }).connection;
-  if (connection?.saveData || document.hidden) return false;
+  if (previewPrefetchPaused() || connection?.saveData || document.hidden) return false;
   return !distant || (connection?.type !== "cellular" && !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? ""));
 }
 
@@ -35,11 +52,15 @@ function rememberDownload(src: string) {
   if (downloaded.size > 4096) downloaded.delete(downloaded.values().next().value!);
 }
 
-// Use the same image request mode as the wall, without decoding or retaining
-// hundreds of offscreen images. A visible request can reuse the browser cache.
+// Warm distant pages without decoding or retaining hundreds of offscreen images.
 function downloadPreview(src: string) {
   if (downloaded.has(src) || downloading.has(src) || ready.has(src) || pending.has(src)) return;
   downloading.add(src);
+  const current = generation;
+  const resource = acquireGalleryImage(previewUrl(src), true);
+  if (resource) return resource.url.then(url => {
+    if (current === generation && url.startsWith("blob:")) rememberDownload(src);
+  }).finally(() => { resource.release(); downloading.delete(src); });
   return new Promise<void>(resolve => {
     const image = new Image();
     image.referrerPolicy = "no-referrer";
@@ -55,7 +76,7 @@ function downloadPreview(src: string) {
       image.removeAttribute("src");
     }, 8000);
     image.onerror = finish;
-    image.onload = () => { rememberDownload(src); finish(); };
+    image.onload = () => { if (current === generation) rememberDownload(src); finish(); };
     image.src = previewUrl(src);
   });
 }
@@ -73,23 +94,35 @@ function loadPreview(src: string, background: boolean, fallback = false) {
   const image = new Image();
   image.referrerPolicy = "no-referrer";
   image.fetchPriority = background ? "low" : "auto";
-  image.src = fallback ? src : previewUrl(src);
-  const timeout = window.setTimeout(() => image.removeAttribute("src"), 8000);
-  const request = image.decode().then(() => {
-    if (!image.naturalHeight) return;
+  const current = generation;
+  const url = fallback ? src : previewUrl(src);
+  const resource = acquireGalleryImage(url, background);
+  let retained = false;
+  let timeout: number | undefined;
+  const request = (async () => {
+    image.src = resource ? await resource.url : url;
+    timeout = window.setTimeout(() => image.removeAttribute("src"), 8000);
+    await image.decode();
+    if (!image.naturalHeight || generation !== current) return;
     if (!fallback && previewUrl(src) !== src) rememberDownload(src);
-    // Do not pin full-resolution fallbacks or large external images in memory.
+    retained = image.naturalWidth * image.naturalHeight <= 512 * 640;
     ready.set(src, {
       fallback,
       ratio: image.naturalWidth / image.naturalHeight,
-      image: image.naturalWidth * image.naturalHeight <= 512 * 640 ? image : undefined,
+      image: retained ? image : undefined,
+      release: retained ? resource?.release : undefined,
     });
-    if (ready.size > COLLECTION_PAGE_SIZE * 2) ready.delete(ready.keys().next().value!);
-  }).catch(() => {
-    // Do not cache failures. A visible tile can retry or use its display image.
+    if (ready.size > COLLECTION_PAGE_SIZE * 2) {
+      const oldest = ready.keys().next().value!;
+      ready.get(oldest)?.release?.();
+      ready.delete(oldest);
+    }
+  })().catch(() => {
+    if (image.src?.startsWith("blob:")) void discardBrokenImage(url);
   }).finally(() => {
     clearTimeout(timeout);
-    pending.delete(src);
+    if (!retained) resource?.release();
+    if (pending.get(src) === request) pending.delete(src);
   });
   pending.set(src, request);
   return request;
@@ -97,6 +130,7 @@ function loadPreview(src: string, background: boolean, fallback = false) {
 
 export async function prepareWall(items: GalleryPhoto[], signal: AbortSignal, mode: "visible" | "near" | "distant" = "visible") {
   const background = mode !== "visible";
+  const started = generation;
   let next = 0;
   async function load() {
     while (!signal.aborted && next < items.length) {
@@ -109,7 +143,7 @@ export async function prepareWall(items: GalleryPhoto[], signal: AbortSignal, mo
         continue;
       }
       await loadPreview(src, background);
-      if (!background && !signal.aborted && !ready.has(src) && previewUrl(src) !== src) {
+      if (started === generation && !background && !signal.aborted && !ready.has(src) && previewUrl(src) !== src) {
         await loadPreview(src, false, true);
       }
     }
