@@ -456,3 +456,12 @@ test("archive review keeps private paths out of reports and distinguishes stale 
   assert.deepEqual(rows[2].flags, ["存疑或失败", "缺来源"]);
   assert.doesNotMatch(JSON.stringify(rows), /private|same|abc/);
 });
+
+// @ts-expect-error Node loads the source TypeScript directly.
+import { libraryLocation } from "../app/lib/library-location.ts";
+test("library URL restores validated navigation fields, never free-text queries", () => {
+  assert.deepEqual(libraryLocation("?media=visual&status=all&page=3&q=secret&view=oops&collection=Demo&sort=oldest"), {
+    media: "visual", status: "all", page: 2, view: "acg", collection: "Demo", sort: "oldest", standalone: false,
+  });
+  assert.equal(libraryLocation("?page=-5").page, 0);
+});

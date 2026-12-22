@@ -9,6 +9,7 @@ import { GalleryImage } from "./gallery-image";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
 
 type GalleryProps = {
+  ready: boolean;
   editor: GalleryEditor;
   entries: GalleryPhoto[];
   photos: GalleryPhoto[];
@@ -39,9 +40,9 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
 
 type LoadedDrawer = typeof import("./media-modals").DetailDrawer;
 
-export function GalleryGrid({ editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
+export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
   const starts = useMemo(() => galleryPageStarts(entries), [entries]);
-  const { items, anchor, range, total, go } = useCollectionPage(entries, "", starts);
+  const { items, anchor, range, total, go } = useCollectionPage(entries, "", starts, ready);
   const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean; drawer?: LoadedDrawer } | null>(null);
   const drawer = useRef<LoadedDrawer | undefined>(undefined);
   const [prepared, setPrepared] = useState<{ items: GalleryPhoto[]; sizes: ReturnType<typeof wallSnapshot> } | null>(null);

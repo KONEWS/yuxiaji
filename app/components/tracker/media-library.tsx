@@ -144,6 +144,7 @@ function WeeklyCalendar({ open, toggle, titleMode, airingSchedules, anime }: { o
 }
 
 type MediaLibraryProps = {
+  searchGroups: Map<MediaType, number>;
   ready: boolean; searching: boolean; clearSearch: () => void;
   anime: Anime[]; visibleAnime: Anime[]; collections: string[]; activeStatus: Status | "all"; setActiveStatus: (value: Status | "all") => void; statusCounts: Record<Status | "all", number>;
   activeMedia: MediaType | "all"; setActiveMedia: (value: MediaType | "all") => void; includeStandaloneMedia: boolean; setIncludeStandaloneMedia: (value: boolean) => void; mediaOrder: MediaTab[]; mediaDragIndex: { current: number | null }; moveMediaTab: (index: number) => void;
@@ -195,7 +196,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
   const filterCount = props.activeTags.length + Number(props.activeCollection !== "all");
   const musicShelf = props.activeMedia === "music" && props.musicLayout === "grid";
   const groups = useMemo(() => musicShelf ? groupMusicBy(props.visibleAnime, musicGroupMode) : [], [musicShelf, props.visibleAnime, musicGroupMode]);
-  const { items: pageItems, anchor: pageAnchor, range: pageRange, total: pageTotal, go: goPage } = useCollectionPage(props.visibleAnime, musicShelf ? musicGroupMode : "");
+  const { items: pageItems, anchor: pageAnchor, range: pageRange, total: pageTotal, go: goPage } = useCollectionPage(props.visibleAnime, musicShelf ? musicGroupMode : "", undefined, props.ready && !isGallery);
   const catalogNo = useMemo(() => new Map(musicShelf ? props.visibleAnime.map((item, index) => [item.id, index + 1] as const) : []), [musicShelf, props.visibleAnime]);
   const musicStats = useMemo(() => {
     if (props.activeMedia !== "music") return null;
@@ -278,6 +279,16 @@ export function MediaLibrary(props: MediaLibraryProps) {
     {props.ready && <ArchiveReview items={props.anime} open={props.onDetails} />}
     {props.searching && <div className="search-scope" role="status">
       <span>在{activeMediaLabel}当前筛选中搜索 · {props.visibleAnime.length} 项</span>
+      <div className="search-groups" aria-label="全媒体搜索分组">
+        <span>全媒体匹配</span>
+        {[...props.searchGroups].map(([type, count]) => <button key={type} onClick={() => {
+          showAllMedia();
+          props.setActiveMedia(type);
+          props.setVisualSubtype("all"); props.setVideoSubtype("all");
+          props.setMusicAlbum("all"); props.setMusicArtist("all"); props.setMusicLyricist("all"); props.setAnimeSongsOnly(false);
+        }}>{mediaMeta.find(([id]) => id === type)?.[1]} · {count}</button>)}
+        {!props.searchGroups.size && <span>无结果</span>}
+      </div>
       <button onClick={showAllMedia}>扩大到全部媒体</button><button onClick={props.clearSearch}>清除搜索</button>
     </div>}
     <div className={gallery && filtersOpen ? "library-nav-row filters-open" : "library-nav-row"}>
@@ -326,7 +337,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
     {props.activeMedia === "video" && <div className="music-filter-bar"><RoundedSelect value={props.videoSubtype} onChange={props.setVideoSubtype} options={[{ value: "all", label: "全部" }, ...Object.entries(props.videoSubtypeLabels).map(([id, label]) => ({ value: id, label }))]} ariaLabel="按视频子分类筛选" /><button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("video")}>管理子类型</button></div>}
     {gallery ? <LazyPanel close={() => selectMedia("all")} fallback={<p role="status">正在打开画廊…</p>}
       errorFallback={<p role="alert">画廊加载失败，请刷新页面重试。</p>}>
-      {emptyState}<GalleryGrid editor={props.galleryEditor}
+      {emptyState}<GalleryGrid ready={props.ready} editor={props.galleryEditor}
       entries={gallery.wall} photos={gallery.photos}
       labels={props.visualSubtypeLabels} onDetails={props.onDetails}
       selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} /></LazyPanel> : <>

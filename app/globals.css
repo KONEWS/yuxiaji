@@ -928,3 +928,5 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .review-rows button { display: grid; width: 100%; gap: 5px; padding: 12px 0; border: none; border-top: 1px solid var(--line); border-radius: 0; text-align: left; overflow-wrap: anywhere; }
 .review-rows button:hover { background: var(--control-selected); }
 .review-rows span { font-size: 12px; }
+
+.search-groups { display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex-basis:100%; }
