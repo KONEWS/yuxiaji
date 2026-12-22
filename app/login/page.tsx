@@ -1,4 +1,5 @@
 "use client";
+import { clearLibraryCache } from "../lib/library-cache";
 
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -35,6 +36,7 @@ export default function LoginPage() {
           router.replace(loginDestination(nextStatus.account?.mustChangePassword));
           return;
         }
+        clearLibraryCache();
         setStatus(nextStatus);
       })
       .catch(() => { if (active) setMessage("认证服务暂时不可用"); });

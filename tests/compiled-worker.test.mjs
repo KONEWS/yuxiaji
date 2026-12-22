@@ -212,3 +212,57 @@ test("compiled Worker accepts both agents' prepared uploads without Images and k
   assert.deepEqual(filled, { n: 60, covers: 1 });
   assert.equal((await r2.list()).objects.length, 8);
 });
+
+test("library versions are private, bound to a session and track related edits even without timestamp changes", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const token = randomUUID();
+  const hash = createHash("sha256").update(token).digest("hex");
+  const cookie = "__Host-yuexiaji_session=" + token;
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'admin','unused',1,1)"),
+    db.prepare("INSERT INTO admin_sessions(session_token_hash,created_at,expires_at,last_used_at) VALUES(?,?,?,?)").bind(hash, now, now + 600000, now),
+  ]);
+  const url = "http://localhost/api/library-versions";
+  assert.equal((await worker.dispatchFetch(url, { headers: { authorization: "Bearer " + nova } })).status, 401);
+  const read = async () => {
+    const res = await worker.dispatchFetch(url, { headers: { cookie } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control"), /no-store/);
+    return res.json();
+  };
+  const first = await read();
+  assert.match(first.scope, /^[a-f0-9]{64}$/);
+  assert.notEqual(first.scope, hash);
+  const page = await worker.dispatchFetch("http://localhost/", { headers: { cookie, accept: "text/html" } });
+  assert.equal(page.status, 200);
+  assert.ok(page.headers.get("server-timing")?.includes(first.scope));
+  assert.match(page.headers.get("cache-control"), /no-store/);
+  await page.text();
+  const triggers = await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%'").first();
+  assert.equal(triggers.n, 18);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(1,?,'visual','Cache',1)").bind(owner).run();
+  const created = await read();
+  assert.notEqual(created.media, first.media);
+  assert.equal(created.airing.split("-")[0], first.airing.split("-")[0]);
+  assert.equal(created.devices, first.devices);
+  await db.prepare("UPDATE user_subjects SET title='Changed' WHERE id=1").run();
+  const updated = await read();
+  assert.notEqual(updated.media, created.media);
+  await db.prepare("UPDATE user_subjects SET type='anime' WHERE id=1").run();
+  const anime = await read();
+  assert.notEqual(anime.airing, updated.airing);
+  await db.prepare("DELETE FROM user_subjects WHERE id=1").run();
+  const deleted = await read();
+  assert.notEqual(deleted.media, anime.media);
+  assert.notEqual(deleted.airing, anime.airing);
+  await db.prepare("INSERT INTO user_devices(user_key,name,category,updated_at) VALUES(?,'test','audio',1)").bind(owner).run();
+  const device = await read();
+  assert.equal(device.media, deleted.media);
+  assert.notEqual(device.devices, deleted.devices);
+  assert.equal(device.scope, first.scope);
+  const logout = await worker.dispatchFetch("http://localhost/api/auth/logout", { method: "POST", headers: { cookie } });
+  assert.equal(logout.status, 200);
+  assert.match(logout.headers.get("clear-site-data"), /"storage"/);
+  assert.equal((await worker.dispatchFetch(url, { headers: { cookie } })).status, 401);
+});

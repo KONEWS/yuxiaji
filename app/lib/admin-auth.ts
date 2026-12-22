@@ -32,6 +32,11 @@ async function sha256(value: string) {
   return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// Only this domain-separated identifier is exposed to the page, never a credential.
+export function libraryCacheScope(owner: string, sessionHash: string) {
+  return sha256(JSON.stringify(["library-v1", owner, sessionHash]));
+}
+
 async function derivePassword(password: string, salt: Uint8Array, iterations = PASSWORD_ITERATIONS) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
   const saltBuffer = salt.buffer.slice(salt.byteOffset, salt.byteOffset + salt.byteLength) as ArrayBuffer;
