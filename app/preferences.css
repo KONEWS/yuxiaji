@@ -233,3 +233,19 @@
 .cache-confirm { padding-top: 16px; border-top: 1px solid var(--line); }
 .cache-confirm p { margin: 5px 0 12px; }
 .cache-actions { flex-wrap: wrap; }
+
+.cache-summary [data-section=previews] { --swatch: #d883ae; }
+.cache-summary [data-section=displays] { --swatch: #7491e5; }
+.cache-summary dt small { font-size: 12px; color: var(--muted); font-weight: 400; }
+.cache-summary dd { display: flex; align-items: center; gap: 12px; }
+.theme-yuehua .cache-summary dd .yuehua-button { min-height: 32px; padding: 4px 12px; font-size: 12px; }
+.cache-settings .cache-confirm p { margin: 4px 0 12px; }
+@media (max-width: 480px) {
+  .cache-summary dl div { min-height: 46px; }
+  .cache-summary dt, .cache-summary dd { gap: 6px; font-size: 13px; }
+  .cache-summary dt { flex-wrap: wrap; }
+  .cache-summary dd { white-space: nowrap; }
+  .theme-yuehua .cache-summary dd .yuehua-button { min-height: 38px; padding: 4px 10px; }
+  .cache-actions { gap: 6px; }
+  .theme-yuehua .cache-actions .yuehua-button { flex: 1 0 auto; padding-inline: 9px; min-height: 42px; font-size: 13px; }
+}

@@ -5,6 +5,7 @@ import { galleryPageStarts, gallerySizes, type GalleryPhoto } from "../../lib/ga
 import { canPrefetchGallery, prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
+import { GalleryImage } from "./gallery-image";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
 
 type GalleryProps = {
@@ -29,7 +30,7 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
     aria-pressed={selected} onClick={retry ? () => setAttempt(0) : onClick}>
     {!src ? <span className="gallery-missing">{title} · 添加图片</span> :
       attempt >= 2 ? <span className="gallery-missing">{retry ? "加载失败，点此重试" : "图片加载失败"}</span> :
-      <img key={attempt} src={attempt ? src : previewUrl(src)} alt={title}
+      <GalleryImage key={attempt} src={attempt ? src : previewUrl(src)} alt={title}
         decoding="async" referrerPolicy="no-referrer" onError={() => setAttempt(attempt + 1)} />}
     {count > 1 && <span className="gallery-count">{position + 1} / {count}</span>}
     {selected !== undefined && <span className="gallery-check">{selected ? "✓" : ""}</span>}

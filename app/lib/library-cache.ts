@@ -5,16 +5,30 @@ type Snapshot = { scope: string; version: string; data: unknown };
 const database = "yuexiaji-library";
 const store = "snapshots";
 const logoutKey = "yuexiaji:logout";
+export const imageStores = ["previews", "displays"] as const;
+export type ImageStore = typeof imageStores[number];
+export type ClearTarget = ImageStore | "images" | "data" | "all";
+export const galleryCleared = "yuexiaji:gallery-cleared";
+export const galleryChanged = "yuexiaji:gallery-changed";
+let imageScope: string | undefined;
+export function galleryScope() { return imageScope; }
+
 const clearedKey = "yuexiaji:cache-cleared";
 export const cacheChanged = "yuexiaji:cache-changed";
 let connection: Promise<IDBDatabase> | undefined;
 let generation = 0;
 let clearing = false;
+let clearingData = false;
 
-function openDatabase() {
+export function openDatabase() {
   return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(database, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(store);
+    const request = indexedDB.open(database, 2);
+    request.onupgradeneeded = event => {
+      if (event.oldVersion < 1) request.result.createObjectStore(store);
+      for (const name of imageStores) {
+        request.result.createObjectStore(name).createIndex("oldest", ["savedAt", "bytes"]);
+      }
+    };
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error("IndexedDB blocked"));
     request.onsuccess = () => {
@@ -55,27 +69,37 @@ export async function measureLibraryCache() {
   }));
 }
 
-function invalidateSnapshots() {
-  generation++;
+function invalidateSnapshots(target: ClearTarget) {
+  if (target === "data" || target === "all") generation++;
+  if (target !== "data") window.dispatchEvent(new CustomEvent(galleryCleared, { detail: target }));
   window.dispatchEvent(new Event(cacheChanged));
 }
 
 // Unlike sign-out, manual cleanup leaves the session and local preferences alone.
 // Fence off late downloads and delayed saves from pages open before the clear.
-export async function clearLibrarySnapshots() {
+export async function clearLibrarySnapshots(target: ClearTarget = "data") {
   if (clearing) throw new Error("正在清理缓存");
   clearing = true;
+  clearingData = target === "all" || target === "data";
   try {
     const db = await openDatabase();
+    const names: string[] = imageStores.filter(key => target === "all" || target === "images" || target === key);
+    if (clearingData) names.push(store);
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(store, "readwrite");
+      const transaction = db.transaction(names, "readwrite");
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error);
-      transaction.objectStore(store).clear();
+      for (const name of names) {
+        const records = transaction.objectStore(name);
+        records.clear();
+        // Reject downloads begun before this commit, including in another tab.
+        if (name !== store) records.put({ epoch: crypto.randomUUID(), count: 0, bytes: 0 }, 0);
+      }
     });
-    invalidateSnapshots();
-    try { localStorage.setItem(clearedKey, String(Date.now())); } catch { /* cross-tab notice unavailable */ }
+    invalidateSnapshots(target);
+    try { localStorage.setItem(clearedKey, target + ":" + Date.now()); } catch { /* cross-tab notice unavailable */ }
   } finally {
+    clearingData = false;
     clearing = false;
   }
 }
@@ -87,6 +111,7 @@ export function removeLegacyCache() {
 }
 
 export function clearLibraryCache() {
+  imageScope = undefined;
   removeLegacyCache();
   try {
     localStorage.removeItem("yuexiaji:avatar");
@@ -97,10 +122,13 @@ export function clearLibraryCache() {
 }
 
 export function watchLogout(stop: () => void) {
-  const exit = () => { stop(); window.location.replace("/login"); };
+  const exit = () => { imageScope = undefined; stop(); window.location.replace("/login"); };
   const storage = (event: StorageEvent) => {
     if (event.key === logoutKey) exit();
-    if (event.key === clearedKey) invalidateSnapshots();
+    if (event.key === clearedKey) {
+      const target = event.newValue?.split(":")[0];
+      invalidateSnapshots(target === "images" || target === "all" || target === "previews" || target === "displays" ? target : "data");
+    }
   };
   const restore = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
   window.addEventListener("storage", storage);
@@ -143,6 +171,7 @@ export class LibraryCache {
   constructor(signal: AbortSignal) {
     this.signal = signal;
     this.scope = navigationScope();
+    imageScope = this.scope;
     const request = typeof AbortSignal.any === "function" ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : signal;
     this.versions = getVersions(request).then(versions => {
       if (signal.aborted || versions === "unauthorized") return "unauthorized";
@@ -150,7 +179,7 @@ export class LibraryCache {
         window.location.reload();
         return "unauthorized";
       }
-      if (versions) this.scope = versions.scope;
+      if (versions) imageScope = this.scope = versions.scope;
       return versions;
     }).catch(() => null);
   }
@@ -160,7 +189,7 @@ export class LibraryCache {
     if (!this.scope || this.signal.aborted) return;
     try {
       const db = await openDatabase();
-      if (this.signal.aborted || clearing || this.generation !== generation) return;
+      if (this.signal.aborted || clearingData || this.generation !== generation) return;
       const transaction = db.transaction(store, "readwrite");
       transaction.oncomplete = () => window.dispatchEvent(new Event(cacheChanged));
       transaction.objectStore(store).put({ scope: this.scope, version, data }, key);

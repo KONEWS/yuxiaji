@@ -7,6 +7,7 @@ import type { Anime } from "../../lib/tracker-types";
 import { ClientApiError } from "../../lib/client-api";
 import { refreshGalleryGroup, type GalleryPhoto } from "../../lib/gallery-layout";
 import { checkGalleryEdit, type GalleryCheck, type GalleryLoader } from "../../lib/gallery-edit";
+import { GalleryImage } from "./gallery-image";
 import { previewUrl } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 
@@ -227,7 +228,7 @@ export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, in
           }}
           onLostPointerCapture={() => { drag.current = null; }}
           onClick={(event) => { if (!dragged.current || event.detail === 0) setZoomed(!zoomed); }}>
-          <img ref={image} key={src} src={src} alt={title} draggable={false} referrerPolicy="no-referrer"
+          <GalleryImage imageRef={image} key={src} src={src} alt={title} draggable={false} referrerPolicy="no-referrer"
             onLoad={({ currentTarget }) => setSize({ src, value: `${currentTarget.naturalWidth} × ${currentTarget.naturalHeight}` })}
             onError={() => setFailed(src)} />
         </button>}
@@ -239,10 +240,7 @@ export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, in
           <button type="button" key={entry.id} ref={entry === photo ? currentThumb : undefined}
             aria-current={entry === photo ? "true" : undefined}
             aria-label={`查看组内第 ${entry.position + 1} 张`} onClick={() => show(entry.viewerIndex)}>
-            <img src={previewUrl(entry.src)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-              onError={event => {
-                if (event.currentTarget.getAttribute("src") !== entry.src) event.currentTarget.src = entry.src;
-              }} />
+            <GalleryImage src={previewUrl(entry.src)} fallback={entry.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
           </button>)}
       </div> : <span>单图作品</span>}
       <button type="button" aria-label="下一张" disabled={index === photos.length - 1} onClick={() => show(index + 1)}>›</button>
