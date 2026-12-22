@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userDevices, userSubjectImages, userSubjects } from "../../db/schema";
-import { deleteMediaAsset } from "./media-storage";
+import { deleteMediaAsset, versionFromUrl } from "./media-storage";
 import { groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "./gallery-image-batches";
 import type { MediaWriteQuery } from "./media-revisions";
 
@@ -117,12 +117,15 @@ export async function galleryImagesForSubject(db: Database, userKey: string, sub
 }
 
 async function removeUnusedAssets(db: Database, userKey: string, candidates: string[]) {
-  const urls = Array.from(new Set(candidates.filter(Boolean)));
-  if (!urls.length) return;
-  // D1 permits at most 100 bound parameters per statement. Cleanup can span
-  // multiple galleries, so keep every reference query below that limit.
-  for (let offset = 0; offset < urls.length; offset += 90) {
-    const batch = urls.slice(offset, offset + 90);
+  const remaining = new Map<string, string>();
+  for (const url of candidates) {
+    const key = versionFromUrl(url);
+    if (key) remaining.set(key, url);
+  }
+  if (!remaining.size) return;
+  // A restored object may have several URLs differing by ref or query order.
+  // Parse with the same rules as deletion. A failed check must retain the object.
+  try {
     const referenceColumns = [
       [userSubjectImages, userSubjectImages.userKey, userSubjectImages.thumbnail],
       [userSubjects, userSubjects.userKey, userSubjects.thumbnail],
@@ -131,14 +134,16 @@ async function removeUnusedAssets(db: Database, userKey: string, candidates: str
       [userDevices, userDevices.userKey, userDevices.coverImage],
       [userDevices, userDevices.userKey, userDevices.receiptImage],
     ] as const;
-    const references = await Promise.all(referenceColumns.map(([table, owner, image]) =>
-      db.select({ url: image }).from(table).where(and(eq(owner, userKey), inArray(sql<string>`${image}`, batch))),
-    ));
-    // A gallery URL can also be used as a media/device cover. Removing the
-    // gallery must not delete an object that another current record still uses.
-    const retained = new Set(references.flat().map((row) => row.url));
-    await Promise.all(batch.filter((url) => !retained.has(url)).map((url) => deleteMediaAsset(url, userKey)));
+    for (const [table, owner, image] of referenceColumns) {
+      const refs = await db.select({ url: image }).from(table)
+        .where(and(eq(owner, userKey), sql`trim(${image}) LIKE '/api/media-assets?%'`));
+      for (const { url } of refs) remaining.delete(versionFromUrl(url) ?? "");
+      if (!remaining.size) return;
+    }
+  } catch {
+    return;
   }
+  for (const url of remaining.values()) await deleteMediaAsset(url, userKey);
 }
 
 export async function syncGalleryImages(db: Database, userKey: string, subjectId: number, value: unknown) {

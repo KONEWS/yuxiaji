@@ -266,3 +266,23 @@ test("library versions are private, bound to a session and track related edits e
   assert.match(logout.headers.get("clear-site-data"), /"storage"/);
   assert.equal((await worker.dispatchFetch(url, { headers: { cookie } })).status, 401);
 });
+
+test("restored references share a display asset and preview until final removal", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/789";
+  await r2.put(key, display);
+  await r2.put(key + ".wall-v1.webp", preview);
+  for (const id of [1, 2]) {
+    const url = "/api/media-assets?v=789&ref=" + id;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Shared',?,1)").bind(id, owner, url).run();
+    await db.prepare("INSERT INTO user_subject_images(user_key,subject_id,thumbnail,created_at,updated_at) VALUES(?,?,?,1,1)").bind(owner, id, url).run();
+  }
+  for (const id of [1, 2]) {
+    const response = await worker.dispatchFetch("http://localhost/api/agent/media?id=" + id, {
+      method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "shared-delete-" + id },
+    });
+    assert.equal(response.status, 200);
+    for (const suffix of ["", ".wall-v1.webp"]) assert.equal(Boolean(await r2.head(key + suffix)), id === 1);
+  }
+});

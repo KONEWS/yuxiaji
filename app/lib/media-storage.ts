@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 
-function versionFromUrl(value: unknown) {
+export function versionFromUrl(value: unknown) {
   if (typeof value !== "string") return null;
   // Only relative URLs emitted by our upload endpoint are eligible. An
   // external URL with the same path must never be interpreted as our object.
