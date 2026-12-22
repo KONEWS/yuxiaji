@@ -1,5 +1,6 @@
 "use client";
 
+import { ArchiveReview } from "./archive-review";
 import { lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { highResCoverUrl } from "../../lib/client-api";
 import { mediaMeta, mediaSettings, statusLabels, primaryStatusMeta, secondaryStatusMeta } from "../../lib/tracker-data";
@@ -274,6 +275,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
   const musicList = props.activeMedia === "music" && layout === "list";
   const emptyState = props.ready && !pageTotal && (props.searching ? <div className="empty-state"><b>当前范围内没有匹配的收藏</b><button onClick={props.clearSearch}>清除搜索</button><button onClick={showAllMedia}>扩大到全部媒体</button></div> : <div className="empty-state"><b>这里暂时没有收藏</b><p>可以调整筛选条件，或者添加一个新条目。</p><button onClick={props.openAdd}>添加收藏</button></div>);
   return <><section className={`content-grid ${props.activeMedia === "music" ? "music-library" : isGallery ? "gallery-library" : ""}`}><div className="library-panel"><div className="section-title"><div><h2>{gallery ? "画廊" : activeMediaLabel}</h2><p>{gallery ? `${props.visibleAnime.length} 件作品 · ${gallery.photos.length} 张图片` : musicStats ? `${props.visibleAnime.length} 首音乐 · ${musicStats.albums.length} 张专辑 · ${musicStats.artists.length} 位歌手` : `${props.visibleAnime.length} 个条目 · ${mediaScopeLabel}`}</p></div>{!gallery && <div className="section-title-actions"><div className="view-toggle" role="group" aria-label="收藏库显示方式"><button type="button" className={layout === "grid" ? "active" : ""} onClick={() => setLayout("grid")} aria-label="网格显示" aria-pressed={layout === "grid"} title="网格显示">▦</button><button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")} aria-label="列表显示" aria-pressed={layout === "list"}>☷</button></div><button className="mobile-add" onClick={props.openAdd}>＋</button></div>}</div>
+    {props.ready && <ArchiveReview items={props.anime} open={props.onDetails} />}
     {props.searching && <div className="search-scope" role="status">
       <span>在{activeMediaLabel}当前筛选中搜索 · {props.visibleAnime.length} 项</span>
       <button onClick={showAllMedia}>扩大到全部媒体</button><button onClick={props.clearSearch}>清除搜索</button>

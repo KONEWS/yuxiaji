@@ -440,3 +440,19 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
   assert.deepEqual(await load(), ["6!"]);
   assert.deepEqual(await load(), ["6!"]);
 });
+
+// @ts-expect-error Node loads the source TypeScript directly.
+import { archiveReview } from "../app/lib/archive-review.ts";
+test("archive review keeps private paths out of reports and distinguishes stale and missing evidence", () => {
+  const data = [
+    { id: 1, title: "one", mediaType: "visual", sourceUrl: "same", images: [{ imageHash: "abc" }],
+      storageLinks: [{ state: "verified", path: "private", verifiedAt: 1, objectCount: 2 }] },
+    { id: 2, title: "two", sourceUrl: "same", images: [{ imageHash: "abc" }] },
+    { id: 3, title: "three", storageLinks: [{ state: "uncertain" }] },
+  ] as Anime[];
+  const rows = archiveReview(data, 91 * 86400000);
+  assert.deepEqual(rows[0].flags, ["验证超过 90 天", "图数不符", "疑似重复"]);
+  assert.deepEqual(rows[1].related, [1]);
+  assert.deepEqual(rows[2].flags, ["存疑或失败", "缺来源"]);
+  assert.doesNotMatch(JSON.stringify(rows), /private|same|abc/);
+});

@@ -916,3 +916,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .app-shell:not(:has(.gallery-library)) .topbar-inner { flex-wrap: wrap; padding: 10px 0; }
   .app-shell:not(:has(.gallery-library)) .library-search { display: flex; order: 5; width: 100%; }
 }
+.archive-review { margin: 10px 0 14px; font-size: 13px; color: var(--ink); }
+.archive-review summary { cursor: pointer; font-weight: 600; width: fit-content; padding: 6px 0; }
+.archive-review[open] { padding: 12px 16px; border-radius: 18px; border: 1px solid var(--control-selected-border); }
+.archive-review p { margin: 8px 0 12px; line-height: 1.65; }
+.review-filters, .review-count { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.archive-review button { background: transparent; color: inherit; padding: 7px 10px; border: 1px solid var(--control-selected-border); border-radius: 16px; }
+.review-filters button[aria-pressed=true] { background: var(--control-selected); }
+.review-count { justify-content: space-between; margin: 14px 0 6px; }
+.review-rows { max-height: 38vh; overflow: auto; }
+.review-rows button { display: grid; width: 100%; gap: 5px; padding: 12px 0; border: none; border-top: 1px solid var(--line); border-radius: 0; text-align: left; overflow-wrap: anywhere; }
+.review-rows button:hover { background: var(--control-selected); }
+.review-rows span { font-size: 12px; }
