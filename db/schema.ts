@@ -226,6 +226,8 @@ export const agentOperations = sqliteTable(
     resourceId: integer("resource_id"),
     statusCode: integer("status_code").notNull().default(200),
     responseJson: text("response_json").notNull().default("{}"),
+    deletionSnapshot: text("deletion_snapshot"),
+    redactAfter: integer("redact_after", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [

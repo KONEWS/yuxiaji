@@ -1,3 +1,4 @@
+import { captureDeletion } from "../../../lib/deletion-snapshot";
 import { updateAgentSubject, agentWriteStatus } from "../../../lib/agent-gallery-write";
 import { mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "../../../lib/media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
@@ -254,7 +255,10 @@ export async function DELETE(request: Request) {
       return agentJson(payload, 404);
     }
     const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
-    const deleted = await db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey))).returning({ id: userSubjects.id });
+    const [, deleted] = await db.batch([
+      captureDeletion(db, reservation.id, identity.userKey, id, "media"),
+      db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey))).returning({ id: userSubjects.id }),
+    ] as const);
     if (!deleted.length) {
       const payload = { error: "媒体记录不存在或无权删除", details: `id=${id}` };
       const finishError = await finishOperation(reservation.id, 404, payload);

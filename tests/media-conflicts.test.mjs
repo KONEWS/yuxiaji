@@ -546,3 +546,18 @@ test("failed child creation and failed parent deletion leave no partial gallery"
     }
   } finally { await sql(["DROP TRIGGER fail_parent"]); }
 });
+
+test("Agent deletion snapshots stay private and expired keys cannot execute twice", async () => {
+  const item = await create({ mediaType: "visual", note: "fixture-private", images: ["/test/snap"] });
+  const path = "/api/agent/media?id=" + item.id;
+  const headers = { authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "snapshot-check" };
+  const removed = await api("DELETE", undefined, path, headers);
+  assert.equal(removed.status, 200);
+  assert.doesNotMatch(JSON.stringify(removed.body), /fixture-private/);
+  const [results] = await sql(["SELECT deletion_snapshot FROM agent_operations WHERE idempotency_key='snapshot-check'"]);
+  const snap = JSON.parse(results.results[0].deletion_snapshot);
+  assert.equal(snap.subject.note, "fixture-private");
+  assert.equal(snap.images[0].thumbnail, "/test/snap");
+  await sql([`UPDATE agent_operations SET response_json='{"code":"receipt_expired","retryable":false}', deletion_snapshot=NULL WHERE idempotency_key='snapshot-check'`]);
+  assert.equal((await api("DELETE", undefined, path, headers)).body.code, "receipt_expired");
+});

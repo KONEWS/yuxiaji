@@ -8,6 +8,7 @@ import { csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admi
 import { handleMcpOAuth } from "../app/lib/mcp-oauth";
 import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
+import { expireReceipts } from "../app/lib/deletion-snapshot";
 import { runScheduledBackup } from "../app/lib/backup-archive";
 
 interface Env extends OpenListBackupEnv {
@@ -205,6 +206,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 const worker = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
     await runScheduledBackup(env);
+    await expireReceipts(env.DB);
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return withSecurityHeaders(await handleRequest(request, env, ctx), request);

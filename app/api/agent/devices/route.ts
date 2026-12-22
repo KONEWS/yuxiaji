@@ -1,3 +1,4 @@
+import { captureDeletion } from "../../../lib/deletion-snapshot";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userDevices } from "../../../../db/schema";
@@ -117,7 +118,11 @@ export async function DELETE(request: Request) {
   const reservation = await reserveAgentOperation(identity, { request, resource: "device", action: "delete", resourceId: id });
   if (reservation.kind !== "reserved") return reservation.response;
   try {
-    const result = await getDb().delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id });
+    const db = getDb();
+    const [, result] = await db.batch([
+      captureDeletion(db, reservation.id, identity.userKey, id, "device"),
+      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id }),
+    ] as const);
     if (!result.length) {
       const payload = { error: "设备不存在或无权删除" };
       await finishAgentOperation(reservation.id, 404, payload);

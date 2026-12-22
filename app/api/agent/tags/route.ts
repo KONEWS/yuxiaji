@@ -1,4 +1,5 @@
-import { and, desc, eq } from "drizzle-orm";
+import { saveDeletion } from "../../../lib/deletion-snapshot";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission } from "../../../lib/agent-auth";
@@ -70,14 +71,18 @@ export async function DELETE(request: Request) {
   try {
     const db = getDb();
     const rows = await db.select().from(userSubjects).where(eq(userSubjects.userKey, identity.userKey));
-    let changed = 0;
-    for (const row of rows) {
+    const affected = rows.flatMap(row => {
       const tags = mergeTags(row.tags, row.characterTags);
-      const next = tags.filter((item) => item !== tag);
-      if (next.length !== tags.length) {
-        await db.update(userSubjects).set({ characterTags: "[]", tags: JSON.stringify(next), updatedAt: new Date() }).where(and(eq(userSubjects.id, row.id), eq(userSubjects.userKey, identity.userKey)));
-        changed += 1;
-      }
+      return tags.includes(tag) ? [{ id: row.id, tags: row.tags, characterTags: row.characterTags,
+        next: tags.filter(value => value !== tag) }] : [];
+    });
+    const changed = affected.length;
+    if (changed) {
+      const writes = affected.map(row => db.update(userSubjects).set({
+        characterTags: "[]", tags: JSON.stringify(row.next), updatedAt: new Date(),
+      }).where(and(eq(userSubjects.id, row.id), eq(userSubjects.userKey, identity.userKey),
+        sql`CASE WHEN tags=${row.tags} AND character_tags=${row.characterTags} THEN 1 ELSE json('tags_changed') END`)));
+      await db.batch([saveDeletion(db, reservation.id, identity.userKey, JSON.stringify(affected)), ...writes]);
     }
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, tag, changed };
     await finishAgentOperation(reservation.id, 200, payload);

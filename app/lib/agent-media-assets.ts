@@ -1,3 +1,4 @@
+import { captureDeletion } from "./deletion-snapshot";
 import { updateAgentSubject, agentWriteStatus } from "./agent-gallery-write";
 import { mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "./media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
@@ -353,7 +354,10 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
       return agentJson(payload, 404);
     }
     const imageUrls = type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
-    const deleted = await db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).returning({ id: userSubjects.id });
+    const [, deleted] = await db.batch([
+      captureDeletion(db, reservation.id, identity.userKey, id, "media"),
+      db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).returning({ id: userSubjects.id }),
+    ] as const);
     if (!deleted.length) {
       const payload = { error: `${type === "visual" ? "画廊" : "视频"}记录不存在或无权删除` };
       await finishAgentOperation(reservation.id, 404, payload);
