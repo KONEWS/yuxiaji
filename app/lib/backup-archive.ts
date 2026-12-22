@@ -138,7 +138,10 @@ function resolveSource(value: string, user: string, hash: string): AssetSource |
   }
   return null;
 }
-async function collectSources(data: SiteBackup, user: string) {
+function parseMetadataForBackup(value: string): Record<string, unknown> {
+  try { return JSON.parse(value) ?? {}; } catch { return {}; }
+}
+async function collectSources(data: SiteBackup, user: string, strict = false) {
   const urls = new Set<string>();
   function visit(value: unknown, depth = 0) {
     if (depth > 35) return;
@@ -147,6 +150,21 @@ async function collectSources(data: SiteBackup, user: string) {
       if (value.startsWith("{") || value.startsWith("[")) { try { visit(JSON.parse(value), depth + 1); } catch { /* Ordinary text. */ } }
     } else if (Array.isArray(value)) value.forEach((v) => visit(v, depth + 1));
     else if (value && typeof value === "object") Object.values(value).forEach((v) => visit(v, depth + 1));
+  }
+  // Only enforce known image slots. A note mentioning an API path is ordinary text.
+  if (strict) {
+    const hash = await backupSha256(user);
+    for (const rows of Object.values(data.tables)) for (const row of rows) {
+      const metadata = "metadata" in row && typeof row.metadata === "string" ? parseMetadataForBackup(row.metadata) : {};
+      for (const [field, value] of Object.entries({ ...row, backdropImage: metadata.backdropImage })) {
+        if (!["image", "thumbnail", "cover_image", "receipt_image", "avatar_image", "backdropImage"].includes(field) || typeof value !== "string") continue;
+        for (const part of value.split(/\r?\n/)) {
+          if (part.trim().startsWith("/api/") && !resolveSource(part.trim(), user, hash)) {
+            throw new SiteBackupError("发现无法识别的站内图片地址，请检查图片后重新备份");
+          }
+        }
+      }
+    }
   }
   visit(data.tables);
   for (const row of data.tables.user_state) if (Number(row.background_version) > 0) urls.add("/api/background?v=" + row.background_version);
@@ -164,7 +182,7 @@ export async function createBackupArchive(env: BackupEnv, user: string, kind: Ar
   const archiveId = id ?? Date.now() + "-" + crypto.randomUUID();
   const existing = await readJson<ArchiveRecord>(env.BUCKET, await recordKey(user, archiveId));
   if (existing) return summary(existing);
-  const data = await exportSiteBackup(env.DB, user); const sources = await collectSources(data, user);
+  const data = await exportSiteBackup(env.DB, user); const sources = await collectSources(data, user, true);
   const coverHashes = await backupCoverHashes(env.DB, user, data);
   const createdAt = new Date().toISOString();
   const record: ArchiveRecord = { id: archiveId, kind, createdAt, status: sources.length ? "pending" : "complete", counts: data.counts,

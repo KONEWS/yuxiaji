@@ -1285,6 +1285,11 @@ export default function Home() {
     <nav className="mobile-view-tabs" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
 
     <div className="page-wrap">
+      {activeView === "devices" && searchingLibrary && devicesLoaded && !deviceLoadError && <div className="search-scope" role="status">
+        <span>在当前藏品筛选中搜索 · {visibleDevices.length} 项</span>
+        <button onClick={() => { setDeviceCategoryTab("all"); setDeviceSubCategory("all"); setDeviceStatusTab("all"); }}>扩大到全部藏品</button>
+        <button onClick={() => setListQuery("")}>清除搜索</button>
+      </div>}
       {((!stateLoaded && !anime.length) || (!devicesLoaded && !devices.length && activeView === "devices") || mediaLoadError || deviceLoadError) && <section className="save-notices" aria-label="加载状态">
         {!stateLoaded && !anime.length && <p role="status">正在读取收藏…</p>}
         {!devicesLoaded && !devices.length && activeView === "devices" && <p role="status">正在读取藏品…</p>}
@@ -1300,7 +1305,7 @@ export default function Home() {
         beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts}
         activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment}
       />}
-      {activeView === "acg" ? <MediaLibrary
+      {activeView === "acg" ? <MediaLibrary ready={stateLoaded && !mediaLoadError} searching={searchingLibrary} clearSearch={() => setListQuery("")}
         galleryEditor={{
           load: loadDetail, pending: (id) => mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
           save: async (item, original) => {
@@ -1317,7 +1322,7 @@ export default function Home() {
         ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagCounts={tagCounts} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortOptions={sortOptions} sortMode={sortMode} setSortMode={setSortMode}
         musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels}
         onAdjust={(id, delta) => adjust(id, delta, Date.now())} onDetails={openDetails} onRate={(id, score) => rateAnime(id, score, Date.now())} onBatchDelete={deleteSelectedAnime} titleMode={titleMode} openCalendar={openCalendar} toggleCalendarTracking={(entry) => toggleCalendarTracking(entry, Date.now())} airingSchedules={airingSchedules} airingBySubjectId={airingBySubjectId}
-      /> : <DeviceLibrary
+      /> : <DeviceLibrary ready={devicesLoaded && !deviceLoadError} searching={searchingLibrary}
         deviceCount={devices.length} categoryCounts={categoryCounts} visibleDevices={visibleDevices} activeCount={activeDeviceCount} totalInvestment={totalInvestment} categoryTab={deviceCategoryTab} setCategoryTab={setDeviceCategoryTab} categories={deviceCategories} categoryLabels={deviceCategoryLabels} statusTab={deviceStatusTab} setStatusTab={setDeviceStatusTab} visibleSubCategories={visibleDeviceSubCategories} subCategory={deviceSubCategory} setSubCategory={setDeviceSubCategory} openCategoryManager={openDeviceCategoryManager} layout={deviceLayout} setLayout={setDeviceLayout} openEditor={openDeviceEditor} onDelete={deleteDevice} onReceipt={openReceipt}
       />}
     </div>

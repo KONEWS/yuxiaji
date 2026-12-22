@@ -146,7 +146,7 @@
   .device-chips button.active, .all-status.active, .batch-select-trigger.active, .rounded-select-menu button.active,
   .sort-filter-bar label.active, .music-filter-bar label.active, .calendar-filters label.active,
   .sync-type-options button.active, .source-sync-toggle:has(input:checked)) {
-  border-color: var(--control-selected-border); background: linear-gradient(135deg, #ffffffed, var(--control-selected));
+  border-color: var(--control-selected-border); background: linear-gradient(135deg, var(--selection-start, #ffffffed), var(--control-selected));
   box-shadow: inset 0 1px #fff; color: var(--ink);
 }
 .theme-yuehua :is(.rounded-select-trigger:focus-visible, .status-more:focus-visible) {

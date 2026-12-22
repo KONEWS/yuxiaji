@@ -124,7 +124,6 @@ export default function CacheSettings(navigation: SettingsNavigation) {
           {status === "cleared" && <p role="status">{target === "all" ? "全部本地缓存已清理。" : `${targets[target]}的本地副本已清理。`}</p>}
           {total > 0 ? <div className="cache-actions">
             <ActionButton disabled={!dataSize} onClick={() => confirm("data")}>清理首页数据</ActionButton>
-            <ActionButton disabled={!imageSize} onClick={() => confirm("images")}>清理画廊图片</ActionButton>
             <ActionButton variant="danger" onClick={() => confirm("all")}>全部清理</ActionButton>
           </div> : status !== "cleared" && <p role="status">暂无本地缓存。</p>}
         </>}

@@ -183,7 +183,7 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   await sql(["INSERT INTO user_devices (id,user_key,name,category,updated_at) VALUES (901,'other-owner','private','audio',1)"]);
   const codex = "test-codex-token";
   const hikari = "test-hikari-token";
-  const created = await api("/api/agent/devices", "POST", { name: "Codex test device" }, codex, "codex-device-create");
+  const created = await api("/api/agent/devices", "POST", { name: "Codex test device", tags: ["kept"], review: "keep", price: 19, rating: 8 }, codex, "codex-device-create");
   assert.equal(created.status, 201);
   assert.equal(created.body.agent, "codex");
   const id = created.body.device.id;
@@ -193,6 +193,10 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   const updated = await api("/api/agent/devices", "PATCH", { id, name: "Edited device" }, codex, "codex-device-update");
   assert.equal(updated.status, 200);
   assert.equal(updated.body.device.name, "Edited device");
+  assert.deepEqual(updated.body.device.tags, ["kept"]);
+  assert.equal(updated.body.device.review, "keep");
+  assert.equal(updated.body.device.price, 19);
+  assert.equal(updated.body.device.rating, 8);
   for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
     const denied = await api(`/api/agent/devices?id=${id}`, method, method === "POST" || method === "PATCH" ? { id, name: "Denied" } : undefined, hikari, `hikari-device-${method}`);
     assert.equal(denied.status, 403, method);
@@ -204,6 +208,7 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   assert.equal(deleted.body.deleted.id, id);
   assert.deepEqual((await api("/api/agent/devices", "GET", undefined, codex)).body.devices, []);
 
+  await sql(["UPDATE user_subjects SET character_tags=json_array('legacy-role') WHERE id=4"]);
   const tagged = await api("/api/agent/tags", "POST", { id: 4, tags: ["codex-management"] }, codex, "codex-tags-replace");
   assert.equal(tagged.status, 200);
   assert.equal(tagged.body.agent, "codex");

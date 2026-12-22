@@ -3,6 +3,7 @@ name: Check and deploy Cloudflare
 on:
   pull_request:
   push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -23,10 +24,13 @@ jobs:
     name: Typecheck, lint and Worker tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      deploy: ${{ steps.changes.outputs.deploy }}
     steps:
       - name: Check out the requested commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -39,6 +43,17 @@ jobs:
         run: npm run check
       - name: Build and run all tests
         run: npm test
+      - name: Skip production for documentation-only pushes
+        id: changes
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          deploy=true
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && git cat-file -e "$BEFORE^{commit}" && git diff --quiet "$BEFORE" HEAD -- . ':!docs/**' ':!*.md'; then
+            deploy=false
+          fi
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
       - name: Save the verified Worker and assets
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -55,7 +70,7 @@ jobs:
   deploy:
     name: Deploy production
     needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: needs.verify.outputs.deploy == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: production

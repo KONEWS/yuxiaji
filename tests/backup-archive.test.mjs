@@ -639,3 +639,11 @@ test("an older manifest can reuse local receipts and resume the same pending saf
   assert.notEqual(replaced.body.skipped, true);
   assert.notEqual(replaced.body.image, again.body.image);
 });
+
+test("invalid local thumbnails fail backup without disclosing the URL", async () => {
+  await sql([{ sql: "UPDATE user_subjects SET thumbnail=? WHERE id=20", params: ["/api/media-assets?v=bad&private=value"] }]);
+  const created = await api("/api/backup/archives", { action: "create" });
+  assert.ok(created.status >= 400);
+  assert.match(created.body.error, /站内图片/);
+  assert.doesNotMatch(created.body.error, /private/);
+});

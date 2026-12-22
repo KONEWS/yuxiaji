@@ -169,3 +169,14 @@ GitHub 保存源码、迁移和协作说明；D1 数据、R2 图片与生产密�
 ## 数据备份与恢复
 
 账户安全页提供完整备份、历史 ZIP 下载、离线 ZIP 上传及精确恢复。包含收藏、藏品、偏好、放送计划和本站图片；默认每天北京时间 04:00 自动备份，保留 14 天。连接 OpenList 后可每五天复制一份完整 ZIP 到百度网盘。恢复前先保存当前完整备份，数据库写入全部成功才提交，预览后数据变化会拒绝覆盖。旧收藏 JSON 合并导入仍兼容。详见 [备份与恢复](docs/BACKUPS.md)。
+
+### 可选接入变量
+
+| 变量 | 存放位置 | 省略时 |
+| --- | --- | --- |
+| MCP_ALLOWED_REDIRECT_URIS | Worker 变量 | 不添加自定义回调地址 |
+| MCP_ALLOWED_BROWSER_ORIGINS | Worker 变量 | 不额外信任浏览器来源 |
+| BACKUP_COMPONENT_ENABLED | Worker 变量 | 启用备份组件，设为 off 可停用 |
+| YUEXIAJI_OPENLIST_BACKUP_TOKEN | Worker Secret | 无法认证 OpenList 备份请求 |
+
+本地变量仅填写在未提交的 .dev.vars 文件中。

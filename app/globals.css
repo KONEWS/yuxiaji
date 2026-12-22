@@ -908,3 +908,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .tag-manager-actions { min-width: 0; margin: 0; padding: 0; border: 0; }
 .tag-alias-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 11px; }
 .tag-alias-preview > span { flex: 1 1 12em; overflow-wrap: anywhere; }
+
+.search-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; font-size: 13px; color: var(--ink); }
+.search-scope button { padding: 6px 10px; border: 1px solid var(--control-selected-border); border-radius: 16px; color: inherit; background: var(--control-selected); }
+@media (max-width:680px) {
+  .app-shell:not(:has(.gallery-library)) .topbar { height: auto; }
+  .app-shell:not(:has(.gallery-library)) .topbar-inner { flex-wrap: wrap; padding: 10px 0; }
+  .app-shell:not(:has(.gallery-library)) .library-search { display: flex; order: 5; width: 100%; }
+}

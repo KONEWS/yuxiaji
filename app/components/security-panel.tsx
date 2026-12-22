@@ -73,11 +73,13 @@ async function apiRequest(path: string, init?: RequestInit) {
 const syncSources: Array<[SyncProvider, string, string]> = [["bangumi", "Bangumi", "公共目录资料"], ["vndb", "VNDB", "视觉小说资料"]];
 const syncFields: Array<[SyncField, string]> = [["cover", "封面"], ["title", "标题"], ["overview", "简介"], ["score", "评分"]];
 
-export function SecurityPanel({ tab, back, close, sidebar, syncSettings, toggleSyncSetting }: SettingsNavigation & {
+export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, toggleSyncSetting }: SettingsNavigation & {
+  draft: ReturnType<typeof import("./tracker/settings-modal").useSecurityDraft>;
   tab: Extract<SettingsPage, "account" | "integrations" | "backup">;
   syncSettings: SyncSettings;
   toggleSyncSetting: (provider: SyncProvider, field: SyncField) => void;
 }) {
+  const { passwords, setPasswords, setup, setSetup, setupCode, setSetupCode, setupPassword, setSetupPassword, backupCodes, setBackupCodes, bangumiToken, setBangumiToken, animeScheduleToken, setAnimeScheduleToken } = draft;
   const [data, setData] = useState<Security>(initialSecurity);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -90,25 +92,18 @@ export function SecurityPanel({ tab, back, close, sidebar, syncSettings, toggleS
   const [usernameConfirmOpen, setUsernameConfirmOpen] = useState(false);
   const [usernameAuth, setUsernameAuth] = useState({ currentPassword: "", totpCode: "" });
 
-  const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "", totpCode: "" });
 
-  const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
-  const [setupCode, setSetupCode] = useState("");
-  const [setupPassword, setSetupPassword] = useState("");
   const [twoFactorAction, setTwoFactorAction] = useState<null | "disable" | "regenerate">(null);
   const [twoFactorAuth, setTwoFactorAuth] = useState({ currentPassword: "", totpCode: "" });
-  const [backupCodes, setBackupCodes] = useState<string[]>([]);
 
   const [forcePasswordChange] = useState(() => new URLSearchParams(window.location.search).get("force") === "1");
   const [bangumi, setBangumi] = useState<BangumiBinding | null>(null);
-  const [bangumiToken, setBangumiToken] = useState("");
   const [bangumiValidityDays, setBangumiValidityDays] = useState(7);
   const [bangumiSyncDirection, setBangumiSyncDirection] = useState<"pull" | "push">("pull");
   const [bangumiMessage, setBangumiMessage] = useState("");
   const [bangumiError, setBangumiError] = useState(false);
 
   const [animeSchedule, setAnimeSchedule] = useState<AnimeScheduleBinding | null>(null);
-  const [animeScheduleToken, setAnimeScheduleToken] = useState("");
   const [animeScheduleMessage, setAnimeScheduleMessage] = useState("");
   const [animeScheduleError, setAnimeScheduleError] = useState(false);
 

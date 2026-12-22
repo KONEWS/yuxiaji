@@ -15,6 +15,7 @@ function deviceWithAgent(row: typeof userDevices.$inferSelect, agent: AgentIdent
 async function writeDevice(request: Request, identity: AgentIdentity, action: "create" | "update", body: Record<string, unknown>) {
   const requestedId = Number(body.id);
   const id = Number.isInteger(requestedId) && requestedId > 0 ? requestedId : null;
+  if (action === "update" && !id) return agentJson({ error: "缺少设备 id" }, 400);
   const denied = requireAgentPermission(identity, action === "create" ? "devices:create" : "devices:update");
   if (denied) return denied;
   const reservation = await reserveAgentOperation(identity, { request, body, resource: "device", action, resourceId: id });
@@ -31,16 +32,10 @@ async function writeDevice(request: Request, identity: AgentIdentity, action: "c
         await finishAgentOperation(reservation.id, 404, payload);
         return agentJson(payload, 404);
       }
-      const update = {
-        ...next,
-        coverPositionX: body.coverPositionX === undefined ? existing.coverPositionX : next.coverPositionX,
-        coverPositionY: body.coverPositionY === undefined ? existing.coverPositionY : next.coverPositionY,
-        coverZoom: body.coverZoom === undefined ? existing.coverZoom : next.coverZoom,
-        coverOffsetX: body.coverOffsetX === undefined ? existing.coverOffsetX : next.coverOffsetX,
-        coverOffsetY: body.coverOffsetY === undefined ? existing.coverOffsetY : next.coverOffsetY,
-      };
-      await db.update(userDevices).set(update).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey)));
-      row = { ...existing, ...update, id };
+      // Only write explicitly supplied fields. Concurrent unrelated edits survive.
+      const update = Object.fromEntries(Object.entries(next).filter(([key]) => key === "updatedAt" || Object.hasOwn(body, key)));
+      [row] = await db.update(userDevices).set(update).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning();
+      if (!row) throw new Error("设备已移除");
       status = 200;
     } else {
       const [created] = await db.insert(userDevices).values({ ...next, userKey: identity.userKey }).returning();
