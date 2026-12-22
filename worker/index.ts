@@ -1,7 +1,10 @@
 /** Cloudflare Worker entry point for Yuexiaji. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
-import { csrfFailure, getAdminSession } from "../app/lib/admin-auth";
+import { getDb } from "../db";
+import { libraryVersions } from "../db/schema";
+import { getCurrentUser } from "../app/lib/current-user";
+import { csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
 import { handleMcpOAuth } from "../app/lib/mcp-oauth";
 import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
@@ -128,6 +131,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       "/og.png",
       "/robots.txt",
     ].includes(url.pathname);
+    let pageScope: string | undefined;
     const isLoginPage = url.pathname === "/login" || url.pathname.startsWith("/login/");
     if (!isAgentEndpoint && !isAuthEndpoint && !isStatic && !isLoginPage) {
       if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
@@ -143,6 +147,19 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
         if (current.account.mustChangePassword === true && !(url.pathname === "/" && url.searchParams.get("security") === "1") && !url.pathname.startsWith("/api/auth/")) {
           if (url.pathname.startsWith("/api/")) return Response.json({ error: "请先修改临时密码", code: "PASSWORD_CHANGE_REQUIRED" }, { status: 403 });
           return Response.redirect(new URL("/?security=1&force=1", request.url), 302);
+        }
+        if (request.method === "GET" && !current.account.mustChangePassword &&
+            (url.pathname === "/" || url.pathname === "/api/library-versions")) {
+          const scope = await libraryCacheScope(getCurrentUser(), current.session.sessionTokenHash);
+          if (url.pathname === "/api/library-versions") {
+            const [row] = await getDb().select().from(libraryVersions).limit(1);
+            if (!row) throw new Error("Missing library versions");
+            // Even with no D1 edits, the computed next broadcast changes over time.
+            const airing = row.airing + "-" + Math.floor(Date.now() / 900_000);
+            return Response.json({ scope, media: row.media, devices: row.devices, preferences: row.preferences, airing },
+              { headers: { "cache-control": "private, no-store" } });
+          }
+          pageScope = scope;
         }
       } catch {
         if (url.pathname.startsWith("/api/")) return Response.json({ error: "认证服务不可用" }, { status: 503, headers: { "cache-control": "no-store" } });
@@ -175,7 +192,14 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       return env.ASSETS.fetch(new Request(new URL("/favicon-32.png", request.url), { method: request.method, headers: request.headers }));
     }
 
-    return handler.fetch(request, env, ctx);
+    const page = await handler.fetch(request, env, ctx);
+    if (!pageScope) return page;
+    // A full navigation has already been authenticated. Let IndexedDB
+    // paint immediately while the compact version request is in flight.
+    const headers = new Headers(page.headers);
+    headers.set("cache-control", "private, no-store");
+    headers.append("server-timing", 'library;desc="' + pageScope + '"');
+    return new Response(page.body, { status: page.status, statusText: page.statusText, headers });
 }
 
 const worker = {

@@ -14,6 +14,7 @@
 
 ## 稳定接口
 
+- `GET /api/library-versions` 仅供浏览器会话读取。返回 scope、media、devices、preferences、airing 五个字符串，版本变更逻辑见迁移 `0030_library_versions.sql`。
 - `GET /api/state`：读取界面设置与用户偏好。
 - `POST /api/state`：保存界面设置与用户偏好；不读写媒体记录。
 - `GET /api/media`：读取当前用户的动画、电影、电视剧、游戏、书籍、漫画、音乐、画廊与视频记录，可按个人标签筛选。
@@ -86,7 +87,7 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 ## 推荐的自有云结构
 
 1. 保持单管理员密码、TOTP 和 HttpOnly Session Cookie 认证；Agent API 继续使用隔离的 Bearer Token。
-2. 将 `db/schema.ts` 的全部 16 张表（媒体、画廊图片、存储关联、藏品、偏好、管理员三表、Bangumi/外部凭据、放送计划、Agent 操作审计与 MCP OAuth 四表）迁移到 PostgreSQL 或 SQLite；`user_state` 只保留界面偏好。
+2. 将 `db/schema.ts` 的全部 18 张表（媒体、画廊图片、存储关联、恢复封面摘要、缓存版本、藏品、偏好、管理员三表、Bangumi/外部凭据、放送计划、Agent 操作审计与 MCP OAuth 四表）迁移到 PostgreSQL 或 SQLite；`user_state` 只保留界面偏好。
 3. 将背景文件迁移到 S3 兼容存储或服务器数据目录，数据库只保存版本与归属信息。
 4. 服务端继续代理 Bangumi 搜索，避免在浏览器中暴露额外配置并统一处理限流。
 5. 应用容器保持无状态，持久数据放在数据库和对象存储中，方便滚动升级与备份。

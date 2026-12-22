@@ -14,6 +14,7 @@ import { MoonThemeButton } from "./components/tracker/theme";
 import { SettingsModal } from "./components/tracker/settings-modal";
 import { LazyPanel } from "./components/tracker/lazy-panel";
 import { ActionButton } from "./components/tracker/ui";
+import { LibraryCache, removeLegacyCache, watchLogout } from "./lib/library-cache";
 import { flushClientCache, queueClientCache } from "./lib/client-cache";
 import { countTags, libraryControls, mediaInScope } from "./lib/library-filters";
 import { defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
@@ -23,9 +24,6 @@ import { refreshBangumiRecords } from "./lib/agent-hikari";
 import { normalizeMediaSource } from "./lib/media-source";
 import { mediaImageUrl, normalizeMediaImages, type AddForm, type AiringSchedule, type Anime, type CalendarDay, type CalendarEntry, type Device, type DeviceForm, type LayoutMode, type MediaTab, type MediaType, type Modal, type SearchResult, type SortMode, type Status, type SyncTarget, type View } from "./lib/tracker-types";
 
-const MEDIA_CACHE_KEY = "yuexiaji:media-cache:v1";
-const DEVICE_CACHE_KEY = "yuexiaji:device-cache:v1";
-const STATE_CACHE_KEY = "yuexiaji:state-cache:v1";
 const TAG_PREFERENCES_KEY = "yuexiaji:tag-preferences:v1";
 
 type CachedTrackerState = {
@@ -336,6 +334,8 @@ export default function Home() {
   const mediaLocalIds = useRef<Map<number, number>>(new Map());
   const mediaSaveVersions = useRef<Map<number, number>>(new Map());
   const layoutPreferencesLoaded = useRef(false);
+  const libraryCache = useRef<LibraryCache | null>(null);
+  const loadedDevices = useRef<Device[]>([]);
   const avatarPreferenceLoaded = useRef(false);
   const deviceCategories = useMemo(() => deviceCategoriesForPreferences(deviceCategoryLabels, deviceSubCategories), [deviceCategoryLabels, deviceSubCategories]);
 
@@ -348,7 +348,8 @@ export default function Home() {
 
   const refreshAiringSchedules = async () => {
     const payload = await loadAiringSchedules();
-    setAiringSchedules(Array.isArray(payload.schedules) ? payload.schedules : []);
+    setAiringSchedules(payload.schedules);
+    void libraryCache.current?.save("airing", payload.schedules);
   };
 
   useEffect(() => {
@@ -388,7 +389,7 @@ export default function Home() {
     const timer = window.setTimeout(() => {
       try {
         const savedAvatar = window.localStorage.getItem("yuexiaji:avatar");
-        if (savedAvatar && (savedAvatar.startsWith("data:image/") || savedAvatar.startsWith("/api/avatar"))) setAvatarUrl(savedAvatar);
+        if (savedAvatar?.startsWith("data:image/")) setAvatarUrl(current => current || savedAvatar);
       } catch {
         // Local storage can be unavailable in privacy-restricted browsers.
       } finally {
@@ -409,6 +410,15 @@ export default function Home() {
   }, [avatarUrl]);
 
   const applyState = useCallback((saved: CachedTrackerState) => {
+      if (!Object.keys(saved).length) {
+        // A restored backup may have no user_state row. Discard any preview.
+        saved = {
+          collections: [], bangumiSyncTypes: ["anime", "game", "light_novel", "manga", "music"], syncSettings: defaultSyncSettings(),
+          mediaOrder: defaultMediaOrder, deviceSubCategories: defaultDeviceSubCategories(), deviceCategoryLabels: defaultDeviceCategoryLabels(),
+          visualSubtypeLabels: {}, videoSubtypeLabels: {}, avatarImage: "", font: "modern", softness: 72,
+          primaryColor: "#66CCFF", accentColor: "#8B8CD8", titleMode: "cn",
+        };
+      }
       if (Array.isArray(saved.collections)) setCollections(Array.from(new Set(saved.collections.map(sanitizeCollectionName).filter(Boolean))));
       if (Array.isArray(saved.bangumiSyncTypes)) setBangumiSyncTypes(Array.from(new Set([...saved.bangumiSyncTypes.map((type) => normalizeMediaType(type)).filter((type) => ["anime", "game", "light_novel", "manga", "music"].includes(type)), "music"])) as MediaType[]);
       if (saved.syncSettings) setSyncSettings(normalizeSyncSettings(saved.syncSettings));
@@ -418,6 +428,7 @@ export default function Home() {
       if (saved.visualSubtypeLabels) setVisualSubtypeLabels(normalizeVisualSubtypeLabels(saved.visualSubtypeLabels));
       if (saved.videoSubtypeLabels) setVideoSubtypeLabels(normalizeVideoSubtypeLabels(saved.videoSubtypeLabels));
       if (typeof saved.avatarImage === "string" && (saved.avatarImage.startsWith("/api/avatar") || saved.avatarImage.startsWith("data:image/"))) setAvatarUrl(saved.avatarImage);
+      else if (!saved.avatarImage) setAvatarUrl(current => current.startsWith("data:image/") ? current : "");
       if (["modern", "round", "serif"].includes(saved.font || "")) setFont(saved.font!);
       if (typeof saved.softness === "number" && Number.isFinite(saved.softness)) setSoftness(Math.min(94, Math.max(35, saved.softness)));
       setBackgroundTransform(normalizeBackgroundTransform(saved.backgroundTransform));
@@ -430,71 +441,52 @@ export default function Home() {
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    const media = loadMedia({}, controller.signal);
-    const preferences = loadTrackerState<CachedTrackerState>(controller.signal);
-    const deviceList = loadDevices({}, controller.signal);
-    void loadAiringSchedules({}, controller.signal).then((payload) => {
-      if (active) setAiringSchedules(Array.isArray(payload.schedules) ? payload.schedules : []);
-    }).catch(() => { if (active) setAiringSchedules([]); });
+    removeLegacyCache();
+    const cache = new LibraryCache(controller.signal);
+    libraryCache.current = cache;
+    const stop = () => { active = false; controller.abort(); };
+    const unsubscribe = watchLogout(stop);
+    void cache.load("airing", async () => (await loadAiringSchedules({}, controller.signal)).schedules,
+      schedules => setAiringSchedules(schedules)).catch(() => { /* retain the last schedule */ });
 
-    const cachedMedia = readClientCache<unknown[]>(MEDIA_CACHE_KEY);
-    if (Array.isArray(cachedMedia)) {
-      try {
-        const cached = cachedMedia.map((item, index) => normalizeLoadedAnime(item as Partial<Anime> & Record<string, unknown>, index));
-        persistedMediaIds.current = new Set(cached.map((item) => item.id));
-        // Client cache is applied synchronously so the subsequent server response
-        // remains authoritative instead of being overwritten by stale cache data.
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setAnime(cached);
-      } catch { /* discard malformed cache when the server response arrives */ }
-    }
-    const cachedDevices = readClientCache<unknown[]>(DEVICE_CACHE_KEY);
-    if (Array.isArray(cachedDevices)) {
-      try {
-        const cached = cachedDevices.map((item) => normalizeDevice(item as Partial<Device> & { id: number }));
-        setDevices(cached);
-      } catch { /* discard malformed cache when the server response arrives */ }
-    }
-    const cachedState = readClientCache<CachedTrackerState>(STATE_CACHE_KEY);
-    if (cachedState) {
-      applyState(cachedState);
-    }
-
-    // Each response becomes usable independently; a slow device request cannot
-    // hold back media or preferences. Cache never overrides the server response.
-    void preferences.then((saved) => {
-      if (!active) return;
-      applyState(saved ?? {});
-      setPreferencesReady(true);
-      setPreferencesError("");
+    void cache.load("preferences", async () => await loadTrackerState<CachedTrackerState>(controller.signal) ?? {}, (saved, confirmed) => {
+      applyState(saved);
+      if (confirmed) {
+        setPreferencesReady(true);
+        setPreferencesError("");
+      }
     }).catch(() => {
       if (active) setPreferencesError("偏好设置读取失败，已暂停自动保存，请重新读取后再修改设置。");
     });
-    void media.then((payload) => {
-      if (!active) return;
-      const loaded = payload.subjects.map((item, index) => normalizeLoadedAnime(item as Partial<Anime> & Record<string, unknown>, index));
-      persistedMediaIds.current = new Set(loaded.map((item) => item.id));
-      confirmedMedia.current = new Map(loaded.map((item) => [item.id, item]));
+    void cache.load("media", async () => {
+      const payload = await loadMedia({}, controller.signal);
+      return payload.subjects.map((item, index) => normalizeLoadedAnime(item as Partial<Anime> & Record<string, unknown>, index));
+    }, (loaded, confirmed) => {
+      persistedMediaIds.current = new Set(loaded.map(item => item.id));
       setAnime(loaded);
-      setMediaLoadError("");
+      if (confirmed) {
+        confirmedMedia.current = new Map(loaded.map(item => [item.id, item]));
+        setMediaLoadError("");
+      }
     }).catch(() => {
       if (active) setMediaLoadError("收藏读取失败，当前显示的缓存可能不是最新内容，请重新加载后编辑。");
     }).finally(() => { if (active) setStateLoaded(true); });
-    void deviceList.then((payload) => {
-      if (!active) return;
-      setDevices(Array.isArray(payload.devices) ? payload.devices.map(normalizeDevice) : []);
-      setDevicesPersistable(true);
-      setDeviceLoadError("");
+    void cache.load("devices", async () => (await loadDevices({}, controller.signal)).devices.map(normalizeDevice), (loaded, confirmed) => {
+      loadedDevices.current = loaded;
+      setDevices(loaded);
+      if (confirmed) {
+        setDevicesPersistable(true);
+        setDeviceLoadError("");
+      }
     }).catch(() => {
       if (active) { setDevicesPersistable(false); setDeviceLoadError("藏品读取失败，暂不能保存或删除，请重新加载。"); }
     }).finally(() => { if (active) setDevicesLoaded(true); });
-    return () => { active = false; controller.abort(); };
+    return () => { stop(); unsubscribe(); };
   }, [applyState]);
 
   useEffect(() => {
     if (!preferencesReady) return;
     const serverState = { collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarImage: avatarUrl.startsWith("/api/avatar") ? avatarUrl : "", font, softness, backgroundVersion, backgroundTransform, primaryColor, accentColor, titleMode };
-    queueClientCache(STATE_CACHE_KEY, { ...serverState, avatarImage: avatarUrl });
     if (!preferenceWriter.current.ready) {
       preferenceWriter.current.initialize(serverState);
       return;
@@ -504,7 +496,8 @@ export default function Home() {
     let active = true;
     const timer = window.setTimeout(() => {
       setPreferencesSaving(true);
-      void preferenceWriter.current.save(serverState, saveTrackerState).then(() => {
+      void preferenceWriter.current.save(serverState, saveTrackerState).then(changed => {
+        if (changed) void libraryCache.current?.save("preferences", serverState);
         setPreferencesError("");
       }).catch((error) => {
         setPreferencesError(error instanceof Error ? error.message : "偏好设置保存失败");
@@ -521,12 +514,19 @@ export default function Home() {
   }, [collections, bangumiSyncTypes, syncSettings, mediaOrder, deviceSubCategories, deviceCategoryLabels, visualSubtypeLabels, videoSubtypeLabels, avatarUrl, font, softness, backgroundVersion, backgroundTransform, primaryColor, accentColor, titleMode, preferencesReady, preferencesRetry]);
 
   useEffect(() => {
-    if (stateLoaded && !mediaLoadError) queueClientCache(MEDIA_CACHE_KEY, anime);
-  }, [anime, stateLoaded, mediaLoadError]);
+    if (devicesPersistable && loadedDevices.current !== devices) void libraryCache.current?.save("devices", devices);
+  }, [devices, devicesPersistable]);
 
-  useEffect(() => {
-    if (devicesLoaded && devicesPersistable) queueClientCache(DEVICE_CACHE_KEY, devices);
-  }, [devices, devicesLoaded, devicesPersistable]);
+  const mediaCacheTimer = useRef<number | undefined>(undefined);
+  const flushMediaCache = useCallback(() => {
+    if (mediaCacheTimer.current === undefined) return;
+    window.clearTimeout(mediaCacheTimer.current);
+    mediaCacheTimer.current = undefined;
+    void libraryCache.current?.save("media", Array.from(confirmedMedia.current.values()));
+  }, []);
+  const cacheConfirmedMedia = () => {
+    mediaCacheTimer.current ??= window.setTimeout(flushMediaCache, 200);
+  };
 
   const hasUnconfirmedChanges = backgroundUploading || Boolean(preferencesReady && preferencesError) || Object.keys(mediaSaveStates).length > 0;
   useEffect(() => {
@@ -581,6 +581,7 @@ export default function Home() {
       if (!result.subject) throw new Error("服务器未确认保存结果，请核对收藏后重试。");
       const saved = normalizeLoadedAnime(result.subject as Partial<Anime> & Record<string, unknown>);
       confirmedMedia.current.set(saved.id, saved);
+      cacheConfirmedMedia();
       persistedMediaIds.current.add(saved.id);
       if (saved.id !== queueId) {
         mediaServerIds.current.set(queueId, saved.id);
@@ -622,15 +623,16 @@ export default function Home() {
   // Cover migrations are explicit: use Sync → Refresh metadata. Merely opening
   // the library must never rewrite collection records.
   useEffect(() => {
-    const hidden = () => { if (document.visibilityState === "hidden") flushClientCache(); };
-    window.addEventListener("pagehide", flushClientCache);
+    const flush = () => { flushMediaCache(); flushClientCache(); };
+    const hidden = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", hidden);
     return () => {
-      window.removeEventListener("pagehide", flushClientCache);
+      window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", hidden);
-      flushClientCache();
+      flush();
     };
-  }, []);
+  }, [flushMediaCache]);
 
   useEffect(() => {
     const bangumiId = !["movie", "tv"].includes(addForm.mediaType) ? parseBangumiSubjectId(query) : undefined;
@@ -776,6 +778,7 @@ export default function Home() {
       const result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
       const saved = normalizeLoadedAnime(result.subject as Partial<Anime> & Record<string, unknown>);
       confirmedMedia.current.set(saved.id, saved);
+      cacheConfirmedMedia();
       persistedMediaIds.current.add(saved.id);
       mediaServerIds.current.set(queueId, saved.id);
       mediaLocalIds.current.set(saved.id, queueId);
@@ -808,6 +811,7 @@ export default function Home() {
       await removeMedia(persistedId);
       clearMediaSaveState(queueId);
       confirmedMedia.current.delete(persistedId);
+      cacheConfirmedMedia();
       persistedMediaIds.current.delete(persistedId);
       persistedMediaIds.current.delete(id);
       persistedMediaIds.current.delete(queueId);
@@ -853,6 +857,7 @@ export default function Home() {
     const succeeded = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     const failed = results.length - succeeded.length;
     if (succeeded.length) {
+      cacheConfirmedMedia();
       const deleted = new Set(succeeded);
       succeeded.forEach((id) => persistedMediaIds.current.delete(id));
       setAnime((items) => items.filter((item) => !deleted.has(item.id)));
@@ -880,7 +885,9 @@ export default function Home() {
     if (!raw) throw new Error("此收藏已被删除，请刷新收藏库。");
     const current = normalizeLoadedAnime(raw as Partial<Anime> & Record<string, unknown>);
     if (current.id !== id) throw new Error("作品编号不匹配，请重新核对。");
+    const previous = confirmedMedia.current.get(current.id);
     confirmedMedia.current.set(current.id, current);
+    if (stateLoaded && !mediaLoadError && previous?.revision !== current.revision) cacheConfirmedMedia();
     setAnime((items) => items.map((item) => item.id === id ? current : item));
     return current;
   };
@@ -1211,6 +1218,7 @@ export default function Home() {
     const loaded = payload.subjects.map((item, index) => normalizeLoadedAnime(item as Partial<Anime> & Record<string, unknown>, index));
     persistedMediaIds.current = new Set(loaded.map((item) => item.id));
     confirmedMedia.current = new Map(loaded.map((item) => [item.id, item]));
+    cacheConfirmedMedia();
     setAnime(loaded);
     return loaded.length;
   };
@@ -1277,9 +1285,9 @@ export default function Home() {
     <nav className="mobile-view-tabs" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
 
     <div className="page-wrap">
-      {(!stateLoaded || !devicesLoaded || mediaLoadError || deviceLoadError) && <section className="save-notices" aria-label="加载状态">
-        {!stateLoaded && <p role="status">正在读取收藏…</p>}
-        {!devicesLoaded && activeView === "devices" && <p role="status">正在读取藏品…</p>}
+      {((!stateLoaded && !anime.length) || (!devicesLoaded && !devices.length && activeView === "devices") || mediaLoadError || deviceLoadError) && <section className="save-notices" aria-label="加载状态">
+        {!stateLoaded && !anime.length && <p role="status">正在读取收藏…</p>}
+        {!devicesLoaded && !devices.length && activeView === "devices" && <p role="status">正在读取藏品…</p>}
         {(mediaLoadError || deviceLoadError) && <div role="alert"><span>{mediaLoadError || deviceLoadError}</span><button onClick={() => window.location.reload()}>重新加载</button></div>}
       </section>}
       {(preferencesError || preferencesSaving || Object.keys(mediaSaveStates).length > 0) && <section className="save-notices" aria-label="保存状态">

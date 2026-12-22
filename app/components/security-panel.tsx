@@ -1,4 +1,5 @@
 "use client";
+import { clearLibraryCache } from "../lib/library-cache";
 
 import { FormEvent, lazy, useCallback, useEffect, useState } from "react";
 import type { SyncField, SyncProvider, SyncSettings } from "../lib/constants";
@@ -364,6 +365,7 @@ export function SecurityPanel({ tab, back, close, sidebar, syncSettings, toggleS
     setMessage("");
     try {
       await apiRequest("/api/auth/logout", { method: "POST" });
+      clearLibraryCache();
       window.location.replace("/login");
     } catch (error) {
       setMessageTone("error");

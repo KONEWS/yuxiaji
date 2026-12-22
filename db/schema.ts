@@ -11,6 +11,16 @@ export const restoredCoverHashes = sqliteTable("restored_cover_hashes", {
   index("restored_cover_hash_lookup").on(table.userKey, table.sourceHash),
 ]);
 
+// Single-admin installation. SQLite triggers advance these opaque tokens in
+// the same transaction as each change, including Agent writes and restores.
+export const libraryVersions = sqliteTable("library_versions", {
+  id: integer("id").primaryKey(),
+  media: text("media").notNull(),
+  devices: text("devices").notNull(),
+  preferences: text("preferences").notNull(),
+  airing: text("airing").notNull(),
+});
+
 export const userState = sqliteTable("user_state", {
   userKey: text("user_key").primaryKey(),
   animeJson: text("anime_json").notNull(),

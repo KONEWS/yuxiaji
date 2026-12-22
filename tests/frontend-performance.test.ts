@@ -10,6 +10,8 @@ import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup
 import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
+// @ts-expect-error Node loads the source TypeScript directly.
+import { LibraryCache } from "../app/lib/library-cache.ts";
 import type { Anime } from "../app/lib/tracker-types";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, libraryControls, mediaInScope } from "../app/lib/library-filters.ts";
@@ -365,4 +367,44 @@ test("multi-row galleries fill every row, including pages ending in a landscape 
       assert.ok(width - used < 1, `last row uses ${used} of ${width}px`);
     }
   }
+});
+
+test("authenticated previews reuse only matching versions and recover from version service failures", async t => {
+  const records = new Map<string, unknown>();
+  const versions = { scope: "s1", devices: "a", media: "m", preferences: "p", airing: "t" };
+  const request = (result: unknown) => {
+    const req = { result, onsuccess: () => {} };
+    queueMicrotask(() => req.onsuccess());
+    return req;
+  };
+  const store = {
+    get: (key: string) => request(records.get(key)),
+    put: (value: unknown, key: string) => records.set(key, value),
+  };
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const db = { transaction: () => ({ objectStore: () => store }) };
+  globals.indexedDB = { open: () => request(db) };
+  globals.window = { setTimeout };
+  t.after(() => { delete globals.window; delete globals.indexedDB; });
+  const service = t.mock.method(globalThis, "fetch", async () => Response.json(versions));
+  let downloads = 0;
+  const load = async () => {
+    const cache = new LibraryCache(new AbortController().signal);
+    const shown: string[] = [];
+    await cache.load("devices", async () => [{ id: 1, name: String(++downloads) }], (items, verified) => {
+      shown.push(items[0].name + (verified ? "!" : ""));
+    });
+    return shown;
+  };
+  assert.deepEqual(await load(), ["1!"]);
+  assert.deepEqual(await load(), ["1!"]);
+  versions.devices = "b";
+  assert.deepEqual(await load(), ["1", "2!"]);
+  versions.scope = "s2";
+  assert.deepEqual(await load(), ["3!"]);
+  records.set("devices", { scope: "s2", version: "b", data: [null] });
+  assert.deepEqual(await load(), ["4!"]);
+  service.mock.mockImplementation(async () => new Response(null, { status: 503 }));
+  assert.deepEqual(await load(), ["5!"]);
+  assert.equal(downloads, 5);
 });
