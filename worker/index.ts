@@ -4,7 +4,7 @@ import handler from "vinext/server/app-router-entry";
 import { getDb } from "../db";
 import { libraryVersions } from "../db/schema";
 import { getCurrentUser } from "../app/lib/current-user";
-import { csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
+import { reserveAuthAttempt, throttled, csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
 import { handleMcpOAuth } from "../app/lib/mcp-oauth";
 import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
@@ -194,6 +194,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
 
     const page = await handler.fetch(request, env, ctx);
+    if (isAgentEndpoint && page.status === 401 && request.headers.has("cf-connecting-ip")) {
+      const allowed = await reserveAuthAttempt(request, "agent", request.headers.get("cf-connecting-ip")!).catch(() => true);
+      if (!allowed) return throttled();
+    }
     if (!pageScope) return page;
     // A full navigation has already been authenticated. Let IndexedDB
     // paint immediately while the compact version request is in flight.

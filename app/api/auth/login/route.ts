@@ -1,4 +1,4 @@
-import { createSession, csrfFailure, loadAdminAccount, loginFailureCount, publicAccount, verifyPassword, writeAuthLog, CHALLENGE_COOKIE } from "../../../lib/admin-auth";
+import { createSession, csrfFailure, loadAdminAccount, reserveAuthAttempt, throttled, publicAccount, verifyPassword, writeAuthLog, CHALLENGE_COOKIE } from "../../../lib/admin-auth";
 
 export async function POST(request: Request) {
   const csrf = csrfFailure(request);
@@ -10,12 +10,14 @@ export async function POST(request: Request) {
   try {
     const account = await loadAdminAccount();
     if (!account) return Response.json({ error: "管理员尚未初始化", code: "NOT_INITIALIZED" }, { status: 428 });
-    if (await loginFailureCount(username) >= 10) return Response.json({ error: "登录失败次数过多，请 15 分钟后重试" }, { status: 429 });
-    const valid = username === account.username && await verifyPassword(password, account.passwordHash);
+    const clear = await reserveAuthAttempt(request, "password", username);
+    if (!clear) return throttled();
+    const valid = await verifyPassword(password, account.passwordHash) && username === account.username;
     if (!valid) {
       await writeAuthLog(request, "login_failed", { username });
       return Response.json({ error: "用户名或密码错误" }, { status: 401 });
     }
+    await clear();
     if (account.twoFactorEnabled) {
       const pending = await createSession(request, account.id, 300, true);
       const headers = new Headers({ "cache-control": "no-store" });

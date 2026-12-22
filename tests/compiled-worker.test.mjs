@@ -71,11 +71,11 @@ async function post(worker, token, key, gallery, source) {
   return { status: response.status, replay: response.headers.get("x-idempotent-replay"), body: await response.json() };
 }
 
-async function isolatedWorker(t) {
+async function isolatedWorker(t, overrides = {}) {
   const owner = "isolated-owner";
   const nova = randomUUID();
   const hikari = randomUUID();
-  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari });
+  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari, ...overrides });
   t.after(() => worker.dispose());
   const db = await worker.getD1Database("DB");
   for (const name of readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort()) {
@@ -285,4 +285,40 @@ test("restored references share a display asset and preview until final removal"
     assert.equal(response.status, 200);
     for (const suffix of ["", ".wall-v1.webp"]) assert.equal(Boolean(await r2.head(key + suffix)), id === 1);
   }
+});
+
+test("sensitive actions require credentials and password rotation invalidates old sessions", async t => {
+  const { worker, db } = await isolatedWorker(t);
+  const { pbkdf2Sync } = await import("node:crypto");
+  const password = randomUUID();
+  const salt = randomBytes(16);
+  const digest = pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url");
+  const encoded = ["pbkdf2-sha256", 100000, salt.toString("base64url"), digest].join("$");
+  await db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'fixture',?,1,1)").bind(encoded).run();
+  const submit = (path, body, cookie = "") => worker.dispatchFetch("http://localhost/api/auth/" + path,
+    { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const login = async () => {
+    const res = await submit("login", { username: "fixture", password });
+    assert.equal(res.status, 200);
+    return res.headers.get("set-cookie").split(";")[0];
+  };
+  const first = await login();
+  const other = await login();
+  for (const action of ["duration", "session-delete-all", "2fa-start"]) {
+    assert.equal((await submit("security", { action }, first)).status, 401);
+  }
+  const change = await submit("security", { action: "password", currentPassword: password, newPassword: randomUUID() }, first);
+  assert.equal(change.status, 200);
+  const current = change.headers.get("set-cookie").split(";")[0];
+  for (const cookie of [first, other, current]) {
+    const res = await worker.dispatchFetch("http://localhost/api/auth/security", { headers: { cookie } });
+    assert.equal(res.status, cookie === current ? 200 : 401);
+  }
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").first()).n, 1);
+});
+
+test("duplicate configured Agent identities fail closed", async t => {
+  const fixture = randomUUID();
+  const { worker } = await isolatedWorker(t, { YUEXIAJI_NOVA_TOKEN: fixture, YUEXIAJI_HIKARI_TOKEN: fixture });
+  assert.equal((await worker.dispatchFetch("http://localhost/api/agent", { headers: { authorization: "Bearer " + fixture } })).status, 401);
 });

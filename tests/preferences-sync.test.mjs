@@ -164,12 +164,22 @@ test("recent activity avoids repeated timestamp writes and session state is stil
   await sql([`UPDATE admin_sessions SET last_used_at=${stamp}`]);
   assert.equal((await api("/api/state")).status, 200);
   assert.equal((await query("SELECT last_used_at FROM admin_sessions"))[0].last_used_at, stamp);
-  await sql(["UPDATE admin_sessions SET last_used_at=1"]);
+  await sql([`UPDATE admin_sessions SET last_used_at=${Date.now() - 120000}`]);
   assert.equal((await api("/api/state")).status, 200);
   assert.ok((await query("SELECT last_used_at FROM admin_sessions"))[0].last_used_at > stamp);
   await sql(["UPDATE admin_sessions SET pending=1"]);
   assert.equal((await api("/api/state")).status, 401);
   await sql(["UPDATE admin_sessions SET pending=0, expires_at=1"]);
+  assert.equal((await api("/api/state")).status, 401);
+  assert.equal((await query("SELECT count(*) AS total FROM admin_sessions"))[0].total, 0);
+});
+
+test("sessions inactive for more than 30 days expire even with a later absolute expiry", async () => {
+  const { createHash, randomUUID } = await import("node:crypto");
+  const value = randomUUID();
+  const hash = createHash("sha256").update(value).digest("hex");
+  cookie = "__Host-yuexiaji_session=" + value;
+  await sql([`INSERT INTO admin_sessions(session_token_hash,created_at,last_used_at,expires_at) VALUES('${hash}',1,1,${Date.now()+60000})`]);
   assert.equal((await api("/api/state")).status, 401);
   assert.equal((await query("SELECT count(*) AS total FROM admin_sessions"))[0].total, 0);
 });

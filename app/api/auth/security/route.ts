@@ -1,7 +1,7 @@
-import { eq, ne } from "drizzle-orm";
+import { eq, ne, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { adminAccount, adminSessions } from "../../../../db/schema";
-import { createBackupCodes, csrfFailure, generateTotpSecret, getAdminSession, hashPassword, listSessions, publicAccount, requireAdminSession, sessionDurations, totpUri, verifyPassword, verifyTotp, writeAuthLog, type AdminAccount } from "../../../lib/admin-auth";
+import { newSessionCredential, consumeTotp, reserveAuthAttempt, throttled, createBackupCodes, csrfFailure, generateTotpSecret, getAdminSession, hashPassword, listSessions, publicAccount, requireAdminSession, sessionDurations, totpUri, verifyPassword, verifyTotp, writeAuthLog, type AdminAccount } from "../../../lib/admin-auth";
 
 const allowedDurations = new Set<number>(sessionDurations());
 
@@ -18,12 +18,15 @@ async function logSecurityWrite(request: Request, current: Awaited<ReturnType<ty
 }
 
 async function sensitiveCheck(_request: Request, account: AdminAccount, body: Record<string, unknown>) {
+  const clear = await reserveAuthAttempt(_request, "sensitive", account.username);
+  if (!clear) return throttled();
   const password = typeof body.currentPassword === "string" ? body.currentPassword : "";
   if (!await verifyPassword(password, account.passwordHash)) return Response.json({ error: "当前密码错误" }, { status: 401 });
   if (account.twoFactorEnabled) {
     const code = typeof body.totpCode === "string" ? body.totpCode : "";
-    if (!await verifyTotp(account.totpSecret, code)) return Response.json({ error: "TOTP 验证码错误" }, { status: 401 });
+    if (!await consumeTotp(account, code)) return Response.json({ error: "TOTP 验证码错误" }, { status: 401 });
   }
+  await clear();
   return null;
 }
 
@@ -52,6 +55,10 @@ export async function POST(request: Request) {
     branch: action || "unknown",
   });
   try {
+    if (["duration", "session-delete-all", "session-delete", "2fa-start"].includes(action)) {
+      const check = await sensitiveCheck(request, current.account, body);
+      if (check) return check;
+    }
     if (action === "duration") {
       const duration = Number(body.sessionDuration);
       if (!allowedDurations.has(duration)) return Response.json({ error: "不支持的 Session 时长" }, { status: 400 });
@@ -87,6 +94,7 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, secret, otpauthUri: totpUri(secret, current.account.username) }, { headers: { "cache-control": "no-store" } });
     }
     if (action === "2fa-enable") {
+      if (current.account.twoFactorEnabled) return Response.json({ error: "两步验证已启用" }, { status: 409 });
       const check = await sensitiveCheck(request, current.account, { ...body, currentPassword: body.currentPassword || "" });
       if (check) return check;
       const secret = typeof body.secret === "string" ? body.secret.trim().toUpperCase() : "";
@@ -100,7 +108,7 @@ export async function POST(request: Request) {
     if (action === "2fa-disable") {
       const check = await sensitiveCheck(request, current.account, body);
       if (check) return check;
-      await getDb().update(adminAccount).set({ totpSecret: "", twoFactorEnabled: false, backupCodes: "[]", updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id));
+      await getDb().update(adminAccount).set({ lastTotpStep: null, totpSecret: "", twoFactorEnabled: false, backupCodes: "[]", updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id));
       await writeAuthLog(request, "two_factor_disabled", { username: current.account.username });
       return Response.json({ ok: true });
     }
@@ -113,26 +121,29 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, backupCodes: backup.plain });
     }
     if (action === "password") {
-      const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : "";
       const nextPassword = typeof body.newPassword === "string" ? body.newPassword : "";
-      if (!await verifyPassword(currentPassword, current.account.passwordHash)) return Response.json({ error: "当前密码错误" }, { status: 401 });
-      if (current.account.twoFactorEnabled && !await verifyTotp(current.account.totpSecret, typeof body.totpCode === "string" ? body.totpCode : "")) return Response.json({ error: "TOTP 验证码错误" }, { status: 401 });
       if (nextPassword.length < 12 || nextPassword.length > 256) return Response.json({ error: "新密码长度需为 12-256 位" }, { status: 400 });
-      const updatedRows = await getDb().update(adminAccount).set({
-        passwordHash: await hashPassword(nextPassword),
-        // This is the durable one-time setup completion marker used by the
-        // Worker guard. It is intentionally cleared only after a valid change.
-        mustChangePassword: false,
-        updatedAt: new Date(),
-      }).where(eq(adminAccount.id, current.account.id)).returning({ id: adminAccount.id, mustChangePassword: adminAccount.mustChangePassword });
+      const check = await sensitiveCheck(request, current.account, body);
+      if (check) return check;
+      const db = getDb();
+      const rotated = await newSessionCredential(current.account.sessionDuration);
+      const now = new Date();
+      const [, updatedRows] = await db.batch([
+        db.select({ guard: sql`CASE WHEN EXISTS(SELECT 1 FROM admin_sessions WHERE id=${current.session.id}
+          AND session_token_hash=${current.session.sessionTokenHash}) THEN 1 ELSE json('session_changed') END` }).from(adminAccount),
+        db.update(adminAccount).set({ passwordHash: await hashPassword(nextPassword), mustChangePassword: false, updatedAt: now })
+          .where(eq(adminAccount.id, current.account.id)).returning({ id: adminAccount.id, mustChangePassword: adminAccount.mustChangePassword }),
+        db.delete(adminSessions).where(ne(adminSessions.id, current.session.id)),
+        db.update(adminSessions).set({ sessionTokenHash: rotated.hash, lastUsedAt: now,
+          expiresAt: new Date(now.getTime() + current.account.sessionDuration * 1000) }).where(eq(adminSessions.id, current.session.id)),
+      ]);
       const updated = updatedRows[0];
       const [freshAccount] = await getDb().select({ mustChangePassword: adminAccount.mustChangePassword }).from(adminAccount).where(eq(adminAccount.id, current.account.id)).limit(1);
       const setupCompleted = Boolean(freshAccount) && freshAccount.mustChangePassword !== true && Number(freshAccount.mustChangePassword) !== 1;
       await logSecurityWrite(request, current, "security_update_result", { branch: "password", updateRows: updatedRows.length, mustChangePassword: setupCompleted ? false : freshAccount?.mustChangePassword ?? null });
       if (!updated || !setupCompleted) throw new Error("首次密码设置状态未能保存");
-      if (body.revokeOtherSessions) await getDb().delete(adminSessions).where(ne(adminSessions.id, current.session.id));
       await writeAuthLog(request, "password_changed", { username: current.account.username, sessionId: current.session.id });
-      return Response.json({ ok: true, setupCompleted: true, mustChangePassword: false, updateRows: updatedRows.length });
+      return Response.json({ ok: true, setupCompleted: true, mustChangePassword: false, updateRows: updatedRows.length }, { headers: { "set-cookie": rotated.cookie, "cache-control": "no-store" } });
     }
     if (action === "username") {
       const check = await sensitiveCheck(request, current.account, body);

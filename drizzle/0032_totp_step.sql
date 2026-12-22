@@ -1,0 +1,1 @@
+ALTER TABLE `admin_account` ADD `last_totp_step` integer;

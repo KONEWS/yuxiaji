@@ -6,6 +6,7 @@ import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
 // or reading/writing the owner's collection.
 const base = new URL(process.env.YUEXIAJI_BASE_URL || "https://yuexia.luo66ccff.cc.cd").origin;
 const requiredColumns = {
+  admin_account: ["last_totp_step"],
   agent_operations: ["deletion_snapshot", "redact_after"],
   library_versions: ["id", "media", "devices", "preferences", "airing"],
   user_state: ["background_transform_json"],

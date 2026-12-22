@@ -242,6 +242,7 @@ export const adminAccount = sqliteTable("admin_account", {
   username: text("username").notNull(),
   passwordHash: text("password_hash").notNull(),
   totpSecret: text("totp_secret").notNull().default(""),
+  lastTotpStep: integer("last_totp_step"),
   twoFactorEnabled: integer("two_factor_enabled", { mode: "boolean" }).notNull().default(false),
   backupCodes: text("backup_codes").notNull().default("[]"),
   sessionDuration: integer("session_duration").notNull().default(2592000),

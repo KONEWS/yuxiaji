@@ -88,6 +88,7 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
   const [busy, setBusy] = useState(false);
 
+  const [sessionAuth, setSessionAuth] = useState({ currentPassword: "", totpCode: "" });
   const [username, setUsername] = useState("");
   const [usernameConfirmOpen, setUsernameConfirmOpen] = useState(false);
   const [usernameAuth, setUsernameAuth] = useState({ currentPassword: "", totpCode: "" });
@@ -177,6 +178,7 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
+      setSessionAuth({ currentPassword: "", totpCode: "" });
       if (destination) {
         window.location.replace(destination);
         return payload;
@@ -214,7 +216,7 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
 
   async function passwordSubmit(event: FormEvent) {
     event.preventDefault();
-    const payload = await action({ action: "password", ...passwords, revokeOtherSessions: false }, "登录密码已更新", data.account.mustChangePassword ? "/" : undefined);
+    const payload = await action({ action: "password", ...passwords, revokeOtherSessions: true }, "登录密码已更新", "/");
     if (payload) {
       setPasswords({ currentPassword: "", newPassword: "", totpCode: "" });
     }
@@ -422,7 +424,8 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
           !setup ? (
             <>
               <p>开启后，每次新设备登录除密码外还需输入验证器 6 位动态口令，系统同时生成一次性备用恢复码。</p>
-              <ActionButton variant="primary" disabled={!ready || busy} onClick={async () => { const payload = await action({ action: "2fa-start" }, "已生成验证器密钥，请完成绑定"); if (payload) setSetup({ secret: String(payload.secret), otpauthUri: String(payload.otpauthUri) }); }}>开启两步验证</ActionButton>
+              <label>当前密码<input type="password" autoComplete="current-password" value={setupPassword} onChange={event => setSetupPassword(event.target.value)} /></label>
+              <ActionButton variant="primary" disabled={!ready || busy || !setupPassword} onClick={async () => { const payload = await action({ action: "2fa-start", currentPassword: setupPassword }, "已生成验证器密钥，请完成绑定"); if (payload) setSetup({ secret: String(payload.secret), otpauthUri: String(payload.otpauthUri) }); }}>开启两步验证</ActionButton>
             </>
           ) : (
             <form className="totp-setup" onSubmit={enableTwoFactor}>
@@ -462,20 +465,24 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
 
       <section className="security-card security-sessions-card">
         <div className="security-card-title">
-          <div><h2 id="security-session-title">登录设备与会话</h2><p>管理登录有效期与已登录终端</p></div>
+          <div><h2 id="security-session-title">登录设备与会话</h2><p>修改密码会退出其他设备。连续 30 天未使用需重新登录。</p></div>
           {ready && <span>{data.sessions.length} 台</span>}
         </div>
         <div className="session-viewport" tabIndex={0} role="region" aria-labelledby="security-session-title">
           <div className="session-details-body">
+            <label>会话管理验证<input type="password" autoComplete="current-password" placeholder="更改前输入当前密码" value={sessionAuth.currentPassword}
+              onChange={event => setSessionAuth({ ...sessionAuth, currentPassword: event.target.value })} /></label>
+            {data.account.twoFactorEnabled && <label>动态口令<input inputMode="numeric" placeholder="未使用的 6 位口令" value={sessionAuth.totpCode}
+              onChange={event => setSessionAuth({ ...sessionAuth, totpCode: event.target.value })} /></label>}
             <div className="session-duration-row">
               <label>登录保持时间
-                <select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>
+                <select value={data.account.sessionDuration} disabled={!ready || busy} onChange={(event) => action({ ...sessionAuth, action: "duration", sessionDuration: Number(event.target.value) }, "登录保持时间已更新")}>
                   {data.durations.map((duration) => <option key={duration} value={duration}>{durationLabels[duration] || `${duration} 秒`}</option>)}
                 </select>
               </label>
               <ActionButton variant="danger" disabled={!ready || busy} onClick={() => {
                 if (window.confirm("确认退出所有设备吗？当前设备也会退出，并返回登录页。")) {
-                  action({ action: "session-delete-all" }, "已注销所有登录设备", "/login");
+                  action({ ...sessionAuth, action: "session-delete-all" }, "已注销所有登录设备", "/login");
                 }
               }}>全部退出</ActionButton>
             </div>
@@ -489,7 +496,7 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
                   <div className="session-row-actions">
                     <input value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} />
                     <ActionButton disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</ActionButton>
-                    <ActionButton variant="danger" disabled={busy} onClick={() => action({ action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</ActionButton>
+                    <ActionButton variant="danger" disabled={busy} onClick={() => action({ ...sessionAuth, action: "session-delete", id: session.id }, "已移除该设备会话", session.current ? "/login" : undefined)}>移除设备</ActionButton>
                   </div>
                 </div>;
               })}
