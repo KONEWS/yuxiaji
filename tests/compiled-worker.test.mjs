@@ -1046,6 +1046,107 @@ test("implicit gallery conversion retains distinct stored artwork and honors exp
   }
 });
 
+async function totpFixture(t, keys) {
+  const fixture = await isolatedWorker(t, keys ? { YUEXIAJI_TOTP_KEYS: keys } : {});
+  const { worker, db } = fixture;
+  const api = await browserApi(fixture);
+  const { createHmac, pbkdf2Sync } = await import("node:crypto");
+  const password = randomUUID();
+  const salt = randomBytes(16);
+  const hash = ["pbkdf2-sha256", 100000, salt.toString("base64url"),
+    pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url")].join("$");
+  await db.prepare("UPDATE admin_account SET password_hash=? WHERE id=1").bind(hash).run();
+  const code = (offset = 0) => {
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + offset));
+    const digest = createHmac("sha1", Buffer.alloc(20)).update(counter).digest();
+    return String((digest.readUInt32BE(digest.at(-1) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+  };
+  const security = (action, extra = {}) => api("/api/auth/security", "POST", { currentPassword: password, action, ...extra });
+  const submit = (path, body, cookie = "") => worker.dispatchFetch("http://localhost/api/auth/" + path, {
+    method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const challenge = async () => {
+    const login = await submit("login", { username: "admin", password });
+    assert.deepEqual(await login.json(), { ok: true, requires2fa: true });
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    return value => submit("2fa", { code: value }, cookie);
+  };
+  const state = () => db.prepare("SELECT totp_secret,two_factor_enabled,backup_codes,last_totp_step FROM admin_account WHERE id=1").first();
+  return { db, worker, security, state, code, challenge, api };
+}
+
+test("TOTP enrollment stores only authenticated ciphertext and enforces replay protection through login and sensitive writes", async t => {
+  const setting = randomBytes(32).toString("base64url");
+  const { state, code, security, challenge, api } = await totpFixture(t, setting);
+  const secret = "A".repeat(32);
+  const first = code();
+  assert.equal((await security("2fa-enable", { secret: secret + "!", totpCode: first })).status, 400);
+  const enabled = await security("2fa-enable", { secret, totpCode: first });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.backupCodes.length, 10);
+  const row = await state();
+  assert.equal(row.two_factor_enabled, 1);
+  assert.match(row.totp_secret, /^totp:v1:[0-9a-f]{32}:[A-Za-z0-9_-]{16}:[A-Za-z0-9_-]{64}$/);
+  assert.ok(!row.totp_secret.includes(secret) && !row.backup_codes.includes(enabled.body.backupCodes[0]));
+  const { openTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  assert.equal(await openTotp(1, row.totp_secret, await totpKeys(setting)), secret);
+  const exposed = JSON.stringify((await api("/api/auth/security")).body);
+  for (const privateValue of [secret, setting, row.totp_secret, row.backup_codes]) assert.ok(!exposed.includes(privateValue));
+  const verify = await challenge();
+  assert.equal((await verify(first)).status, 401);
+  const next = code(1);
+  assert.equal((await verify(next)).status, 200);
+  assert.equal((await security("2fa-disable", { totpCode: next })).status, 401);
+  assert.equal((await state()).totp_secret, row.totp_secret);
+});
+
+test("TOTP enrollment without a configured key never stores plaintext; legacy authentication still works", async t => {
+  const { db, state, code, security, challenge } = await totpFixture(t);
+  assert.equal((await security("recovery-regenerate")).status, 409);
+  assert.equal((await security("2fa-start")).status, 503);
+  const secret = "A".repeat(32);
+  assert.equal((await security("2fa-enable", { secret, totpCode: code() })).status, 503);
+  assert.equal((await state()).totp_secret, "");
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=? WHERE id=1").bind(secret).run();
+  assert.equal((await (await challenge())(code())).status, 200);
+  assert.equal((await state()).totp_secret, secret);
+});
+
+test("TOTP key failure never bypasses a challenge, one-use recovery codes remain usable", async t => {
+  const { db, state, code, security, challenge } = await totpFixture(t, randomBytes(32).toString("base64url"));
+  const { sealTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  const [old] = await totpKeys(randomBytes(32).toString("base64url"));
+  const sealed = await sealTotp(1, "A".repeat(32), old);
+  const recovery = randomBytes(8).toString("base64url").slice(0, 10).toUpperCase();
+  const codes = JSON.stringify([createHash("sha256").update(recovery).digest("hex")]);
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=?,backup_codes=? WHERE id=1")
+    .bind(sealed, codes).run();
+  const verify = await challenge();
+  const rejected = await verify(code());
+  assert.equal(rejected.status, 503);
+  assert.equal(rejected.headers.get("set-cookie"), null);
+  assert.equal((await security("2fa-disable", { totpCode: code() })).status, 503);
+  assert.equal((await verify(recovery)).status, 200);
+  assert.equal((await (await challenge())(recovery)).status, 401);
+  assert.deepEqual(await state(), { totp_secret: sealed, backup_codes: "[]", last_totp_step: null, two_factor_enabled: 1 });
+});
+
+test("rotating TOTP keys accepts the previous key and requires a fresh code to disable", async t => {
+  const a = randomBytes(32).toString("base64url");
+  const b = randomBytes(32).toString("base64url");
+  const { db, state, security, code } = await totpFixture(t, b + "," + a);
+  const { sealTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  const [previous] = await totpKeys(a);
+  const sealed = await sealTotp(1, "A".repeat(32), previous);
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=? WHERE id=1").bind(sealed).run();
+  const rotated = await security("recovery-regenerate", { totpCode: code() });
+  assert.equal(rotated.status, 200);
+  assert.equal((await state()).totp_secret, sealed);
+  assert.equal((await security("2fa-disable", { totpCode: code(1) })).status, 200);
+  assert.deepEqual(await state(), { totp_secret: "", backup_codes: "[]", last_totp_step: null, two_factor_enabled: 0 });
+});
+
 test("backup and credential routes require password plus enabled TOTP even with a valid session", async t => {
   const fixture = await isolatedWorker(t);
   const { db } = fixture;

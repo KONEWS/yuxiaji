@@ -1,4 +1,6 @@
 import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { env } from "cloudflare:workers";
+import { isTotpSeed, openTotp, totpKeys } from "./totp-vault";
 import { getDb } from "../../db";
 import { adminAccount, adminAuthLogs, adminSessions } from "../../db/schema";
 
@@ -140,21 +142,34 @@ async function hotp(secret: string, counter: number) {
   return String(value % 1_000_000).padStart(6, "0");
 }
 
-export async function verifyTotp(secret: string, code: string, now = Date.now()) {
-  return (await matchingStep(secret, code, now)) !== false;
+export class TotpUnavailable extends Error {}
+
+export function totpFailure() {
+  return Response.json({ error: "两步验证配置暂不可用，请联系管理员核对密钥。登录时仍可使用恢复码。" }, {
+    status: 503, headers: { "cache-control": "no-store" },
+  });
 }
 
 export async function consumeTotp(account: AdminAccount, code: string) {
-  const step = await matchingStep(account.totpSecret, code, Date.now());
+  // Recovery codes do not depend on the availability of the encryption key.
+  if (!account.twoFactorEnabled || !/^\d{6}$/.test(code.trim())) return false;
+  let secret: string;
+  try {
+    secret = isTotpSeed(account.totpSecret) ? account.totpSecret
+      : await openTotp(account.id, account.totpSecret, await totpKeys(env.YUEXIAJI_TOTP_KEYS));
+  } catch {
+    throw new TotpUnavailable();
+  }
+  const step = await matchingStep(secret, code, Date.now());
   if (step === false) return false;
   const [updated] = await getDb().update(adminAccount).set({ lastTotpStep: step }).where(and(
     eq(adminAccount.id, account.id), eq(adminAccount.twoFactorEnabled, true), eq(adminAccount.totpSecret, account.totpSecret),
     sql`coalesce(${adminAccount.lastTotpStep}, -1) < ${step}`,
-  )).returning({ id: adminAccount.id });
+  )).returning({ id: adminAccount.id }).catch(() => { throw new TotpUnavailable(); });
   return Boolean(updated);
 }
 
-async function matchingStep(secret: string, code: string, now: number) {
+export async function matchingStep(secret: string, code: string, now: number) {
   if (!/^\d{6}$/.test(code.trim()) || !secret) return false;
   const counter = Math.floor(now / 30_000);
   for (const offset of [-1, 0, 1]) {

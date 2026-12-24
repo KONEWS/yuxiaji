@@ -122,4 +122,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
           YUEXIAJI_OPENLIST_BACKUP_TOKEN: ${{ secrets.YUEXIAJI_OPENLIST_BACKUP_TOKEN }}
+          YUEXIAJI_TOTP_KEY_A: ${{ secrets.YUEXIAJI_TOTP_KEY_A }}
+          YUEXIAJI_TOTP_KEY_B: ${{ secrets.YUEXIAJI_TOTP_KEY_B }}
+          YUEXIAJI_TOTP_ACTIVE: ${{ vars.YUEXIAJI_TOTP_ACTIVE }}
         run: npm run deploy:built

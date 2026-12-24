@@ -92,7 +92,7 @@ path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 
 
 ## 推荐的自有云结构
 
-1. 保持单管理员密码、TOTP 和 HttpOnly Session Cookie 认证；Agent API 继续使用隔离的 Bearer Token。
+1. 保持单管理员密码、TOTP 和 HttpOnly Session Cookie 认证。迁移加密的 TOTP 记录时单独保留对应的[运行时密钥](docs/GITHUB_CLOUDFLARE.md#两步验证密钥)，数据库副本无法代替密钥。Agent API 继续使用隔离的 Bearer Token。
 2. 将 `db/schema.ts` 的全部 18 张表（媒体、画廊图片、存储关联、恢复封面摘要、缓存版本、藏品、偏好、管理员三表、Bangumi/外部凭据、放送计划、Agent 操作审计与 MCP OAuth 四表）迁移到 PostgreSQL 或 SQLite；`user_state` 只保留界面偏好。
 3. 将背景文件迁移到 S3 兼容存储或服务器数据目录，数据库只保存版本与归属信息。
 4. 服务端继续代理 Bangumi 搜索，避免在浏览器中暴露额外配置并统一处理限流。

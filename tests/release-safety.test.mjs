@@ -270,6 +270,79 @@ test("the documentation gate compares the last successful production tree even w
   assert.equal(needsProduction(push, () => { throw new Error("offline"); }, directory), true);
 });
 
+test("TOTP envelopes bind to each account, reject malformed data, and rotate without a plaintext fallback", async () => {
+  const { isTotpSeed, sealTotp, openTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  const { randomBytes } = await import("node:crypto");
+  const a = randomBytes(32).toString("base64url");
+  const b = randomBytes(32).toString("base64url");
+  const keys = await totpKeys(a + "," + b);
+  const seed = "A".repeat(32);
+  for (const invalid of [undefined, "", a + ",", "bad", a + "," + a, "Z".repeat(43), [a, b, a].join(",")]) {
+    await assert.rejects(totpKeys(invalid));
+  }
+  assert.ok(!keys[0].key.extractable);
+  const first = await sealTotp(1, seed, keys[0]);
+  assert.notEqual(first, await sealTotp(1, seed, keys[0]));
+  assert.equal(await openTotp(1, first, keys), seed);
+  assert.equal(await openTotp(1, seed, []), seed);
+  assert.equal(isTotpSeed(first), false);
+  await assert.rejects(openTotp(2, first, keys));
+  await assert.rejects(openTotp(1, first, keys.slice(1)));
+  await assert.rejects(sealTotp(1, first, keys[1]));
+  const tampered = first.slice(0, -1) + (first.endsWith("A") ? "B" : "A");
+  for (const bad of ["", "A".repeat(31), tampered, first + "0", first.replace(":v1:", ":v2:"), first.replace(keys[0].id, keys[1].id)]) {
+    await assert.rejects(openTotp(1, bad, keys));
+  }
+});
+
+test("TOTP release preflight rejects an unavailable key, unknown formats, and incomplete reads without fetching secrets", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { randomBytes } = await import("node:crypto");
+  const { deploymentKeys, verifyTotpDeployment } = await import("../scripts/totp-release.mjs");
+  const { sealTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  const a = randomBytes(32).toString("base64url");
+  const b = randomBytes(32).toString("base64url");
+  assert.equal(deploymentKeys(a, b, "B"), b + "," + a);
+  assert.equal(deploymentKeys(a, ""), a);
+  assert.throws(() => deploymentKeys("", b, "A"));
+  assert.throws(() => deploymentKeys(a, b, "bad"));
+  assert.throws(() => deploymentKeys(a + "," + b));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE admin_account(two_factor_enabled INTEGER NOT NULL, totp_secret TEXT NOT NULL)");
+  const dryRun = (cmd, args) => {
+    const query = args[args.indexOf("--command") + 1];
+    assert.match(query, /^SELECT count\(\*\) AS incompatible /);
+    assert.ok(!args.join(" ").includes(a) && !args.join(" ").includes(b));
+    const rows = db.prepare(query).all();
+    assert.deepEqual(Object.keys(rows[0]), ["incompatible"]);
+    return { status: 0, stdout: JSON.stringify([{ success: true, results: rows }]) };
+  };
+  const check = (keys, run = dryRun) => verifyTotpDeployment(keys, "fake", {}, run);
+  await check(a);
+  db.exec("INSERT INTO admin_account VALUES(0, '')");
+  await check(a);
+  const replace = value => db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=?").run(value);
+  const seed = "A".repeat(32);
+  replace(seed);
+  await check(a);
+  const sealed = await sealTotp(1, seed, (await totpKeys(a))[0]);
+  replace(sealed);
+  await check(a);
+  await check(b + "," + a);
+  await assert.rejects(check(b));
+  for (const value of ["", "totp:v9:?", sealed.slice(0, -1)]) {
+    replace(value);
+    await assert.rejects(check(a));
+  }
+  for (const result of [{ status: 1 }, { status: 0, stdout: "[]" }, { status: 0, stdout: "not JSON" }]) {
+    await assert.rejects(check(a, () => result));
+  }
+  const workflow = readFileSync(".github/workflows/cloudflare.yml", "utf8");
+  assert.doesNotMatch(workflow.slice(0, workflow.indexOf("  deploy:")), /YUEXIAJI_TOTP/);
+  assert.match(workflow, /environment: production[\s\S]+secrets\.YUEXIAJI_TOTP_KEY_A/);
+});
+
 test("release workflow limits production history reads to the master decision and preserves the final head check", () => {
   const workflow = readFileSync(".github/workflows/cloudflare.yml", "utf8");
   const verify = workflow.slice(workflow.indexOf("  verify:"), workflow.indexOf("      - name: Compare master"));
