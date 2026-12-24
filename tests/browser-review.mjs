@@ -577,3 +577,34 @@ screens("the gallery editor repairs an overlong legacy cover without changing pr
   await page.waitForFunction(() => document.querySelector(".gallery-wall img")?.naturalWidth === 4);
   await shot("repaired-cover");
 }, 1);
+
+screens("number lookup keeps the underlying scope, history and keyword grouping", async ({ db, page, writes, shot }) => {
+  await db.prepare("INSERT INTO user_devices(id,user_key,name,category,updated_at) VALUES(1,?,'同号设备','audio',1)").bind(owner).run();
+  await db.prepare("UPDATE user_subjects SET type='movie',status='finished' WHERE id=1").run();
+  await page.goto("/?media=anime");
+  await page.locator(".archive-review").waitFor();
+  const input = page.locator("input[name=collection-search]");
+  const heading = page.locator(".number-search-heading");
+  const assertSearch = async (query, number, title) => {
+    await input.fill(query);
+    await heading.getByText(new RegExp(number + "$")).waitFor();
+    await page.getByText(title, { exact: true }).first().waitFor();
+    assert.deepEqual(await page.locator(".page-wrap .collection-number").allTextContents(), [number]);
+    assert.equal(new URL(page.url()).search, "?media=anime");
+    assert.equal(new URL(page.url()).hash, "");
+    assert.equal(await page.locator(".batch-select-trigger").count(), 0);
+  };
+  await assertSearch("#D1", "#D1", "同号设备");
+  await shot("number-device");
+  await assertSearch("＃１", "#1", "晴空列车");
+  await shot("number-media");
+  await input.fill("#9999");
+  await heading.getByText("未找到编号 #9999").waitFor();
+  await action(heading, "清除搜索").click();
+  await page.locator(".archive-review").waitFor();
+  assert.equal(await page.locator(".anime-card").count(), 3);
+  await input.fill("晴空");
+  await page.locator(".search-groups").getByRole("button", { name: /电影.*1/ }).waitFor();
+  await page.getByText("当前范围内没有匹配的收藏").waitFor();
+  assert.equal(writes.length, 0);
+});

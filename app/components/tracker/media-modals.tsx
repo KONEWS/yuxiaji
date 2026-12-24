@@ -15,7 +15,7 @@ import { mediaMeta, mediaSettings, statusLabels, splitTags } from "../../lib/tra
 import { normalizeMediaMetadata, normalizeMediaSubtype, type SyncSettings, type SubtypeLabels, type SubtypeMedia } from "../../lib/constants";
 import { MAX_GALLERY_IMAGES, mediaImageUrl, normalizeMediaImages, type AddForm, type AiringSchedule, type Anime, type BangumiDetail, type CalendarDay, type CalendarEntry, type MediaImage, type MediaType, type SearchResult, type TagEntry, type TagPreferences } from "../../lib/tracker-types";
 import { GalleryImage } from "./gallery-image";
-import { CalendarPoster, CoverImage, CoverPositionEditor, Rating, RoundedSelect } from "./common";
+import { CalendarPoster, CollectionNumber, CoverImage, CoverPositionEditor, Rating, RoundedSelect } from "./common";
 import { defaultCoverFraming, type CoverFraming } from "../../lib/cover-framing";
 
 type CoverPositionChange = ComponentProps<typeof CoverPositionEditor>["onChange"];
@@ -752,7 +752,7 @@ function DetailDrawer({ onStorageChange, viewerGuard, galleryCheck, retryCheck, 
       <section className="detail-hero">
         <div className={isVisual ? "detail-gallery-cover" : "detail-cover-frame"}>{isVisual && visualCover
           ? <GalleryImage className="detail-cover gallery-detail-cover" src={visualCover} alt={`${draft.title}封面`} style={{ objectFit: "contain" }} />
-          : <CoverImage key={cover} className="detail-cover" src={isVisual ? "" : cover} alt={`${draft.title}封面`} placeholder={draft.title.slice(0, 2)} framing={draft.metadata || {}} />}{isVisual && galleryImages.length > 1 && <span className="gallery-cover-count">共 {galleryImages.length} 张</span>}</div>
+          : <CoverImage key={cover} className="detail-cover" src={isVisual ? "" : cover} alt={`${draft.title}封面`} placeholder={draft.title.slice(0, 2)} framing={draft.metadata || {}} />}<CollectionNumber id={item.id} onCover />{isVisual && galleryImages.length > 1 && <span className="gallery-cover-count">共 {galleryImages.length} 张</span>}</div>
         <div>{!isMusic && !isVisual && !isVideo && <span className="detail-status">{statusLabels[draft.status]}</span>}<span className={`detail-media media-${mediaType}`}>{isVisual ? visualSubtypeLabels?.[draft.visualSubtype || "other"] || "画廊" : mediaMeta.find(([id]) => id === mediaType)?.[1]}</span><h3>{draft.title}</h3>{isVisual && draft.author && <p>{draft.author}</p>}{draft.jp && <p>{draft.jp}</p>}{draft.next && <div className="detail-next"><b>{draft.next}</b><small>更新提醒已开启</small></div>}</div>
       </section>
       {!isVisual && <section className="detail-personal-rating"><div><b>个人评分</b><span>你的收藏优先显示这一项</span></div><Rating score={draft.score} onRate={(score) => setDraft({ ...draft, score })} /></section>}

@@ -3,11 +3,31 @@
 import { useEffect, useRef, useState } from "react";
 import { scoreLabels } from "../../lib/tracker-data";
 import { highResCoverUrl } from "../../lib/client-api";
-import type { CalendarEntry } from "../../lib/tracker-types";
+import type { CalendarEntry, View } from "../../lib/tracker-types";
+import { collectionNumber } from "../../lib/collection-number";
 import { CoverImage } from "./cover-position-editor";
 
 export { CoverImage };
 export { CoverPositionEditor } from "./cover-position-editor";
+
+export function CollectionNumber({ id, view = "acg", onCover = false }: { id: number; view?: View; onCover?: boolean }) {
+  const number = collectionNumber(id, view);
+  if (!number) return null;
+  return <span className={onCover ? "collection-number on-cover" : "collection-number"}
+    title={`${view === "devices" ? "藏品" : "收藏"}编号 ${number}`}>{number}</span>;
+}
+
+export type NumberSearch = { number: string; clear: () => void };
+
+export function NumberSearchHeading({ search, count, label }: { search: NumberSearch; count: number; label: string }) {
+  return <div className="number-search-heading">
+    <div role="status">
+      <h2>{count ? label : "未找到编号"} {search.number}</h2>
+      {count > 1 && <p>另有 {count - 1} 条关键词匹配</p>}
+    </div>
+    <button type="button" className="quiet-button" onClick={search.clear}>清除搜索</button>
+  </div>;
+}
 
 export function CalendarPoster({ item }: { item: CalendarEntry }) {
   const src = item.coverUrl || highResCoverUrl(item.coverQuery);

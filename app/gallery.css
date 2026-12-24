@@ -25,17 +25,33 @@
 }
 .gallery-wall { margin: 4px 0 20px; display: flex; flex-wrap: wrap; }
 .gallery-wall > [role="status"] { width: 100%; padding: 48px 0; text-align: center; color: var(--muted); }
-.gallery-tile { min-width: 0; position: relative; border-radius: 13px; overflow: hidden; background: var(--gallery-bg); }
+.gallery-tile { min-width: 0; max-height: 420px; container-type: size; position: relative; border-radius: 13px; overflow: hidden; background: var(--gallery-bg); }
 .gallery-tile button { display: flex; width: 100%; border: none; background: none; padding: 0; text-align: left; }
 .gallery-picture { position: relative; height: 100%; overflow: hidden; }
 .gallery-wall img { width: 100%; height: 100%; object-fit: contain; }
 .gallery-picture > img { transition: transform .25s ease; }
 .gallery-missing { margin: auto; color: white; font-size: 12px; padding: 10px; text-align: center; overflow-wrap: anywhere; }
-.gallery-tile .gallery-count, .gallery-check {
-  position: absolute; top: 9px; right: 9px; padding: 4px 8px; background: #101423a8;
-  border-radius: 7px; font-size: 11px; font-variant-numeric: tabular-nums; color: white; pointer-events: none;
+.gallery-markers {
+  position: absolute; inset: 9px 9px auto; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 4px; color: white; pointer-events: none;
 }
-.gallery-check { left: 9px; right: auto; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 2px solid white; font-size: 16px; }
+.gallery-markers .collection-number { position: static; }
+.gallery-markers .gallery-count {
+  margin-left: auto; padding: 3px 7px; background: #101423b8; border-radius: 6px;
+  font-size: 11px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.gallery-check { width: 24px; height: 24px; display: grid; place-items: center; background: #101423a8; border-radius: 7px; border: 2px solid white; font-size: 16px; }
+@container (max-width: 150px) {
+  .gallery-markers { inset: 5px 5px auto; }
+  .gallery-markers :is(.collection-number, .gallery-count) { font-size: 10px; padding: 3px 5px; }
+}
+@container (max-width: 96px) {
+  .gallery-markers { flex-direction: column; align-items: start; }
+  .gallery-markers .gallery-count { margin: 0; }
+}
+@container (max-height: 124px) {
+  .gallery-tile .gallery-select-title { display: none; }
+}
 .gallery-tile.is-selected { outline: 3px solid var(--accent); }
 .is-selected .gallery-check { background: var(--accent); }
 .gallery-tile .gallery-caption, .gallery-select-title {
@@ -258,8 +274,6 @@ html:has(.gallery-viewer[open]) { overflow: hidden; }
 }
 
 @media (max-width: 680px) {
-  .app-shell:has(.gallery-library) .library-search { display: flex; min-width: 0; flex: 1; }
-  .app-shell:has(.gallery-library) .topbar-inner { gap: 6px; }
   .gallery-library .section-title { margin-bottom: 8px; }
   .gallery-library .section-title h2 { font-size: 21px; }
   .gallery-library .section-title p { font-size: 10px; }
@@ -279,7 +293,6 @@ html:has(.gallery-viewer[open]) { overflow: hidden; }
   .page-numbers button { height: 36px; width: 36px; }
   .gallery-tile { border-radius: 9px; }
   .gallery-wall .gallery-caption { display: none; }
-  .gallery-tile .gallery-count { top: 5px; right: 5px; font-size: 10px; padding: 3px 6px; }
   .viewer-bar, .viewer-tools { padding-inline: 12px; gap: 8px; }
 }
 /* A broken image uses its main button for retry. Keep the separate details

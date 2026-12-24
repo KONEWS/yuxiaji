@@ -5,6 +5,8 @@ import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
+import { collectionNumber, collectionQuery, collectionResults } from "../app/lib/collection-number.ts";
+// @ts-expect-error Node's test runner loads TypeScript directly.
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
@@ -101,6 +103,73 @@ test("collection pages clamp after filtering and handle empty and exact-size res
 function entry(id: number, fields: Partial<Anime>): Anime {
   return { id, title: String(id), jp: "", note: "", progress: 0, total: 0, status: "watching", kind: "coral", tags: [], ...fields };
 }
+
+test("cover numbers identify the saved record across libraries, independently of rank or external IDs", () => {
+  assert.equal(collectionNumber(42), "#42");
+  assert.equal(collectionNumber(42, "devices"), "#D42");
+  for (const id of [-Date.now(), 0, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(collectionNumber(id), "");
+  }
+  for (const view of ["acg", "devices"] as const) {
+    assert.deepEqual(collectionQuery("#42", view), { view: "acg", id: 42, text: "", exact: true });
+    assert.deepEqual(collectionQuery("#D42", view), { view: "devices", id: 42, text: "", exact: true });
+    assert.deepEqual(collectionQuery("42", view), { view, id: 42, text: "42", exact: false });
+  }
+  for (const input of [" ＃００４２ ", "编号：42", "收藏编号 #42", "id: 42"]) {
+    assert.deepEqual(collectionQuery(input, "acg"), { view: "acg", id: 42, text: "", exact: true });
+  }
+  for (const input of ["编号 D42", "＃ｄ００４２", "#D 42"]) {
+    assert.deepEqual(collectionQuery(input, "acg"), { view: "devices", id: 42, text: "", exact: true });
+  }
+  for (const input of ["", " #风景 ", "v42", "D4", "D4DJ", "86 -不存在的战区-", "4.2", "4 2", "#0", "-42", "#9007199254740993"]) {
+    assert.deepEqual(collectionQuery(input, "acg"), { view: "acg", id: undefined, text: input.trim().toLowerCase(), exact: false });
+  }
+});
+
+test("short number aliases keep matching titles and device models", () => {
+  const query = collectionQuery("NO.6", "acg");
+  const titles = [{ id: 6, title: "Other" }, { id: 16, title: "NO.6" }];
+  assert.equal(query.text, "no.6");
+  assert.deepEqual(collectionResults(titles, query, () => [titles[1]]), { items: titles, byNumber: true });
+  const device = collectionQuery("D850", "devices");
+  const models = [{ id: 12, name: "Nikon D850" }];
+  assert.equal(device.text, "d850");
+  assert.deepEqual(collectionResults(models, device, () => models), { items: models, byNumber: false });
+  assert.deepEqual(collectionResults(models, collectionQuery("#D850", "devices"), () => models), { items: [], byNumber: true });
+});
+
+test("all nine media types can be found by exact number outside the current filters and page", () => {
+  const types = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
+  const library = Array.from({ length: 65 }, (_, index) => entry(index + 1, { title: "Other", subjectId: 101 }));
+  const targets = types.map((mediaType, index) => entry(101 + index, {
+    mediaType, title: "Same title", status: "dropped", collection: "Other", subjectId: 42,
+    tags: ["hidden"], pixivPid: "101", images: mediaType === "visual" ? [{ url: "/one" }, { url: "/two" }] : [],
+  }));
+  library.push(...targets);
+  for (const target of targets) {
+    const query = collectionQuery(collectionNumber(target.id), "acg");
+    const results = collectionResults(library, query, () => assert.fail("an exact lookup must not depend on active filters"));
+    assert.deepEqual(results, { items: [target], byNumber: true });
+    assert.equal(collectionNumber(results.items[0].id), collectionNumber(target.id));
+  }
+  const gallery = galleryCollection([targets[7]], "cn");
+  assert.deepEqual(gallery.wall.map(photo => collectionNumber(photo.item.id)), ["#108", "#108"]);
+  assert.deepEqual(collectionResults(library, collectionQuery("#999", "acg"), () => library), { items: [], byNumber: true });
+});
+
+test("bare digits pin the exact hit once while keeping ordinary keyword results in their original order", () => {
+  const items = [entry(420, { title: "No match" }), entry(5, { title: "42" }), entry(42, { title: "Target" }), entry(8, { pixivPid: "1420" })];
+  const query = collectionQuery("42", "acg");
+  const scoped = [items[3], items[1]];
+  const expected = { items: [items[2], ...scoped], byNumber: true };
+  assert.deepEqual(collectionResults(items, query, () => scoped), expected);
+  assert.deepEqual(collectionResults(items, query, () => [...scoped, items[2]]), expected);
+  assert.deepEqual(collectionResults(items, collectionQuery("#42", "acg"), () => scoped), { items: [items[2]], byNumber: true });
+  assert.deepEqual(collectionResults(items, collectionQuery("1420", "acg"), () => [items[3]]), { items: [items[3]], byNumber: false });
+  assert.deepEqual(collectionResults(items, collectionQuery("", "acg"), () => scoped), { items: scoped, byNumber: false });
+  const devices = [{ id: 420 }, { id: 42 }];
+  assert.deepEqual(collectionResults(devices, collectionQuery("#D42", "acg"), () => []), { items: [devices[1]], byNumber: true });
+});
 
 test("music shelves page globally ranked groups, preserving totals and every track", () => {
   const songs = Array.from({ length: 135 }, (_, i) => entry(i, {
@@ -265,6 +334,20 @@ test("prefer one row per small set while allowing large sets to wrap", () => {
   assert.equal(rows[4], rows[6]);
   const album = gallerySizes(Array(60).fill(.75), 360, 7, Array(60).fill(1));
   assert.ok(album.every(tile => tile.width > 70));
+});
+
+test("narrow gallery rows leave space for numbers, group counts and selection", () => {
+  const ratios = [.45, .5, .45, 1.85, 1.1, 1, ...Array(12).fill(.4), 1, .7, 1.2, .8];
+  const groups = [98501, 98501, 98501, 98501, 98501, 113, ...Array(12).fill(112), 110, 108, 108, 108];
+  for (const width of [292, 362, 599.75]) {
+    const sizes = gallerySizes(ratios, width, 7, groups);
+    for (const [index, tile] of sizes.entries()) {
+      assert.ok(tile.width >= 68 && tile.height >= 88);
+      assert.ok(Math.abs(tile.width / tile.height - ratios[index]) < .001);
+    }
+    assert.ok(gallerySizes([.4], width, 7, [98501])[0].width >= 68);
+    assert.ok(gallerySizes([.4], width, 7, [1234567890])[0].width >= 94);
+  }
 });
 
 test("only first-party display URLs opt into wall previews", () => {
