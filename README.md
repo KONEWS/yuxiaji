@@ -89,6 +89,59 @@
 - Agent 画廊上传与 ChatGPT 音乐封面上传共用文件内容 SHA-256 查重，跨 Nova/Hikari/Codex/ChatGPT，且仅查询当前用户。重复响应带 `duplicate: true`、`skipped` 和 `warnings[].code: "duplicate_file"`，调用方必须向用户说明。当前条目已有相同图片时跳过重复保存；不同条目或独立上传仍按原目标保存并警告，不自动合并、删除或共用文件。源文件相同但改名也能识别；视觉相似、重新压缩后的不同文件不算精确重复。
 - 查重利用现有画廊 hash 与成功上传回执，并核对 R2 对象仍存在；不需要新增数据库迁移。缺失的画廊展示文件会恢复原地址并返回 `restored: true`，不误报跳过。历史无 hash/回执的图片、浏览器上传入口和 Hermes 网盘原图不在本次文件查重范围；网站不能检查外部网盘实际文件。检测发生在上传时，不增加页面轮询或自动刷新。
 
+## Hermes Agent Skill 开发规范
+
+以 Hermes 的 `yuexiaji-manager` 为例，“查月下集 `#42` 的进度”只读，“把 `#42` 的进度改到第 6 集”才写入。普通作品推荐不触发收藏操作。下载和原图归档交给下载 Skill。网站仓库维护 [Agent 接口](app/api/agent)，Skill 随 Hermes 单独维护。
+
+### 编写 Skill
+
+目录名与 Skill 名称保持一致。在 `SKILL.md` 开头用 YAML 说明能力和触发条件。下面以收藏管理为例。
+
+```yaml
+---
+name: yuexiaji-manager
+description: 用户明确要求查询或维护月下集收藏、画廊或存储关联时使用。普通作品推荐不触发收藏写入。
+---
+```
+
+- `SKILL.md` 正文列出触发与不触发的例子、必要输入、授权范围、停止条件和回报方式，链接到对应脚本和参考文档。
+- `scripts/` 放可独立测试的命令行脚本，统一处理参数校验、认证、请求、重试和回读，输出结构化结果。
+- `references/` 按需收录权限表、字段说明、错误处理和合成样例。接口变化时同步更新脚本、说明、版本和测试。
+
+### 从授权到回读
+
+1. **核对身份** 只向配置的月下集站点发送当前 Agent 的独立 Bearer Token。先用 `GET /api/agent` 核对 `agent`、`user`、`permissions` 和 `endpoints`，只调用任务所需接口。Hikari 不能删除、操作藏品或管理标签。权限不足就停止，不借用其他 Agent、浏览器会话或 MCP 授权。凭据不进仓库、日志或回复。
+2. **核对目标** 按站内 ID 读取详情并确认名称、类型。外部作品编号和上传的 `assetId` 不能代替站内 ID。目标有歧义时先确认，删除须有明确授权。只提交用户指定的改动，默认保留备注、评分和标签。画廊不传评分。只改文字时省略 `images`。
+3. **带版本更新** 修改媒体（含画廊和视频）或全量替换标签时，用对应媒体详情的 `revision` 作为 `expectedRevision`。更新藏品或存储关联时，`expectedUpdatedAt` 分别取藏品的 `updatedAtMs` 或该链接的 `updatedAt`。版本冲突时重新读取并核对差异，禁止自动换成最新版本覆盖。
+4. **审计与重试** 每次独立写入分配唯一的 `Idempotency-Key`，记录键、身份、目标 ID、操作和结果。超时先查 `GET /api/agent/operations?idempotencyKey=…`，按 `operation.nextAction` 等待、回读或用原键重发原请求。结果未明时禁止换键重建。核对后若需更改内容或版本，再用新键提交。
+5. **验证结果** 按目标 ID 重新读取，逐项核对改动。分开报告已完成、跳过、失败和待核对的操作。批量执行时保留每项进度，断点恢复前先核对未确认项。
+
+### 画廊上传与网盘归档
+
+上传前先向 `/api/agent/gallery/upload` 发 GET 请求，确认 405 响应的 `uploadModes` 包含 `prepared-v1`。每张图单独发一次 POST。按[上传协议](SELF_HOSTING.md#agent-画廊上传)用 multipart 表单提交 `uploadMode=prepared-v1`、`idempotencyKey`、原文件的 `sourceSha256` 和两份静态 WebP（`display`、`wallPreview`）。请求头与表单中的幂等键须一致。原图留在网盘，保留两份 WebP 的确切字节供同键重试。
+
+收到 200 或 201 后，核对 `ok: true`、`uploadMode`、`imageHash` 和 `thumbnailUrl`。其中 `imageHash` 必须与原图的 `sourceSha256` 一致。
+
+| 场景 | 回执核验 |
+| --- | --- |
+| 指定 `galleryId` 附图 | 核对 `galleryImage` 的 `subjectId`、`imageHash`、`thumbnail` 分别与目标编号、原图摘要、`thumbnailUrl` 一致。再用 `GET /api/agent/gallery?id=…` 在 `gallery.images` 中按 `galleryImage.id` 找到同一张图并复核这三项。指定封面时还要核对 `isCover`。 |
+| 明确返回 `assetId: null` | 仅接受目标画廊中已核实的同图。复用已有外链或站内图（备份恢复的 `backup-*`、浏览器生成的 UUIDv4）需为 200 且 `duplicate`、`skipped` 均为真。原位修复站内图需为 201 且 `duplicate`、`restored` 为真、`skipped` 为假。缺少字段或回读不匹配时停止并核对原操作。 |
+| 省略 `galleryId` 独立上传 | `assetId` 必须是正整数。此时尚未关联作品，不能报告已附图。 |
+| 收到 `duplicate_file` 警告 | 向用户说明重复。仅 `skipped: true` 表示跳过重复保存，`skipped: false` 表示已保存，`restored: true` 表示已在原地址修复。不要因重复警告或 `assetId` 为空就重传。 |
+
+网站上传回执不返回 `objectKey`。即使旧站或历史回执含此字段，Skill 也不能依赖或对外输出它。网盘内部使用的同名字段保持原样。
+
+Hermes 完成原图归档和完整校验后，按 [storage.v1](SELF_HOSTING.md#稳定接口) 向 `/api/agent/storage` 登记存储关联，再用 `GET /api/agent/storage?mediaId=…` 核对 `provider`、`operationKey`、`objectCount`、`totalBytes` 和 `manifestSha256`。登记超时先对账，不重复上传原图。`verified` 只表示归档校验通过，分享能否下载须单独验证。
+
+### 回归清单
+
+用合成数据和模拟服务覆盖以下场景，避免写入真实收藏。
+
+- 只读请求和无关请求不写入，越权操作被拒绝，日志与输出不含凭据。
+- 版本冲突、同键重放和断线恢复不会重复创建或覆盖用户原有字段。
+- 附图复用、原位修复、跨作品重复和独立上传均能正确报告结果，图片数量符合预期。
+- 归档登记超时后能按清单对账，重复登记不会新增同一条关联。
+
 ## 运行环境
 
 - Node.js `>=22.19.0 <23`，`.nvmrc` 与 GitHub Actions 均使用 `22.22.2`
