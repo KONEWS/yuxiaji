@@ -63,7 +63,7 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
   const asset = {
     assetId: version && /^\d+$/.test(version) ? Number(version) : null,
     ...(galleryId ? { galleryId } : {}),
-    thumbnailUrl, imageHash, objectKey: skipped ? "" : key,
+    thumbnailUrl, imageHash,
   };
   return {
     status: skipped ? 200 : 201,

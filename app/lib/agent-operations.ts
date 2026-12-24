@@ -72,6 +72,35 @@ function conditions(identity: OperationIdentity, key: string) {
 }
 
 type Operation = typeof agentOperations.$inferSelect;
+
+function replayResponse(operation: Operation) {
+  const init = { status: operation.statusCode, headers: responseHeaders(true) };
+  if (operation.resource !== "gallery_asset" || operation.action !== "upload") {
+    return new Response(operation.responseJson, init);
+  }
+
+  // Older gallery receipts stored the R2 key twice. Redact only these fields
+  // on the response copy, keeping the audit row and unrelated metadata intact.
+  const invalid = () => agentJson({
+    error: "历史上传回执损坏，请先核对原图片，不要换键重传",
+    code: "invalid_upload_receipt", retryable: false,
+  }, 409, { "x-idempotent-replay": "true" });
+  let receipt: unknown;
+  try {
+    receipt = JSON.parse(operation.responseJson);
+  } catch {
+    return invalid();
+  }
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return invalid();
+  if ("objectKey" in receipt) delete receipt.objectKey;
+  if ("asset" in receipt && receipt.asset != null) {
+    const asset = receipt.asset;
+    if (typeof asset !== "object" || Array.isArray(asset)) return invalid();
+    if ("objectKey" in asset) delete asset.objectKey;
+  }
+  return Response.json(receipt, init);
+}
+
 function pendingResponse(operation?: Operation): OperationResponse {
   const stale = operation && Date.now() - (operation.startedAt ?? operation.createdAt).getTime() >= STALE_AFTER_MS;
   return { kind: "pending", operationId: operation?.id, idempotencyKey: operation?.idempotencyKey, response: Response.json({
@@ -119,7 +148,7 @@ export async function reserveAgentOperation(identity: OperationIdentity, input: 
     if (claimed) return { kind: "reserved", id: claimed.id, idempotencyKey };
     return pendingResponse();
   }
-  return { kind: "replayed", operationId: existing.id, idempotencyKey, response: new Response(existing.responseJson, { status: existing.statusCode, headers: responseHeaders(true) }) };
+  return { kind: "replayed", operationId: existing.id, idempotencyKey, response: replayResponse(existing) };
 }
 
 /** Call retrySafe only when no persistent mutation has been attempted. */

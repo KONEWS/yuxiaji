@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import wrangler from "wrangler";
+import { assetVersion } from "../app/lib/asset-version.mjs";
 import { checkOperations } from "../scripts/operation-schema.mjs";
 
 const { unstable_splitSqlQuery: splitSqlQuery, unstable_dev } = wrangler;
@@ -224,7 +225,10 @@ function galleryUpload(source, key, galleryId, token, fileName) {
 async function postGalleryForm(form, token = "test-nova-token") {
   const request = new Request("http://localhost/api/agent/gallery/upload", { method: "POST", body: form });
   const response = await fetchLocal("/api/agent/gallery/upload", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": request.headers.get("content-type") }, body: await request.arrayBuffer() });
-  return { response, body: await response.json() };
+  const body = await response.json();
+  assert.equal(Object.hasOwn(body, "objectKey"), false, "gallery receipts omit objectKey");
+  assert.equal(Object.hasOwn(body.asset ?? {}, "objectKey"), false, "gallery receipts omit asset.objectKey");
+  return { response, body };
 }
 const webpBytes = new Uint8Array([0x52,0x49,0x46,0x46,12,0,0,0,0x57,0x45,0x42,0x50,0x56,0x50,0x38,0x20]);
 
@@ -235,6 +239,14 @@ const webp = bytes => new Blob([bytes], { type: "image/webp" });
 const transformCount = async () => (await (await fetchLocal("/__test/image-downloads")).json()).transforms;
 const assetList = async () => (await fetchLocal("/__test/assets")).json();
 const readAsset = async path => Buffer.from(await (await fetchLocal(path, { headers: { cookie: adminCookie } })).arrayBuffer());
+
+// Use the local URL's version verbatim, including backup IDs, browser UUIDs and leading zeros.
+function fixtureGalleryKey(thumbnailUrl) {
+  assert.match(thumbnailUrl, /^\/api\/media-assets\?/);
+  const version = assetVersion(new URL(thumbnailUrl, origin).searchParams.get("v"));
+  assert.ok(version);
+  return `media-assets/${createHash("sha256").update("mcp-test-owner").digest("hex")}/gallery/${version}`;
+}
 
 function preparedForm(key, galleryId, source = "prepared source") {
   const form = new FormData();
@@ -346,6 +358,9 @@ test("prepared gallery stores both WebPs verbatim and binds replay to both files
   const first = await postGalleryForm(form);
   assert.equal(first.response.status, 201);
   assert.equal(first.body.uploadMode, "prepared-v1");
+  assert.ok(Number.isSafeInteger(first.body.assetId) && first.body.assetId > 0);
+  assert.equal(first.body.asset.assetId, first.body.assetId);
+  assert.equal(first.body.asset.thumbnailUrl, first.body.thumbnailUrl);
   assert.equal(first.body.imageHash, form.get("sourceSha256"));
   assert.deepEqual(await readAsset(first.body.thumbnailUrl), displayBytes);
   assert.deepEqual(await readAsset(first.body.thumbnailUrl + "&preview=wall"), previewBytes);
@@ -358,6 +373,55 @@ test("prepared gallery stores both WebPs verbatim and binds replay to both files
     assert.equal((await postGalleryForm(changed)).body.code, "idempotency_conflict");
   }
   assert.equal(await transformCount(), count);
+});
+
+test("gallery replays hide only the two legacy R2 fields and leave hashed and pre-hash receipts intact", async () => {
+  const form = preparedForm("legacy-gallery-receipt", null, "archived gallery upload");
+  const first = await postGalleryForm(form);
+  assert.equal(first.response.status, 201);
+  const readAudit = () => query("SELECT * FROM agent_operations WHERE user_key=? AND agent='nova' AND idempotency_key=?",
+    ["mcp-test-owner", form.get("idempotencyKey")]);
+  const [original] = await readAudit();
+  assert.deepEqual(JSON.parse(original.response_json), first.body);
+  assert.ok(original.request_hash);
+  const expected = {
+    ...first.body,
+    metadata: { objectKey: "user-supplied metadata" },
+    asset: { ...first.body.asset, archive: { objectKey: "originals/keep.png" } },
+  };
+  const objectKey = fixtureGalleryKey(first.body.thumbnailUrl);
+  const stored = JSON.stringify({ ...expected, objectKey, asset: { ...expected.asset, objectKey } });
+  const keys = await assetList();
+  for (const hash of [original.request_hash, null]) {
+    await query("UPDATE agent_operations SET response_json=?, request_hash=? WHERE id=?", [stored, hash, original.id]);
+    const before = await readAudit();
+    assert.equal(before[0].request_hash, hash);
+    assert.equal(before[0].response_json, stored);
+    const replay = await postGalleryForm(form);
+    assert.equal(replay.response.status, 201);
+    assert.equal(replay.response.headers.get("x-idempotent-replay"), "true");
+    assert.equal(replay.response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(replay.body, expected);
+    assert.deepEqual(await readAudit(), before);
+    assert.deepEqual(await assetList(), keys);
+  }
+});
+
+test("a damaged historical gallery receipt cannot leak raw storage details or trigger another upload", async () => {
+  const form = preparedForm("damaged-gallery-receipt");
+  const damaged = '{"objectKey":"media-assets/private/gallery/123",';
+  await query(`INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+    VALUES ('mcp-test-owner','nova',?,'gallery_asset','upload',201,?,1)`, [form.get("idempotencyKey"), damaged]);
+  const keys = await assetList();
+  const { response, body } = await postGalleryForm(form);
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(body.code, "invalid_upload_receipt");
+  assert.equal(body.retryable, false);
+  assert.doesNotMatch(JSON.stringify(body), /objectKey|media-assets\/private/);
+  assert.deepEqual(await query("SELECT response_json FROM agent_operations WHERE idempotency_key=?", [form.get("idempotencyKey")]),
+    [{ response_json: damaged }]);
+  assert.deepEqual(await assetList(), keys);
 });
 
 test("same-gallery external duplicates keep their URL and can become the cover without storage writes", async () => {
@@ -387,7 +451,8 @@ test("same-gallery external duplicates keep their URL and can become the cover w
     assert.equal(body.thumbnailUrl, external);
     assert.equal(body.galleryImage.id, existing.id);
     assert.equal(body.assetId, null);
-    assert.equal(body.objectKey, "");
+    assert.equal(body.asset.assetId, null);
+    assert.equal(body.asset.thumbnailUrl, external);
     assert.equal(body.asset.contentType, "image/png");
   }
   assert.deepEqual(promoted.body.images.map(image => image.isCover), [false, true]);
@@ -398,6 +463,51 @@ test("same-gallery external duplicates keep their URL and can become the cover w
   assert.deepEqual(await assetList(), keys);
   assert.equal(await transformCount(), calls);
 });
+
+for (const [kind, version] of [
+  ["backup", `backup-${createHash("sha256").update(displayBytes).digest("hex")}-0123456789abcdef`],
+  ["browser", "6713e8ad-548a-4d61-a55d-5be702ad9fd1"],
+]) {
+  test(`a ${kind} gallery image is repaired and reused at its original URL without a numeric asset ID`, async () => {
+    const source = `${kind} original`;
+    const imageHash = createHash("sha256").update(source).digest("hex");
+    const thumbnail = `/api/media-assets?v=${version}`;
+    const created = await jsonRequest("/api/agent/media", {
+      type: "visual", title: `${kind} gallery`, idempotencyKey: `create-${kind}-gallery`,
+      images: [{ thumbnail, imageHash, mime: "image/webp" }],
+    }, { authorization: "Bearer test-nova-token" });
+    assert.equal(created.status, 201);
+    const { subject } = await created.json();
+    const key = fixtureGalleryKey(thumbnail);
+    const before = await assetList();
+    assert.ok(!before.includes(key) && !before.includes(key + ".wall-v1.webp"));
+    const repair = await galleryUpload(source, `repair-${kind}-image`, subject.id);
+    assert.equal(repair.response.status, 201);
+    assert.equal(repair.body.restored, true);
+    assert.equal(repair.body.skipped, false);
+    const repairedKeys = await assetList();
+    assert.deepEqual(repairedKeys, [...before, key, key + ".wall-v1.webp"].sort());
+    const reuse = await galleryUpload(source, `reuse-${kind}-image`, subject.id);
+    assert.equal(reuse.response.status, 200);
+    assert.equal(reuse.body.skipped, true);
+    for (const { body } of [repair, reuse]) {
+      assert.equal(body.duplicate, true);
+      assert.equal(body.warnings[0].code, "duplicate_file");
+      assert.equal(body.assetId, null);
+      assert.equal(body.asset.assetId, null);
+      assert.equal(body.thumbnailUrl, thumbnail);
+      assert.equal(body.asset.thumbnailUrl, thumbnail);
+      assert.equal(body.galleryImage.id, subject.images[0].id);
+      assert.equal(body.galleryImage.subjectId, subject.id);
+      assert.equal(body.galleryImage.imageHash, imageHash);
+      assert.equal(body.galleryImage.thumbnail, thumbnail);
+      assert.deepEqual(body.images, [body.galleryImage]);
+    }
+    assert.deepEqual(await assetList(), repairedKeys);
+    assert.deepEqual(await readAsset(thumbnail), displayBytes);
+    assert.deepEqual(await readAsset(thumbnail + "&preview=wall"), previewBytes);
+  });
+}
 
 test("an invalid local asset URL cannot be reused as an external duplicate", async () => {
   const form = preparedForm("invalid-local-upload", null, "invalid local asset");
@@ -421,7 +531,8 @@ test("prepared attachments fall back to display, repair missing assets and dedup
   assert.equal(first.response.status, 201);
   assert.equal(first.body.galleryImage.width, 8);
   assert.equal(first.body.galleryImage.height, 4);
-  const { objectKey, thumbnailUrl } = first.body;
+  const { thumbnailUrl } = first.body;
+  const objectKey = fixtureGalleryKey(thumbnailUrl);
   const keys = await assetList();
   await jsonRequest("/__test/delete-asset", { key: objectKey + ".wall-v1.webp" });
   const fallback = await fetchLocal("/__test/wall?key=" + encodeURIComponent(objectKey));
@@ -477,7 +588,7 @@ test("Nova, Hikari, Codex and ChatGPT share exact-file warnings while separate r
   assert.equal(first.body.duplicate, undefined);
   const transformsBefore = (await (await fetchLocal("/__test/image-downloads")).json()).transforms;
   const assetsBefore = await (await fetchLocal("/__test/assets")).json();
-  assert.ok(assetsBefore.includes(first.body.objectKey + ".wall-v1.webp"));
+  assert.ok(assetsBefore.includes(fixtureGalleryKey(first.body.thumbnailUrl) + ".wall-v1.webp"));
   for (const agent of ["hikari", "codex"]) {
     const duplicate = await galleryUpload(bytes, `gallery-repeat-${agent}`, gallery.id, `test-${agent}-token`, "renamed.webp");
     assert.equal(duplicate.response.status, 200);
@@ -516,7 +627,8 @@ test("standalone uploads warn across agents, ignore deleted objects and do not m
   const bytes = new Uint8Array([...webpBytes, 3]);
   const first = await galleryUpload(bytes, "standalone-first", null);
   assert.equal(first.response.status, 201);
-  assert.ok((await (await fetchLocal("/__test/assets")).json()).includes(first.body.objectKey + ".wall-v1.webp"));
+  const firstKey = fixtureGalleryKey(first.body.thumbnailUrl);
+  assert.ok((await assetList()).includes(firstKey + ".wall-v1.webp"));
   assert.equal(first.body.duplicate, undefined);
   const different = await galleryUpload(new Uint8Array([...webpBytes, 4]), "standalone-different", null);
   assert.equal(different.body.duplicate, undefined);
@@ -525,8 +637,8 @@ test("standalone uploads warn across agents, ignore deleted objects and do not m
   assert.equal(second.body.skipped, false);
   assert.equal(second.body.warnings[0].existingAssetId, first.body.assetId);
   assert.notEqual(first.body.thumbnailUrl, second.body.thumbnailUrl);
-  await jsonRequest("/__test/delete-asset", { key: first.body.objectKey });
-  await jsonRequest("/__test/delete-asset", { key: second.body.objectKey });
+  await jsonRequest("/__test/delete-asset", { key: firstKey });
+  await jsonRequest("/__test/delete-asset", { key: fixtureGalleryKey(second.body.thumbnailUrl) });
   const afterDeletion = await galleryUpload(bytes, "standalone-after-delete", null);
   assert.equal(afterDeletion.body.duplicate, undefined);
 });
@@ -551,10 +663,11 @@ test("a missing gallery object is repaired instead of returning a duplicate with
   const gallery = successful(await call("create_media", { type: "visual", title: "Missing image", idempotencyKey: "missing-gallery-create" })).media;
   const bytes = new Uint8Array([...webpBytes, 7]);
   const first = await galleryUpload(bytes, "missing-gallery-first", gallery.id);
-  const originalAssets = await (await fetchLocal("/__test/assets")).json();
-  assert.ok(originalAssets.includes(first.body.objectKey + ".wall-v1.webp"));
-  await jsonRequest("/__test/delete-asset", { key: first.body.objectKey + ".wall-v1.webp" });
-  await jsonRequest("/__test/delete-asset", { key: first.body.objectKey });
+  const originalAssets = await assetList();
+  const key = fixtureGalleryKey(first.body.thumbnailUrl);
+  assert.ok(originalAssets.includes(key + ".wall-v1.webp"));
+  await jsonRequest("/__test/delete-asset", { key: key + ".wall-v1.webp" });
+  await jsonRequest("/__test/delete-asset", { key });
   assert.equal((await fetchLocal(first.body.thumbnailUrl, { headers: { cookie: adminCookie } })).status, 404);
   const repaired = await galleryUpload(bytes, "missing-gallery-repair", gallery.id);
   assert.equal(repaired.body.duplicate, true);

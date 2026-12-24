@@ -69,7 +69,18 @@ async function post(worker, token, key, gallery, source, options = {}) {
     },
     body: await req.arrayBuffer(),
   });
-  return { status: response.status, replay: response.headers.get("x-idempotent-replay"), body: await response.json() };
+  const body = await response.json();
+  assert.equal(Object.hasOwn(body, "objectKey"), false);
+  assert.equal(Object.hasOwn(body.asset ?? {}, "objectKey"), false);
+  return { status: response.status, replay: response.headers.get("x-idempotent-replay"), body };
+}
+
+// Only for new, locally issued numeric uploads. External and restored images may have no asset ID.
+function uploadedPairKey(owner, body) {
+  assert.ok(Number.isSafeInteger(body.assetId) && body.assetId > 0);
+  assert.equal(body.thumbnailUrl, "/api/media-assets?v=" + body.assetId);
+  assert.equal(body.asset.thumbnailUrl, body.thumbnailUrl);
+  return "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/" + body.assetId;
 }
 
 async function isolatedWorker(t, overrides = {}) {
@@ -178,7 +189,7 @@ test("compiled Worker accepts both agents' prepared uploads without Images and k
   assert.equal(second.body.skipped, true);
   assert.equal(second.body.thumbnailUrl, first.body.thumbnailUrl);
   const r2 = await worker.getR2Bucket("BUCKET");
-  const key = first.body.objectKey;
+  const key = uploadedPairKey(owner, first.body);
   const primary = await r2.get(key);
   assert.equal(primary.customMetadata.wallPreview, "provided");
   assert.deepEqual(Buffer.from(await primary.arrayBuffer()), display);
@@ -441,7 +452,8 @@ test("gallery replacement requires the version of the returned list and keeps bo
   assert.equal(current.revision, (await api("/api/media?id=" + id)).body.subjects[0].revision);
   const r2 = await worker.getR2Bucket("BUCKET");
   for (const item of [first, second]) {
-    for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await r2.head(item.body.objectKey + suffix));
+    const key = uploadedPairKey(fixture.owner, item.body);
+    for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await r2.head(key + suffix));
   }
   const ok = await api(path, "PATCH", { subjectId: id, images: current.images.reverse(), expectedRevision: current.revision });
   assert.equal(ok.status, 200);
@@ -574,6 +586,38 @@ function agentApi({ worker, nova }, token = nova) {
     return { status: res.status, body: await res.json() };
   };
 }
+
+test("compiled Worker keeps upload storage keys out of replay and status without altering other receipts", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, worker, owner, nova, hikari } = fixture;
+  const api = agentApi(fixture);
+  const create = { title: "Receipt isolation", type: "visual" };
+  const created = await api("media", "POST", create, "create-gallery");
+  assert.equal(created.status, 201);
+  const id = created.body.subject.id;
+  const upload = () => post(worker, nova, "attach-gallery", id, "b".repeat(64));
+  const first = await upload();
+  assert.equal(first.status, 201);
+  const objectKey = uploadedPairKey(owner, first.body);
+  const legacy = { ...first.body, objectKey, asset: { ...first.body.asset, objectKey } };
+  const saved = db.prepare("UPDATE agent_operations SET response_json=? WHERE user_key=? AND agent='nova' AND idempotency_key=?");
+  await saved.bind(JSON.stringify(legacy), owner, "attach-gallery").run();
+  const path = "operations?idempotencyKey=attach-gallery";
+  const status = await api(path);
+  assert.equal(status.status, 200);
+  assert.equal(status.body.operation.state, "succeeded");
+  assert.equal(status.body.operation.nextAction, "replay_same_request");
+  assert.doesNotMatch(JSON.stringify(status.body), /objectKey|media-assets\/|responseJson|response_json/);
+  assert.equal((await agentApi(fixture, hikari)(path)).status, 404);
+  const replay = await upload();
+  assert.equal(replay.replay, "true");
+  assert.equal(replay.status, 201);
+  assert.deepEqual(replay.body, first.body);
+  assert.deepEqual(await api(path), status);
+  const unrelated = { ...created.body, metadata: { objectKey: "user field" } };
+  await saved.bind(JSON.stringify(unrelated), owner, "create-gallery").run();
+  assert.deepEqual((await api("media", "POST", create, "create-gallery")).body, unrelated);
+});
 
 test("tag replacement checks supplied media revision, including concurrent writes and replay", async t => {
   const fixture = await isolatedWorker(t);
@@ -825,7 +869,8 @@ for (const path of ["media", "gallery"]) {
     }
     const bucket = await worker.getR2Bucket("BUCKET");
     for (const item of [first, second]) {
-      for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await bucket.head(item.body.objectKey + suffix));
+      const key = uploadedPairKey(fixture.owner, item.body);
+      for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await bucket.head(key + suffix));
     }
     const urls = current.images.map(image => image.thumbnail).reverse();
     assert.equal((await api(path, "PATCH", { id, images: urls })).status, 409);
