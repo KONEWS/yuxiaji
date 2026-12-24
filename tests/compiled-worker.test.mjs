@@ -686,3 +686,32 @@ test("lost creation and follow-up responses require a fresh device read before r
   const rows = (await fixture.db.prepare("SELECT id,name,review,rating,tags FROM user_devices").all()).results;
   assert.deepEqual(rows, [{ id: before.id, name: "Initial", review: "memo", rating: 8, tags: JSON.stringify(draft.tags) }]);
 });
+
+test("device recovery compares persisted values and can shorten a long review after two lost responses", async t => {
+  const { DeviceDraftWriter } = await import("../app/lib/client-save-state.ts");
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const writer = new DeviceDraftWriter();
+  const draft = { name: "Original", category: "audio", subCategory: "", status: "active", tags: ["Project Sekai"], review: "memo", rating: 8 };
+  const attempted = { ...draft, review: "长".repeat(2010), subCategory: "a".repeat(38), coverZoom: 600, price: 32.456 };
+  const calls = [];
+  const write = async payload => {
+    calls.push(payload);
+    const result = await api("/api/devices", "POST", payload);
+    assert.equal(result.status, 200);
+    if (calls.length === 1 || calls.length === 3) throw new Error("lost");
+    return result.body;
+  };
+  const read = async id => (await api("/api/devices")).body.devices.find(device => device.id === id);
+  await assert.rejects(writer.save(draft, write, read), /lost/);
+  await assert.rejects(writer.save(attempted, write, read), /lost/);
+  const saved = await writer.save({ ...attempted, review: "保留草稿" }, write, read);
+  assert.deepEqual(Object.keys(calls[3]).sort(), ["expectedUpdatedAt", "id", "review"]);
+  assert.equal(saved.id, calls[2].id);
+  assert.equal(saved.review, "保留草稿");
+  assert.equal(saved.coverZoom, 500);
+  assert.equal(saved.price, 32.46);
+  assert.equal(saved.subCategory.length, 30);
+  assert.deepEqual(saved.tags, draft.tags);
+  assert.equal(saved.rating, 8);
+});

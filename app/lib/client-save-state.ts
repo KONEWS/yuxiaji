@@ -1,3 +1,5 @@
+// @ts-expect-error Node loads the source TypeScript directly.
+import { deviceWriteFields } from "./device-fields.ts";
 import type { DevicePayload, DeviceWritePayload, SavedDevice } from "./client-api";
 
 /** Build a patch without resending untouched fields from an old browser view. */
@@ -90,7 +92,11 @@ export class DeviceDraftWriter {
       const advanced = latest !== previous;
       const attempted = this.pending && changedFields(this.pending, payload);
       if (advanced && (latest < previous || !attempted)) throw new Error("藏品已变更，请重新读取后保存。");
-      const expected = { ...this.confirmed, ...(advanced ? attempted : {}), updatedAt: current.updatedAt };
+      // Mirror the API's field limits and rounding only for the submitted patch.
+      const persisted = advanced && this.pending && attempted
+        ? Object.fromEntries(Object.entries(deviceWriteFields(this.pending)).filter(([key]) => Object.hasOwn(attempted, key)))
+        : {};
+      const expected = { ...this.confirmed, ...persisted, updatedAt: current.updatedAt };
       if (Object.keys(changedFields(expected, current)).length) throw new Error("藏品已变更，请重新读取后保存。");
       if (advanced && this.pending) {
         // A completed replacement may already have retired the old object.
