@@ -12,9 +12,22 @@ const devices = "device-assets/" + encodeURIComponent(user) + "/";
 const live = new Set();
 const counts = { references: 0, restored: 0, invalid: 0, objects: 0, candidates: 0, missing: 0 };
 const queries = [
-  "SELECT image,thumbnail,metadata FROM user_subjects",
-  "SELECT thumbnail FROM user_subject_images", "SELECT cover_image,receipt_image FROM user_devices",
+  "SELECT image,thumbnail,metadata,note FROM user_subjects",
+  "SELECT thumbnail FROM user_subject_images",
+  "SELECT cover_image,receipt_image,review FROM user_devices",
+  "SELECT url,path,note FROM media_storage_links",
 ];
+function recordReference(value) {
+  const url = new URL(value, "https://local.invalid");
+  const version = assetVersion(url.searchParams.get("v"));
+  const purpose = url.searchParams.get("purpose") || "receipt";
+  const prefix = url.pathname === "/api/media-assets" ? media :
+    url.pathname === "/api/device-assets" && ["cover", "receipt"].includes(purpose) ? devices + purpose + "/" : null;
+  if (!prefix || !version) { counts.invalid++; return; }
+  live.add(prefix + version);
+  counts.references++;
+  if (url.searchParams.has("ref")) counts.restored++;
+}
 for (const query of queries) for (const row of db.prepare(query + " WHERE user_key=?").iterate(user)) {
   for (const [field, raw] of Object.entries(row)) {
     let value = raw;
@@ -28,16 +41,13 @@ for (const query of queries) for (const row of db.prepare(query + " WHERE user_k
     }
     if (value == null) continue;
     if (typeof value !== "string") { counts.invalid++; continue; }
-    if (!value.trim().startsWith("/api/")) continue;
-    const url = new URL(value.trim(), "https://local.invalid");
-    const version = assetVersion(url.searchParams.get("v"));
-    const purpose = url.searchParams.get("purpose") || "receipt";
-    const prefix = url.pathname === "/api/media-assets" ? media :
-      url.pathname === "/api/device-assets" && ["cover", "receipt"].includes(purpose) ? devices + purpose + "/" : null;
-    if (!prefix || !version) { counts.invalid++; continue; }
-    live.add(prefix + version);
-    counts.references++;
-    if (url.searchParams.has("ref")) counts.restored++;
+    if (["note", "review", "url", "path"].includes(field)) {
+      // Notes may embed several links in prose or Markdown. Count even a
+      // possible local reference conservatively, without fetching the URL.
+      for (const [link] of value.matchAll(/\/api\/(?:media|device)-assets\b(?:\?[A-Za-z0-9_%&=+.-]*)?/g)) {
+        recordReference(link.replace(/\.+$/, ""));
+      }
+    } else if (value.trim().startsWith("/api/")) recordReference(value.trim());
   }
 }
 db.close();
@@ -59,4 +69,10 @@ for (const key of keys) {
 for (const key of live) if (!keys.has(key)) counts.missing++;
 // Unknown live references make the candidate count unsafe to interpret.
 if (counts.invalid) counts.candidates = null;
+// Require at least one real, referenced object common to both snapshots.
+// An empty intersection cannot distinguish a clean bucket from a wrong user.
+if (counts.missing === live.size) {
+  counts.candidates = null;
+  counts.warning = "未找到数据库和对象清单共有的本站图片，请核对用户域及两份离线副本";
+}
 console.log(JSON.stringify(counts));

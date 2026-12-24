@@ -14,7 +14,7 @@
 
 Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证与权限检查 → 幂等审计 → 媒体、设备和图片存储。
 
-- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.4、Drizzle ORM 0.45.2 和 Wrangler 4.176.0。Node 最低版本为 22.19.0，CI 使用 22.22.2。
+- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.4、Drizzle ORM 0.45.2 和 Wrangler 4.176.0。Node 限定为 `>=22.19.0 <23`，`.nvmrc` 与 CI 使用 22.22.2。
 - 开发和构建均通过 Vite 加载 Vinext 与 Cloudflare 插件。`scripts/build-verified.mjs` 使用当前 Node 运行本地 Vite，保持临时文件和工具缓存位于项目内。
 - `vite.config.ts` 将 Vinext 与 Cloudflare Vite plugin 组合，并把开发 Worker 入口指定为 `worker/index.ts`。
 - `worker/index.ts` 保留登录、强制改密、CSRF 和 Agent 路径隔离。`worker/gallery-request.ts` 对声明长度和实收字节执行相同的 21 MiB 限制。`worker/response-headers.ts` 负责安全响应头及 MCP 的专用响应头边界。
@@ -114,7 +114,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 认证实现：`app/lib/agent-auth.ts`。标准头 `Authorization: Bearer <token>`；当前还兼容 `X-Agent-Token`。Worker 对 `/api/agent` 与 `/api/agent/*` 绕过浏览器 Session 分支，再由各 Agent 路由检查 Token。
 
-Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX_TOKEN`，实际读取 Worker 运行时 env。缺少/错误 Token 返回 401；权限不足返回 403。
+Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX_TOKEN`，实际读取 Worker 运行时 env。缺少或错误 Token 返回 401，权限不足返回 403。Worker 在 Agent 路由执行前按边缘 IP 原子预留验证次数。每个 IP 在 15 分钟内最多同时占用 10 次，401 保留计数，其他结果只释放本次预留。达到上限返回 429 和 Retry-After，预留服务异常返回 503。MCP、浏览器和 OpenList 独立鉴权。
 
 - Nova：媒体/画廊/视频/存储的读、创建、更新、删除；设备完整权限；标签管理；Bangumi 同步。
 - Hikari：媒体/画廊/视频/存储的读、创建、更新；标签只读；Bangumi 同步。没有删除权限、设备权限或标签管理权限。

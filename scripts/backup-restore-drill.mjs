@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -21,6 +21,7 @@ export async function runBackupRestoreDrill(files) {
     persist: false, local: true, logLevel: "error",
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, showInteractiveDevSession: false, testMode: true, watch: false },
   });
+  const currentPassword = randomUUID();
   let cookie;
   const fetchLocal = (path, init = {}) => worker.fetch(path, {
     ...init, headers: { ...(cookie ? { cookie } : {}), ...init.headers },
@@ -38,7 +39,7 @@ export async function runBackupRestoreDrill(files) {
       await json("/__test/sql", wrangler.unstable_splitSqlQuery(source));
     }
     if ((await fetchLocal(archivesPath)).status !== 401) throw new Error("隔离演练的备份接口未拒绝匿名访问");
-    const setup = await fetchLocal("/__test/setup", { method: "POST" });
+    const setup = await fetchLocal("/__test/setup", { method: "POST", body: currentPassword });
     cookie = setup.headers.get("set-cookie")?.split(";")[0];
     if (!setup.ok || !cookie) throw new Error("无法建立本地演练会话");
 
@@ -56,7 +57,7 @@ export async function runBackupRestoreDrill(files) {
     if (upload.backup.status !== "complete") throw new Error("导入的备份尚未完整");
     const { expectedFingerprint } = await json(archivePath, { action: "preview", id });
     const restore = { action: "restore", id, expectedFingerprint, confirmed: true };
-    let result = await json(archivePath, restore);
+    let result = await json(archivePath, { ...restore, currentPassword });
     if (!result.needsPreparation || !result.preRestoreBackupId) throw new Error("恢复前快照未建立");
     restore.preRestoreBackupId = result.preRestoreBackupId;
     if (result.backup.status !== "complete") {
@@ -64,7 +65,7 @@ export async function runBackupRestoreDrill(files) {
       if (safety.backup.status !== "complete") throw new Error("空白演练站点的恢复前快照未完成");
     }
     for (let attempt = 0; attempt < Math.ceil(manifest.assets.length / 8) + 2; attempt++) {
-      result = await json(archivePath, restore);
+      result = await json(archivePath, { ...restore, grant: result.grant });
       if (!result.needsMore) break;
     }
     if (!result.restored) throw new Error("备份恢复未完成");

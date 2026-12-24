@@ -1,6 +1,6 @@
 // Local only. Give each test a new browser profile, D1, R2 and simulated session.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { extname, join, resolve, sep } from "node:path";
@@ -515,6 +515,40 @@ screens("reload and Forward select the right work and Back aborts delayed reads"
   assert.equal(await page.evaluate(() => history.state?.libraryDetail), undefined);
 });
 
+screens("changing a rating on the second page keeps that page after reordering", async ({ db, page, shot }) => {
+  await page.goto("/?media=anime&status=all&sort=personal&page=2");
+  const pager = page.locator(".collection-pagination:visible").first();
+  await pager.getByText(/第 2\/2 页/).waitFor();
+  await page.locator(".anime-card").first().getByRole("button", { name: /详情/ }).first().click();
+  const detail = page.getByRole("dialog").filter({ has: page.locator("#detail-title") });
+  await detail.locator('.rating-stars button[aria-label^="10分"]').click();
+  await action(detail, "保存修改").click();
+  await detail.waitFor({ state: "hidden" });
+  await page.waitForLoadState("networkidle");
+  assert.equal(new URL(page.url()).searchParams.get("page"), "2");
+  assert.match(await pager.innerText(), /第 2\/2 页/);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM user_subjects WHERE score=10").first()).n, 1);
+  await pager.scrollIntoViewIfNeeded();
+  await shot("page-after-edit");
+}, 65);
+
+screens("avatar upload failure announces local fallback and keeps the saved avatar", async ({ db, page, shot }) => {
+  const saved = "/api/avatar?v=123";
+  await db.prepare("INSERT INTO user_state(user_key,anime_json,avatar_image,updated_at) VALUES(?,'[]',?,1)")
+    .bind(owner, saved).run();
+  await page.route("**/api/avatar?*", route => route.fulfill({ path: "public/favicon-32.png", contentType: "image/png" }));
+  await page.route("**/api/avatar", route => route.fulfill({ status: 503, json: { error: "模拟上传失败" } }));
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.locator(".preferences-profile input[type=file]").setInputFiles("public/favicon-192.png");
+  const toast = page.getByText("头像上传失败，仅在此浏览器显示", { exact: true }).first();
+  await toast.waitFor();
+  await shot("avatar-local");
+  await toast.waitFor({ state: "hidden" });
+  assert.ok(await page.evaluate(() => localStorage.getItem("yuexiaji:avatar")?.startsWith("data:image/")));
+  assert.equal((await db.prepare("SELECT avatar_image FROM user_state WHERE user_key=?").bind(owner).first()).avatar_image, saved);
+});
+
 screens("restored pagination remains interactive and does not cross library boundaries", async ({ db, page, shot }) => {
   await db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65) " +
     "INSERT INTO user_devices(user_key,name,category,updated_at) SELECT ?,'模拟设备 ' || i,'audio',i FROM n").bind(owner).run();
@@ -768,6 +802,33 @@ screens("number lookup keeps the underlying scope, history and keyword grouping"
   assert.equal(writes.length, 0);
 });
 
+screens("a ZIP download verifies the account before submitting the scoped grant", async ({ db, page, shot }) => {
+  const password = randomUUID();
+  const salt = randomBytes(16);
+  const hash = pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url");
+  await db.prepare("UPDATE admin_account SET password_hash=? WHERE id=1")
+    .bind(["pbkdf2-sha256", 100000, salt.toString("base64url"), hash].join("$")).run();
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据备份", { exact: true }).first().click();
+  const backups = page.locator(".backup-panel");
+  await action(backups, "创建完整备份").click();
+  const button = action(backups, "下载 ZIP");
+  const prompt = page.locator(".sensitive-dialog");
+  await button.click();
+  await prompt.waitFor();
+  await shot("backup-password");
+  await page.keyboard.press("Escape");
+  await prompt.waitFor({ state: "hidden" });
+  assert.ok(await button.evaluate(el => document.activeElement === el));
+  await button.click();
+  await prompt.getByLabel("当前密码").fill(password);
+  const [download] = await Promise.all([page.waitForEvent("download"), action(prompt, "验证并继续").click()]);
+  assert.ok(!download.url().includes("grant") && !download.url().includes(password));
+  assert.equal(readFileSync(await download.path()).subarray(0, 2).toString(), "PK");
+  assert.ok(await backups.isVisible());
+});
+
 screens("archive preview requires confirmation and cancellation keeps the library intact", async ({ db, page, control, shot }) => {
   const actions = [];
   control.before = ({ path, method, req }) => {
@@ -788,6 +849,9 @@ screens("archive preview requires confirmation and cancellation keeps the librar
   await shot("restore-preview");
   await preview.getByRole("checkbox").check();
   assert.equal(await confirm.isEnabled(), true);
+  await confirm.click();
+  await action(page.locator(".sensitive-dialog"), "取消").click();
+  assert.ok(await preview.isVisible());
   await action(preview, "取消").click();
   await preview.waitFor({ state: "hidden" });
   await action(backups, "预览恢复").click();
@@ -876,7 +940,15 @@ screens("metadata refresh respects field preferences and keeps media ids and not
   assert.deepEqual(row, { title: "晴空列车", note: "模拟备注 1", global_score: 7.3 });
 });
 
-screens("integration credentials stay in their own form and account requests", async ({ page, control, requests, writes, shot }) => {
+screens("integration credentials stay in their own form and account requests", async ({ db, page, control, requests, writes, shot }) => {
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1").run();
+  const password = randomUUID();
+  const prompt = page.locator(".sensitive-dialog");
+  const verify = async () => {
+    await prompt.getByLabel("当前密码").fill(password);
+    await prompt.getByLabel("TOTP 验证码").fill("123456");
+    await action(prompt, "验证并继续").click();
+  };
   const draftA = "fixture-" + randomUUID();
   const draftB = "fixture-" + randomUUID();
   const accountPath = "/api/bangumi/account";
@@ -889,6 +961,11 @@ screens("integration credentials stay in their own form and account requests", a
     const body = req.postData() || "";
     if (body.includes(draftA)) assert.equal(path, accountPath);
     if (body.includes(draftB)) assert.equal(path, schedulePath);
+    if (body.includes(password)) assert.ok(path === accountPath || path === schedulePath);
+    if (method === "POST" && (path === accountPath || path === schedulePath)) {
+      assert.ok(req.postDataJSON().currentPassword === password);
+      assert.equal(req.postDataJSON().totpCode, "123456");
+    }
     if (path === "/api/health") return respond({ services: [{ id: "anilist", ok: true, latency: 9 }] });
     if (path === accountPath) {
       if (method === "POST") {
@@ -924,10 +1001,14 @@ screens("integration credentials stay in their own form and account requests", a
     return storage.includes(a) || storage.includes(b);
   }, [draftA, draftB]), false);
   await action(accountCard, "保存并绑定").click();
+  await prompt.waitFor();
+  await shot("integration-verify");
+  await verify();
   await accountCard.getByText("已绑定", { exact: true }).waitFor();
   assert.equal((await tokenA.inputValue()).length, 0);
   assert.equal(await tokenB.inputValue() === draftB, true);
   await action(scheduleCard, "保存并连接").click();
+  await verify();
   await scheduleCard.getByText("已连接", { exact: true }).waitFor();
   assert.equal((await tokenB.inputValue()).length, 0);
   assert.deepEqual(calls, ["account", "schedule"]);

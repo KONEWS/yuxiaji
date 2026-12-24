@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ActionButton } from "../tracker/ui";
 import type { useBackupPanel } from "./use-backup-panel";
 
@@ -14,6 +15,11 @@ export function ArchiveSettingsForm({
   uploadArchive,
   configureArchives,
 }: ReturnType<typeof useBackupPanel>["archiveSettings"]) {
+  const notice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (isError) notice.current?.scrollIntoView({ block: "nearest" });
+  }, [isError, message]);
+
   return (
     <>
       <div className="backup-section backup-primary-section">
@@ -60,6 +66,7 @@ export function ArchiveSettingsForm({
 
       {message && (
         <p
+          ref={notice}
           className="backup-notice backup-operation-message"
           data-tone={isError ? "error" : busy ? "progress" : "success"}
           role="status"

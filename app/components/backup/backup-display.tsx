@@ -51,10 +51,12 @@ export function BackupDownloads({
   backup,
   busy,
   onRefresh,
+  downloadArchive,
 }: {
   backup: ArchiveSummary;
   busy: boolean;
   onRefresh: () => void;
+  downloadArchive: (backup: ArchiveSummary, href: string) => void;
 }) {
   const links = archiveDownloadLinks(backup);
   if (!links.length)
@@ -66,9 +68,9 @@ export function BackupDownloads({
   return (
     <>
       {links.map((link) => (
-        <a className="yuehua-button" data-variant="neutral" key={link.part} href={link.href} download>
+        <ActionButton key={link.part} disabled={busy} onClick={() => downloadArchive(backup, link.href)}>
           {link.label}
-        </a>
+        </ActionButton>
       ))}
     </>
   );

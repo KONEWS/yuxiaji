@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { request as httpRequest } from "node:http";
-import { unstable_dev } from "wrangler";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getPlatformProxy, unstable_dev, unstable_splitSqlQuery } from "wrangler";
 
 let worker;
+let localState;
 
 function isTransientFetchError(error) {
   // Only the request itself failing is retried: a timeout abort, a reset
@@ -66,11 +70,21 @@ async function uploadRequest(form) {
 }
 
 before(async () => {
+  // Agent authentication reserves an attempt even for anonymous requests.
+  // Seed the real log schema in an isolated local D1 shared with this HTTP server.
+  localState = mkdtempSync(join(tmpdir(), "yuexiaji-http-"));
+  const proxy = await getPlatformProxy({
+    configPath: "wrangler.jsonc", remoteBindings: false, persist: { path: join(localState, "v3") },
+  });
+  try {
+    const statements = unstable_splitSqlQuery(readFileSync("drizzle/0014_admin_auth.sql", "utf8"));
+    await proxy.env.DB.batch(statements.map(query => proxy.env.DB.prepare(query)));
+  } finally { await proxy.dispose(); }
   worker = await unstable_dev("dist/server/index.js", {
     config: "wrangler.jsonc",
     envFiles: ["tests/fixtures/.env.test"],
     local: true,
-    persist: false,
+    persistTo: localState,
     logLevel: "error",
     experimental: {
       disableExperimentalWarning: true,
@@ -84,6 +98,7 @@ before(async () => {
 
 after(async () => {
   await worker?.stop();
+  if (localState) rmSync(localState, { recursive: true, force: true, maxRetries: 3 });
 });
 
 test("renders the login page in the Cloudflare Worker runtime", async () => {

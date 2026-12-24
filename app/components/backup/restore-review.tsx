@@ -12,6 +12,7 @@ export function RestoreReview({
   preRestoreBackupId,
   busy,
   refreshHistory,
+  downloadArchive,
   restoreArchive,
   beforeRestore,
 }: ReturnType<typeof useBackupPanel>["recovery"]) {
@@ -78,7 +79,7 @@ export function RestoreReview({
               {beforeRestore.downloadParts > 1 && (
                 <p>恢复前备份共 {beforeRestore.downloadParts} 个分包，请全部保存。</p>
               )}
-              <BackupDownloads backup={beforeRestore} busy={busy} onRefresh={refreshHistory} />
+              <BackupDownloads backup={beforeRestore} busy={busy} onRefresh={refreshHistory} downloadArchive={downloadArchive} />
             </div>
           )}
           {!beforeRestore && (

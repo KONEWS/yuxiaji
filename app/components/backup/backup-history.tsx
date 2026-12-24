@@ -11,6 +11,7 @@ export function BackupHistory({
   setShowAll,
   busy,
   refreshHistory,
+  downloadArchive,
   resumeArchive,
   previewRestore,
   visibleBackups,
@@ -69,7 +70,7 @@ export function BackupHistory({
               >
                 {backup.status === "complete" && (
                   <>
-                    <BackupDownloads backup={backup} busy={busy} onRefresh={refreshHistory} />
+                    <BackupDownloads backup={backup} busy={busy} onRefresh={refreshHistory} downloadArchive={downloadArchive} />
                     <ActionButton disabled={busy} onClick={() => previewRestore(backup)}>
                       预览恢复
                     </ActionButton>

@@ -169,6 +169,7 @@ const DeviceCard = memo(function DeviceCard({
 });
 
 type DeviceLibraryProps = {
+  pageSignature: string;
   ready: boolean;
   searching: boolean;
   numberSearch?: NumberSearch;
@@ -204,7 +205,7 @@ export function DeviceLibrary(props: DeviceLibraryProps) {
     range: pageRange,
     total: pageTotal,
     go: goPage,
-  } = useCollectionPage(props.visibleDevices, "", undefined, props.ready && !props.numberSearch && "devices");
+  } = useCollectionPage(props.visibleDevices, props.pageSignature, undefined, props.ready && !props.numberSearch && "devices");
   return (
     <section className="device-library">
       <div className="section-title">

@@ -4,6 +4,7 @@ import type { SyncField, SyncProvider, SyncSettings } from "../../lib/constants"
 import { ClientApiError } from "../../lib/client/http";
 import type { SettingsNavigation, SettingsPage } from "../tracker/settings-frame";
 import { requestAccount } from "../../lib/client/account";
+import { useSensitiveDialog } from "./sensitive-dialog";
 import { useIntegrations } from "./use-integrations";
 
 type Security = {
@@ -118,10 +119,12 @@ export function useSecurityPanel({
     };
   }, [loadAttempt, receiveSecurity]);
 
+  const { prompt, requestProof } = useSensitiveDialog();
   const integrations = useIntegrations(
     tab === "integrations" && ready && !data.account.mustChangePassword,
     draft,
     setBusy,
+    requestProof,
   );
 
   useEffect(() => {
@@ -264,6 +267,8 @@ export function useSecurityPanel({
     canClose,
     logout,
     page,
+    prompt,
+    requestProof,
     credentials: {
       passwords,
       setPasswords,

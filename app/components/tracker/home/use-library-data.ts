@@ -88,24 +88,24 @@ export function useLibraryData(setToast: Notify) {
       });
 
     void reads
-      .preferences((saved, confirmed) => {
-        applyState(saved);
-        if (confirmed) {
-          setPreferencesReady(true);
-          setPreferencesError("");
-        }
+      .preferences(applyState, () => {
+        setPreferencesReady(true);
+        setPreferencesError("");
       })
       .catch(() => {
         if (!signal.aborted) setPreferencesError("偏好设置读取失败，已暂停自动保存，请重新读取后再修改设置。");
       });
     void reads
-      .media((loaded, confirmed) => {
-        queue.load(loaded, confirmed);
-        setAnime(loaded);
-        if (confirmed) {
+      .media(
+        (loaded, confirmed) => {
+          if (!confirmed) queue.load(loaded, false);
+          setAnime(loaded);
+        },
+        (loaded) => {
+          queue.load(loaded, true);
           setMediaLoadError("");
-        }
-      })
+        },
+      )
       .catch(() => {
         if (!signal.aborted) setMediaLoadError("收藏读取失败，当前显示的缓存可能不是最新内容，请重新加载后编辑。");
       })
@@ -113,13 +113,10 @@ export function useLibraryData(setToast: Notify) {
         if (!signal.aborted) setStateLoaded(true);
       });
     void reads
-      .devices((loaded, confirmed) => {
+      .devices(setDevices, (loaded) => {
         loadedDevices.current = loaded;
-        setDevices(loaded);
-        if (confirmed) {
-          setDevicesPersistable(true);
-          setDeviceLoadError("");
-        }
+        setDevicesPersistable(true);
+        setDeviceLoadError("");
       })
       .catch(() => {
         if (!signal.aborted) {
