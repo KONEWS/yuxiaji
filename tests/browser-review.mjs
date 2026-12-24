@@ -1325,3 +1325,23 @@ test("narrow dark details wrap long fields and expose every tag without editing"
   await drawer.waitFor({ state: "hidden" });
   assert.deepEqual(writes, []);
 });
+
+screens("delete consent describes administrator-only recovery without granting access", async ({ page, worker, db, shot }) => {
+  const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const registered = await worker.dispatchFetch(origin + "/api/mcp/oauth/register", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "月下集本地验证", redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
+  });
+  assert.equal(registered.status, 201);
+  const client = await registered.json();
+  const params = new URLSearchParams({
+    client_id: client.client_id, redirect_uri: redirect, response_type: "code", resource: origin + "/mcp",
+    scope: "content:read content:write content:delete", state: "fixture",
+    code_challenge_method: "S256", code_challenge: randomBytes(32).toString("base64url"),
+  });
+  await page.goto("/connect/chatgpt?" + params);
+  await page.getByText(/30 天内验证身份/).waitFor();
+  assert.ok(!(await page.locator("body").innerText()).includes("永久删除"));
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM mcp_oauth_grants").first()).n, 0);
+  await shot("consent");
+});

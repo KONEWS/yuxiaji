@@ -775,7 +775,10 @@ test("Muse grants optional deletion only after the administrator selects it", as
     assert.equal(page.response.status, 200);
     const checkbox = page.html.match(/<input type="checkbox" name="allow_delete"[^>]*>/)?.[0];
     assert.equal(Boolean(checkbox), choice);
-    if (checkbox) assert.doesNotMatch(checkbox, /\bchecked\b/);
+    if (checkbox) {
+      assert.doesNotMatch(checkbox, /\bchecked\b/);
+      assert.ok(page.html.includes("30 天内验证身份") && !page.html.includes("永久删除"));
+    }
     const approval = await consent(path, page.csrf, { decision, allowDelete });
     assert.equal(approval.status, 302);
     const code = new URL(approval.headers.get("location")).searchParams.get("code");
@@ -1249,6 +1252,14 @@ test("delete permission is separate: existing edit grants cannot delete or escal
   assert.equal(successful(await call("connection_info", {}, writable)).capabilities.deleteContent, false);
 });
 
+async function checkDeletionReceipt(resource, id) {
+  const [row] = await query(
+    "SELECT COUNT(*) AS n FROM agent_operations WHERE agent='chatgpt' AND action='delete' AND resource=? AND resource_id=? AND status_code=200 AND deletion_snapshot IS NOT NULL AND redact_after>?",
+    [resource, id, Date.now()],
+  );
+  assert.equal(row.n, 1, "one recoverable snapshot per confirmed deletion, including retries");
+}
+
 test("delete_media requires confirmation and exact title, preserves owner isolation, and audits replay", async () => {
   const item = successful(await call("create_media", { type: "music", title: "Delete this song", idempotencyKey: "delete-media-fixture" })).media;
   const base = { id: item.id, expectedTitle: item.title, confirm: true, idempotencyKey: "delete-media-perform" };
@@ -1265,6 +1276,7 @@ test("delete_media requires confirmation and exact title, preserves owner isolat
   const [audit] = await query("SELECT agent,status_code FROM agent_operations WHERE resource='media' AND action='delete' AND resource_id=?", [item.id]);
   assert.equal(audit.agent, "chatgpt");
   assert.equal(audit.status_code, 200);
+  await checkDeletionReceipt("media", item.id);
 });
 
 test("delete_device only removes a matching owned device", async () => {
@@ -1275,6 +1287,7 @@ test("delete_device only removes a matching owned device", async () => {
   assert.equal(gone.deleted.id, item.id);
   assert.equal(gone.verified, true);
   assert.equal(successful(await call("delete_device", args, deletable)).replayed, true);
+  await checkDeletionReceipt("device", item.id);
   assert.equal((await query("SELECT COUNT(*) AS count FROM user_devices WHERE id=?", [item.id]))[0].count, 0);
 });
 
@@ -1287,6 +1300,7 @@ test("delete_storage_link only removes the exact stored reference, not the paren
   assert.equal(deleted.verified, true);
   assert.equal(deleted.deleted.id, link.id);
   assert.equal(successful(await call("delete_storage_link", args, deletable)).replayed, true);
+  await checkDeletionReceipt("storage", link.id);
   assert.equal((await query("SELECT COUNT(*) AS count FROM media_storage_links WHERE id=?", [link.id]))[0].count, 0);
   assert.equal((await query("SELECT COUNT(*) AS count FROM user_subjects WHERE id=?", [media.id]))[0].count, 1);
 });
