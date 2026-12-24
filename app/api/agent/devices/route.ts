@@ -1,4 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { cleanupDeviceAssets } from "../../../lib/gallery-images";
+import { captureDeletion } from "../../../lib/deletion-snapshot";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userDevices } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
@@ -15,6 +17,7 @@ function deviceWithAgent(row: typeof userDevices.$inferSelect, agent: AgentIdent
 async function writeDevice(request: Request, identity: AgentIdentity, action: "create" | "update", body: Record<string, unknown>) {
   const requestedId = Number(body.id);
   const id = Number.isInteger(requestedId) && requestedId > 0 ? requestedId : null;
+  if (action === "update" && !id) return agentJson({ error: "缺少设备 id" }, 400);
   const denied = requireAgentPermission(identity, action === "create" ? "devices:create" : "devices:update");
   if (denied) return denied;
   const reservation = await reserveAgentOperation(identity, { request, body, resource: "device", action, resourceId: id });
@@ -31,16 +34,22 @@ async function writeDevice(request: Request, identity: AgentIdentity, action: "c
         await finishAgentOperation(reservation.id, 404, payload);
         return agentJson(payload, 404);
       }
-      const update = {
-        ...next,
-        coverPositionX: body.coverPositionX === undefined ? existing.coverPositionX : next.coverPositionX,
-        coverPositionY: body.coverPositionY === undefined ? existing.coverPositionY : next.coverPositionY,
-        coverZoom: body.coverZoom === undefined ? existing.coverZoom : next.coverZoom,
-        coverOffsetX: body.coverOffsetX === undefined ? existing.coverOffsetX : next.coverOffsetX,
-        coverOffsetY: body.coverOffsetY === undefined ? existing.coverOffsetY : next.coverOffsetY,
-      };
-      await db.update(userDevices).set(update).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey)));
-      row = { ...existing, ...update, id };
+      // Only write explicitly supplied fields. Concurrent unrelated edits survive.
+      const update: Partial<typeof userDevices.$inferInsert> = Object.fromEntries(Object.entries(next).filter(([key]) => key === "updatedAt" || Object.hasOwn(body, key)));
+      if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt.getTime()) {
+        const payload = { error: "藏品已变更，请重新读取" };
+        await finishAgentOperation(reservation.id, 409, payload);
+        return agentJson(payload, 409);
+      }
+      [row] = await db.update(userDevices).set({ ...update, updatedAt: sql`max(${userDevices.updatedAt}+1, ${Date.now()})` })
+        .where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey),
+          body.expectedUpdatedAt !== undefined ? eq(userDevices.updatedAt, existing.updatedAt) : undefined)).returning();
+      if (!row) {
+        const payload = { error: "藏品已变更，请重新读取" };
+        await finishAgentOperation(reservation.id, 409, payload);
+        return agentJson(payload, 409);
+      }
+      await cleanupDeviceAssets(db, identity.userKey, existing, row);
       status = 200;
     } else {
       const [created] = await db.insert(userDevices).values({ ...next, userKey: identity.userKey }).returning();
@@ -111,12 +120,17 @@ export async function DELETE(request: Request) {
   const reservation = await reserveAgentOperation(identity, { request, resource: "device", action: "delete", resourceId: id });
   if (reservation.kind !== "reserved") return reservation.response;
   try {
-    const result = await getDb().delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id });
+    const db = getDb();
+    const [, result] = await db.batch([
+      captureDeletion(db, reservation.id, identity.userKey, id, "device"),
+      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id, coverImage: userDevices.coverImage, receiptImage: userDevices.receiptImage }),
+    ] as const);
     if (!result.length) {
       const payload = { error: "设备不存在或无权删除" };
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
+    await cleanupDeviceAssets(db, identity.userKey, result[0]);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id } };
     await finishAgentOperation(reservation.id, 200, payload);
     return agentJson(payload);

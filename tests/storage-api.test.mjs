@@ -183,7 +183,7 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   await sql(["INSERT INTO user_devices (id,user_key,name,category,updated_at) VALUES (901,'other-owner','private','audio',1)"]);
   const codex = "test-codex-token";
   const hikari = "test-hikari-token";
-  const created = await api("/api/agent/devices", "POST", { name: "Codex test device" }, codex, "codex-device-create");
+  const created = await api("/api/agent/devices", "POST", { name: "Codex test device", tags: ["kept"], review: "keep", price: 19, rating: 8 }, codex, "codex-device-create");
   assert.equal(created.status, 201);
   assert.equal(created.body.agent, "codex");
   const id = created.body.device.id;
@@ -193,6 +193,10 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   const updated = await api("/api/agent/devices", "PATCH", { id, name: "Edited device" }, codex, "codex-device-update");
   assert.equal(updated.status, 200);
   assert.equal(updated.body.device.name, "Edited device");
+  assert.deepEqual(updated.body.device.tags, ["kept"]);
+  assert.equal(updated.body.device.review, "keep");
+  assert.equal(updated.body.device.price, 19);
+  assert.equal(updated.body.device.rating, 8);
   for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
     const denied = await api(`/api/agent/devices?id=${id}`, method, method === "POST" || method === "PATCH" ? { id, name: "Denied" } : undefined, hikari, `hikari-device-${method}`);
     assert.equal(denied.status, 403, method);
@@ -204,6 +208,7 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   assert.equal(deleted.body.deleted.id, id);
   assert.deepEqual((await api("/api/agent/devices", "GET", undefined, codex)).body.devices, []);
 
+  await sql(["UPDATE user_subjects SET character_tags=json_array('legacy-role') WHERE id=4"]);
   const tagged = await api("/api/agent/tags", "POST", { id: 4, tags: ["codex-management"] }, codex, "codex-tags-replace");
   assert.equal(tagged.status, 200);
   assert.equal(tagged.body.agent, "codex");
@@ -328,4 +333,20 @@ test("uncertain failures are replayed, oversized receipts stay valid JSON, and l
   assert.equal(receipt.body.retryable, false);
   await sql(["INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at) VALUES ('storage-test-owner','nova','legacy-replay','fixture','create',200,'{\"ok\":true}',1)"]);
   assert.equal((await api("/__test/reserve", "POST", {}, undefined, "legacy-replay")).replay, "true");
+});
+
+test("restricted gallery writes keep existing images through both routes", async () => {
+  const token = "test-hikari-token";
+  for (const route of ["gallery", "media"]) {
+    const denied = await api("/api/agent/" + route, "PATCH", { id: 17, title: "refused", images: [] }, token, "deny-remove-" + route);
+    assert.equal(denied.status, 403);
+  }
+  assert.equal((await api("/api/agent/media", "PATCH", { id: 17, mediaType: "video" }, token, "deny-change-type")).status, 403);
+  const before = (await api("/api/agent/media?id=17")).body.subject;
+  assert.equal(before.title, "gallery-17");
+  assert.equal(before.images.length, 1);
+  const images = [{ thumbnail: "/test/add.webp", isCover: true }, ...before.images];
+  const result = await api("/api/agent/gallery", "PATCH", { id: 17, images }, token, "append-retaining-images");
+  assert.equal(result.status, 200);
+  assert.equal((await api("/api/agent/media?id=17")).body.subject.images.length, 2);
 });

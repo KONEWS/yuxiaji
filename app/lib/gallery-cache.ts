@@ -1,3 +1,4 @@
+import { assetVersion } from "./asset-version.mjs";
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { galleryChanged, galleryCleared, galleryScope, imageStores, openDatabase, type ImageStore } from "./library-cache.ts";
 
@@ -7,8 +8,20 @@ const empty: Stats = { count: 0, bytes: 0, epoch: "" };
 const limits = { previews: 128 * 1024 ** 2, displays: 256 * 1024 ** 2 };
 
 export function galleryStore(src: string): ImageStore | undefined {
-  if (!/^\/api\/media-assets\?v=[\w-]+(?:&preview=wall)?$/.test(src)) return;
-  return src.endsWith("&preview=wall") ? "previews" : "displays";
+  const prefix = "/api/media-assets?";
+  if (!src.startsWith(prefix) || /[\s#]/.test(src)) return;
+  const params = new URLSearchParams(src.slice(prefix.length));
+  const seen = new Set<string>();
+  for (const [key, value] of params) {
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (key === "v" && assetVersion(value) === value) continue;
+    if (key === "ref" && /^\d{1,20}$/.test(value)) continue;
+    if (key === "preview" && value === "wall") continue;
+    return;
+  }
+  if (!seen.has("v")) return;
+  return seen.has("preview") ? "previews" : "displays";
 }
 
 function read<T>(store: IDBObjectStore, key: IDBValidKey) {

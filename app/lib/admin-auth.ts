@@ -1,10 +1,16 @@
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { adminAccount, adminAuthLogs, adminSessions } from "../../db/schema";
 
 const SESSION_COOKIE = "__Host-yuexiaji_session";
 const CHALLENGE_COOKIE = "__Host-yuexiaji_2fa";
 const PASSWORD_ITERATIONS = 100_000;
+const SESSION_IDLE_MS = 30 * 86400000;
+
+function sessionDeadline(session: typeof adminSessions.$inferSelect) {
+  return Math.min(session.expiresAt.getTime(), session.lastUsedAt.getTime() + SESSION_IDLE_MS);
+}
+
 const SESSION_DURATIONS = [86400, 604800, 1296000, 2592000, 31536000] as const;
 
 export type AdminAccount = typeof adminAccount.$inferSelect;
@@ -52,7 +58,7 @@ export async function hashPassword(password: string) {
 }
 
 /** Constant-time text comparison; length difference is folded into the result. */
-function timingSafeEqualText(a: string, b: string) {
+export function timingSafeEqualText(a: string, b: string) {
   const left = new TextEncoder().encode(a);
   const right = new TextEncoder().encode(b);
   let diff = left.length ^ right.length;
@@ -135,10 +141,24 @@ async function hotp(secret: string, counter: number) {
 }
 
 export async function verifyTotp(secret: string, code: string, now = Date.now()) {
+  return (await matchingStep(secret, code, now)) !== false;
+}
+
+export async function consumeTotp(account: AdminAccount, code: string) {
+  const step = await matchingStep(account.totpSecret, code, Date.now());
+  if (step === false) return false;
+  const [updated] = await getDb().update(adminAccount).set({ lastTotpStep: step }).where(and(
+    eq(adminAccount.id, account.id), eq(adminAccount.twoFactorEnabled, true), eq(adminAccount.totpSecret, account.totpSecret),
+    sql`coalesce(${adminAccount.lastTotpStep}, -1) < ${step}`,
+  )).returning({ id: adminAccount.id });
+  return Boolean(updated);
+}
+
+async function matchingStep(secret: string, code: string, now: number) {
   if (!/^\d{6}$/.test(code.trim()) || !secret) return false;
   const counter = Math.floor(now / 30_000);
   for (const offset of [-1, 0, 1]) {
-    if (timingSafeEqualText(await hotp(secret, counter + offset), code.trim())) return true;
+    if (timingSafeEqualText(await hotp(secret, counter + offset), code.trim())) return counter + offset;
   }
   return false;
 }
@@ -268,7 +288,7 @@ export async function getAdminSession(request: Request) {
   if (!current) return null;
   const { session } = current;
   const now = new Date();
-  if (session.expiresAt <= now) return removeExpiredSession(session);
+  if (sessionDeadline(session) <= now.getTime()) return removeExpiredSession(session);
   if (now.getTime() - session.lastUsedAt.getTime() < 60_000) return current;
 
   // Concurrent requests may have already touched this session. Recheck the
@@ -280,7 +300,7 @@ export async function getAdminSession(request: Request) {
     lookup,
   ]);
   if (!fresh) return null;
-  return fresh.session.expiresAt <= new Date() ? removeExpiredSession(fresh.session) : fresh;
+  return sessionDeadline(fresh.session) <= Date.now() ? removeExpiredSession(fresh.session) : fresh;
 }
 
 export async function getPendingChallenge(request: Request) {
@@ -347,12 +367,44 @@ export function publicAccount(account: AdminAccount | null) {
 export function sessionDurations() { return [...SESSION_DURATIONS]; }
 export { SESSION_COOKIE, CHALLENGE_COOKIE };
 
-export async function loginFailureCount(username: string) {
-  const since = new Date(Date.now() - 15 * 60 * 1000);
-  const rows = await getDb().select({ id: adminAuthLogs.id }).from(adminAuthLogs).where(and(eq(adminAuthLogs.event, "login_failed"), eq(adminAuthLogs.username, username), gte(adminAuthLogs.createdAt, since))).limit(11);
-  return rows.length;
+// Reserve before validation in one SQLite statement. Only the edge-provided
+// address participates in throttling. Do not trust client forwarding chains.
+export async function reserveAuthAttempt(request: Request, kind: "password" | "two_factor" | "sensitive" | "agent", name: string) {
+  const ip = request.headers.get("cf-connecting-ip")?.slice(0, 64) || "local";
+  const event = "attempt_" + kind;
+  const username = name.slice(0, 80);
+  const now = Date.now();
+  const since = now - 900000;
+  const result = await getDb().get<{ id: number }>(sql`INSERT INTO admin_auth_logs(event, username, ip, created_at)
+    SELECT ${event}, ${username}, ${ip}, ${now}
+    WHERE (SELECT count(*) FROM admin_auth_logs WHERE event=${event} AND ip=${ip} AND created_at>=${since}) < 40
+      AND (SELECT count(*) FROM admin_auth_logs WHERE event=${event} AND username=${username} AND ip=${ip} AND created_at>=${since}) < 10
+      AND (SELECT count(*) FROM admin_auth_logs WHERE event=${event} AND username=${username} AND created_at>=${since}) < 100
+    RETURNING id`);
+  if (!result) return null;
+  return async () => {
+    await getDb().update(adminAuthLogs).set({ event: "attempt_cleared" }).where(and(
+      eq(adminAuthLogs.event, event), eq(adminAuthLogs.username, username), eq(adminAuthLogs.ip, ip),
+      sql`${adminAuthLogs.id} <= ${result.id}`,
+    ));
+  };
+}
+
+export function throttled() {
+  return Response.json({ error: "验证次数过多，请稍后重试" }, { status: 429, headers: { "retry-after": "900", "cache-control": "no-store" } });
+}
+
+export async function newSessionCredential(duration: number) {
+  const token = randomToken();
+  return { hash: await sha256(token), cookie: cookieHeader(SESSION_COOKIE, token, duration) };
 }
 
 export async function listSessions() {
-  return getDb().select().from(adminSessions).where(eq(adminSessions.pending, false)).orderBy(desc(adminSessions.lastUsedAt));
+  const now = Date.now();
+  const active = await getDb().select().from(adminSessions).where(and(
+    eq(adminSessions.pending, false),
+    gt(adminSessions.expiresAt, new Date(now)),
+    gt(adminSessions.lastUsedAt, new Date(now - SESSION_IDLE_MS)),
+  )).orderBy(desc(adminSessions.lastUsedAt));
+  return active.map(session => ({ ...session, expiresAt: new Date(sessionDeadline(session)) }));
 }

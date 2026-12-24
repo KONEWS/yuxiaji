@@ -1,73 +1,17 @@
+import { cleanupDeviceAssets } from "../../lib/gallery-images";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { userDevices } from "../../../db/schema";
 import { getCurrentUser } from "../../lib/current-user";
 import { finishAgentOperation, reserveAgentOperation } from "../../lib/agent-operations";
 import { guardBrowserApi } from "../../lib/admin-auth";
-import { clampCoverOffset, clampCoverPosition, clampCoverZoom } from "../../lib/cover-framing";
+import { CATEGORY_PATTERN, DEVICE_STATUSES, deviceWriteFields, parseTags } from "../../lib/device-fields";
 
-const DEVICE_STATUSES = ["active", "backup", "retired"];
-const CURRENCIES = ["CNY"];
-const CATEGORY_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/i;
-
-function normalizeCategory(value: unknown) {
-  const category = typeof value === "string" ? value.trim().slice(0, 40) : "";
-  return CATEGORY_PATTERN.test(category) ? category : "audio";
-}
-
-export function parseTags(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.map((item) => (typeof item === "string" || typeof item === "number") ? String(item).trim() : "").filter(Boolean).slice(0, 12);
-  }
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      if (Array.isArray(parsed)) return parseTags(parsed);
-    } catch {
-      // 逗号分隔的字符串
-    }
-    return value.split(/[,，、\s]+/).map((item) => item.trim()).filter(Boolean).slice(0, 12);
-  }
-  return [];
-}
-
-function serializeTags(tags: unknown): string {
-  return JSON.stringify(parseTags(tags));
-}
+export { parseTags };
 
 export function sanitizeDevice(body: Record<string, unknown>) {
-  const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
-  const category = normalizeCategory(body.category);
-  const subCategory = typeof body.subCategory === "string" ? body.subCategory.trim().slice(0, 30) : "";
-  const status = DEVICE_STATUSES.includes(body.status as string) ? body.status as string : "active";
-  const currency = CURRENCIES.includes(body.currency as string) ? body.currency as string : "CNY";
-  const price = body.price === null || body.price === undefined || typeof body.price === "string" && !body.price.trim()
-    ? NaN : Number(body.price);
-  const purchaseDate = typeof body.purchaseDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.purchaseDate) ? body.purchaseDate : null;
-  const receiptImage = typeof body.receiptImage === "string" ? body.receiptImage.trim().slice(0, 500) : "";
-  const coverImage = typeof body.coverImage === "string" ? body.coverImage.trim().slice(0, 500) : "";
-  const rating = Number(body.rating);
-  const review = typeof body.review === "string" ? body.review.trim().slice(0, 2000) : "";
-  return {
-    name: name || "未命名设备",
-    category,
-    subCategory,
-    status,
-    price: Number.isFinite(price) && price >= 0 ? Math.round(price * 100) / 100 : null,
-    currency,
-    purchaseDate,
-    receiptImage,
-    coverImage,
-    coverPositionX: clampCoverPosition(body.coverPositionX),
-    coverPositionY: clampCoverPosition(body.coverPositionY),
-    coverZoom: clampCoverZoom(body.coverZoom),
-    coverOffsetX: clampCoverOffset(body.coverOffsetX),
-    coverOffsetY: clampCoverOffset(body.coverOffsetY),
-    tags: serializeTags(body.tags),
-    rating: Number.isInteger(rating) && rating >= 1 && rating <= 10 ? rating : null,
-    review,
-    updatedAt: new Date(),
-  };
+  const fields = deviceWriteFields(body);
+  return { ...fields, tags: JSON.stringify(fields.tags), updatedAt: new Date() };
 }
 
 export function presentDevice(row: typeof userDevices.$inferSelect) {
@@ -130,16 +74,14 @@ export async function POST(request: Request) {
     if (Number.isInteger(requestedId) && requestedId > 0) {
       const [existing] = await db.select().from(userDevices).where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key))).limit(1);
       if (!existing) return Response.json({ error: "设备不存在或无权修改" }, { status: 404 });
-      const update = {
-        ...next,
-        coverPositionX: body.coverPositionX === undefined ? existing.coverPositionX : next.coverPositionX,
-        coverPositionY: body.coverPositionY === undefined ? existing.coverPositionY : next.coverPositionY,
-        coverZoom: body.coverZoom === undefined ? existing.coverZoom : next.coverZoom,
-        coverOffsetX: body.coverOffsetX === undefined ? existing.coverOffsetX : next.coverOffsetX,
-        coverOffsetY: body.coverOffsetY === undefined ? existing.coverOffsetY : next.coverOffsetY,
-      };
-      await db.update(userDevices).set(update).where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key)));
-      device = { ...existing, ...update, id: requestedId };
+      const conflict = () => Response.json({ error: "藏品已变更，请重新读取后保存", code: "device_conflict" }, { status: 409 });
+      if (body.expectedUpdatedAt !== undefined ? body.expectedUpdatedAt !== existing.updatedAt.getTime() :
+        Object.keys(body).some(key => ["review", "tags", "rating", "receiptImage"].includes(key))) return conflict();
+      const patch = Object.fromEntries(Object.entries(next).filter(([name]) => Object.hasOwn(body, name)));
+      [device] = await db.update(userDevices).set({ ...patch, updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) })
+        .where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key), eq(userDevices.updatedAt, existing.updatedAt))).returning();
+      if (!device) return conflict();
+      await cleanupDeviceAssets(db, key, existing, device);
     } else {
       if (Object.prototype.hasOwnProperty.call(body, "idempotencyKey") || request.headers.has("idempotency-key") || request.headers.has("x-idempotency-key")) {
         const reservation = await reserveAgentOperation({ agent: "browser", source: "browser", userKey: key }, {
@@ -186,8 +128,9 @@ export async function DELETE(request: Request) {
     const url = new URL(request.url);
     const id = Number(url.searchParams.get("id"));
     if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "缺少设备 id" }, { status: 400 });
-    const result = await getDb().delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, key))).returning({ id: userDevices.id });
+    const result = await getDb().delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, key))).returning({ id: userDevices.id, coverImage: userDevices.coverImage, receiptImage: userDevices.receiptImage });
     if (!result.length) return Response.json({ error: "设备不存在或无权删除" }, { status: 404 });
+    await cleanupDeviceAssets(getDb(), key, result[0]);
     return Response.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : "删除失败";

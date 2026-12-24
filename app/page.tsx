@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, loadDevices, loadMedia, loadTrackerState, removeDevice, removeMedia, saveDevice, saveMedia, saveTrackerState, searchRemoteAnime, uploadAvatar, uploadCustomBackground, uploadMediaImage, type DevicePayload, type MediaRecordPayload, type MediaUpdatePayload } from "./lib/client-api";
+import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, loadDevices, loadMedia, loadTrackerState, removeDevice, removeMedia, saveDevice, saveMedia, saveTrackerState, searchRemoteAnime, uploadAvatar, uploadCustomBackground, uploadMediaImage, type DevicePayload, type MediaStorageLink, type MediaRecordPayload, type MediaUpdatePayload } from "./lib/client-api";
 import { DEFAULT_AVATAR_INITIAL, defaultDeviceCategoryLabels, defaultDeviceSubCategories, defaultSyncSettings, defaultTagPreferences, deviceCategoriesForPreferences, isCollectionMediaType, normalizeDeviceCategoryLabels, normalizeDeviceSubCategories, normalizeMediaMetadata, normalizeMediaType, normalizeSyncSettings, normalizeTagPreferences, normalizeMediaSubtype, normalizeVideoSubtypeLabels, normalizeVisualSubtypeLabels, tagDisplayName, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap, type SyncField, type SyncProvider, type SyncSettings, type TagPreferences, type SubtypeLabels, type SubtypeMedia } from "./lib/constants";
+import { detailFromHistory, libraryLocation } from "./lib/library-location";
 import { CollectionSummary } from "./components/tracker/collection-summary";
 import { protectUnsavedChanges } from "./components/tracker/use-dialog-behavior";
 import { DeviceLibrary, normalizeDevice } from "./components/tracker/device-library";
@@ -17,8 +18,10 @@ import { ActionButton } from "./components/tracker/ui";
 import { LibraryCache, removeLegacyCache, watchLogout } from "./lib/library-cache";
 import { flushClientCache, queueClientCache } from "./lib/client-cache";
 import { countTags, libraryControls, mediaInScope } from "./lib/library-filters";
+import { collectionNumber, collectionQuery, collectionResults } from "./lib/collection-number";
 import { defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
-import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter } from "./lib/client-save-state";
+import { mediaTags } from "./lib/organize-media";
+import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter, requireMediaTarget } from "./lib/client-save-state";
 import { calendarSourceTokens, calendarEntryMatches, isTrackedCalendarEntry, setCalendarTracking } from "./lib/calendar-tracking";
 import { refreshBangumiRecords } from "./lib/agent-hikari";
 import { normalizeMediaSource } from "./lib/media-source";
@@ -104,7 +107,7 @@ function normalizeLoadedTags(value: unknown) {
       values = splitTags(value);
     }
   }
-  return Array.from(new Set(values.map((tag) => String(tag).trim().slice(0, 80)).filter(Boolean))).slice(0, 30);
+  return Array.from(new Set(values.map((tag) => String(tag).trim()).filter(Boolean)));
 }
 
 function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, index = 0): Anime {
@@ -123,12 +126,12 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
   const globalScore = Number(item.globalScore);
   const loadedTags = normalizeLoadedTags(item.tags);
   const loadedCharacterTags = normalizeLoadedTags(item.characterTags);
-  const personalTags = Array.from(new Set([...loadedTags, ...loadedCharacterTags])).slice(0, 30);
+  const personalTags = Array.from(new Set([...loadedTags, ...loadedCharacterTags]));
   const storedImage = mediaType === "visual" ? undefined : typeof (item.image ?? item.cover) === "string" ? String(item.image ?? item.cover) : undefined;
   const image = !subjectId && storedImage?.startsWith("/api/cover?") ? undefined : storedImage;
   const thumbnail = typeof item.thumbnail === "string" ? item.thumbnail : ["visual", "video"].includes(mediaType) && typeof item.image === "string" ? item.image : undefined;
   return {
-    id: Number.isSafeInteger(rawId) && rawId > 0 ? rawId : Date.now() + index,
+    id: Number.isSafeInteger(rawId) && rawId > 0 ? rawId : -(Date.now() + index),
     revision: typeof item.revision === "string" ? item.revision : undefined,
     title: typeof item.title === "string" && item.title.trim() ? item.title : "未命名番剧",
     jp: typeof item.jp === "string" ? item.jp : "",
@@ -172,7 +175,7 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
 }
 
 function mediaPayload(item: Anime, id?: number): MediaRecordPayload {
-  const tags = splitTags([...item.tags, ...(item.characterTags || [])].join("，"));
+  const tags = mediaTags(item);
   return {
     ...(id ? { id } : {}),
     mediaType: item.mediaType || "anime",
@@ -285,6 +288,7 @@ export default function Home() {
   const [backgroundTransform, setBackgroundTransform] = useState(defaultBackgroundTransform);
   const [backgroundUploading, setBackgroundUploading] = useState(false);
   const [beijingTime, setBeijingTime] = useState("北京时间");
+  const [cloudChanged, setCloudChanged] = useState(false);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [toast, setToast] = useState("");
   const [preferencesReady, setPreferencesReady] = useState(false);
@@ -293,10 +297,18 @@ export default function Home() {
   const [preferencesSaving, setPreferencesSaving] = useState(false);
   const preferenceWriter = useRef(new PreferenceWriter<Record<string, unknown>>());
   const [mediaSaveStates, setMediaSaveStates] = useState<Record<number, string>>({});
+  const batchLock = useRef(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const beginBatch = () => {
+    if (batchLock.current) return;
+    batchLock.current = true;
+    setBatchBusy(true);
+    return () => { batchLock.current = false; setBatchBusy(false); };
+  };
   const confirmedMedia = useRef(new Map<number, Anime>());
   const failedMediaSaves = useRef(new Map<number, { item: Anime; original?: Anime }>());
   const pendingMediaChanges = useRef(new Map<number, Map<number, { patch: MediaUpdatePayload; originalRevision?: string }>>());
-  const createRequests = useRef(new Map<number, { key: string; payload: MediaRecordPayload }>());
+  const createRequests = useRef(new Map<number, { key: string; payload: MediaRecordPayload; correctable?: boolean }>());
   const addDraftId = useRef<number | null>(null);
   const detailRequest = useRef(0);
   const selectedDetailRequest = useRef<AbortController | null>(null);
@@ -309,7 +321,54 @@ export default function Home() {
   const [syncDialogTarget, setSyncDialogTarget] = useState<SyncTarget | null>(null);
   const [airingSchedules, setAiringSchedules] = useState<AiringSchedule[]>([]);
   const [addForm, setAddForm] = useState<AddForm>(emptyAddForm);
-  const [activeView, setActiveView] = useState<View>("acg");
+  const [selectedView, setSelectedView] = useState<View>("acg");
+  const search = useMemo(() => collectionQuery(deferredListQuery, selectedView), [deferredListQuery, selectedView]);
+  const activeView = search.view;
+  const setActiveView = (view: View) => {
+    if (search.exact) setListQuery("");
+    setSelectedView(view);
+  };
+  const [locationReady, setLocationReady] = useState(false);
+  const detailGuard = useRef<(() => boolean) | null>(null);
+  const detailNavigation = useRef<AbortController | null>(null);
+  const restoreAfterClose = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    // A reload mounts the library without a drawer. Preserve the router's other fields.
+    if (history.state?.libraryDetail !== undefined) {
+      const state = { ...history.state };
+      delete state.libraryDetail;
+      history.replaceState(state, "", location.href);
+    }
+    const start = libraryLocation(location.search);
+    const timer = setTimeout(() => {
+      setSelectedView(start.view);
+      setActiveMedia(start.media);
+      setActiveStatus(start.status);
+      setActiveCollection(start.collection);
+      setIncludeStandaloneMedia(start.standalone);
+      setSortMode(start.sort);
+      setLocationReady(true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (!locationReady) return;
+    const url = new URL(location.href);
+    const params = url.searchParams;
+    // Do not put search words, storage paths or private links in browser history.
+    const defaults = libraryLocation("");
+    const state = { view: selectedView, media: activeMedia, status: activeStatus, collection: activeCollection, sort: selectedSort };
+    for (const [name, value] of Object.entries(state)) {
+      if (value === defaults[name as keyof typeof state]) params.delete(name);
+      else params.set(name, value);
+    }
+    if (includeStandaloneMedia) params.set("standalone", "1");
+    else params.delete("standalone");
+    if (url.href !== location.href) {
+      params.delete("page");
+      history.replaceState(history.state, "", url);
+    }
+  }, [locationReady, selectedView, activeMedia, activeStatus, activeCollection, selectedSort, includeStandaloneMedia]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [devicesPersistable, setDevicesPersistable] = useState(false);
   const [devicesLoaded, setDevicesLoaded] = useState(false);
@@ -446,6 +505,19 @@ export default function Home() {
     libraryCache.current = cache;
     const stop = () => { active = false; controller.abort(); };
     const unsubscribe = watchLogout(stop);
+    let lastCheck = 0;
+    let checking = false;
+    const recheck = async () => {
+      if (!active || checking || document.hidden || Date.now() - lastCheck < 30000) return;
+      checking = true;
+      lastCheck = Date.now();
+      try {
+        if (await cache.changedSinceLoad() && active) setCloudChanged(true);
+      } catch { /* Retain drafts when offline, retry on focus. */ }
+      finally { checking = false; }
+    };
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
     void cache.load("airing", async () => (await loadAiringSchedules({}, controller.signal)).schedules,
       schedules => setAiringSchedules(schedules)).catch(() => { /* retain the last schedule */ });
 
@@ -481,7 +553,11 @@ export default function Home() {
     }).catch(() => {
       if (active) { setDevicesPersistable(false); setDeviceLoadError("藏品读取失败，暂不能保存或删除，请重新加载。"); }
     }).finally(() => { if (active) setDevicesLoaded(true); });
-    return () => { stop(); unsubscribe(); };
+    return () => {
+      stop(); unsubscribe();
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
+    };
   }, [applyState]);
 
   useEffect(() => {
@@ -544,6 +620,7 @@ export default function Home() {
     const changes = pendingMediaChanges.current.get(queueId) || new Map<number, { patch: MediaUpdatePayload; originalRevision?: string }>();
     changes.set(version, { patch, originalRevision: original ? original.revision || "" : undefined });
     pendingMediaChanges.current.set(queueId, changes);
+    const requiresExisting = Boolean(original || item.revision || persistedMediaIds.current.has(item.id) || mediaServerIds.current.has(queueId));
     const loadedAtEnqueue = !persistedMediaIds.current.has(item.id) || confirmedMedia.current.has(item.id);
     setMediaSaveStates((states) => ({ ...states, [queueId]: "" }));
     const previous = mediaSaveQueues.current.get(queueId) || Promise.resolve();
@@ -551,6 +628,7 @@ export default function Home() {
       if (!stateLoaded || mediaLoadError) throw new Error("请等待收藏读取成功后再保存");
       const existingId = mediaServerIds.current.get(queueId)
         || (persistedMediaIds.current.has(item.id) ? item.id : undefined);
+      requireMediaTarget(existingId, requiresExisting, original?.id);
       const confirmed = existingId ? confirmedMedia.current.get(existingId) : undefined;
       if (existingId && (!loadedAtEnqueue || !confirmed?.revision)) throw new Error("尚未读取到云端最新收藏，请刷新后重试。");
       const pending = [...(pendingMediaChanges.current.get(queueId)?.entries() || [])].filter(([key]) => key <= version).map(([, change]) => change);
@@ -563,11 +641,18 @@ export default function Home() {
         result = await saveMedia({ ...combined, id: existingId, expectedRevision: confirmed!.revision });
       } else {
         let creation = createRequests.current.get(queueId);
-        if (!creation) {
-          creation = { key: crypto.randomUUID(), payload: full };
+        if (!creation || creation.correctable) {
+          creation = { key: creation?.key ?? crypto.randomUUID(), payload: full };
           createRequests.current.set(queueId, creation);
         }
-        result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
+        try {
+          result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
+        } catch (error) {
+          // Only this pre-reservation rejection proves that no create was attempted.
+          // Lost replies and ambiguous failures must retry the original payload.
+          if (error instanceof ClientApiError && error.status === 400 && error.code === "media_input_invalid") creation.correctable = true;
+          throw error;
+        }
         const created = normalizeLoadedAnime(result.subject as Partial<Anime> & Record<string, unknown>);
         confirmedMedia.current.set(created.id, created);
         persistedMediaIds.current.add(created.id);
@@ -696,12 +781,22 @@ export default function Home() {
       return activeTags.every((tag) => labels.has(tag));
     });
   }, [scopedAnime, activeTags, hiddenTagSet, tagPreferences]);
-  const normalizedListQuery = deferredListQuery.trim().toLowerCase();
+  const normalizedListQuery = search.text;
   const searchingLibrary = Boolean(normalizedListQuery);
   const searchIndex = useMemo(() => searchingLibrary ? new Map(anime.map((item) => [item.id,
-    `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""}`.toLowerCase(),
+    `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""} ${item.sourceUrl || ""} ${item.twitterSource || ""} ${item.storageLinks?.map(link => [link.provider, link.path].join(" ")).join(" ") || ""}`.toLowerCase(),
   ])) : null, [anime, searchingLibrary]);
-  const visibleAnime = useMemo(() => taggedAnime.filter((item) => {
+  const searchGroups = useMemo(() => {
+    const counts = new Map<MediaType, number>();
+    if (searchIndex) for (const item of anime) {
+      if (!searchIndex.get(item.id)?.includes(normalizedListQuery) ||
+          item.tags.some(tag => hiddenTagSet.has(tag) || hiddenTagSet.has(tagDisplayName(tag, tagPreferences)))) continue;
+      const type = normalizeMediaType(item.mediaType);
+      counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+    return counts;
+  }, [anime, searchIndex, normalizedListQuery, hiddenTagSet, tagPreferences]);
+  const mediaResults = useMemo(() => collectionResults(anime, search, () => taggedAnime.filter((item) => {
     const inSearch = !normalizedListQuery || Boolean(searchIndex?.get(item.id)?.includes(normalizedListQuery));
     const inMusicFacet = activeMedia !== "music" || ((musicAlbum === "all" || item.musicAlbum === musicAlbum) && (musicArtist === "all" || item.musicArtist === musicArtist) && (musicLyricist === "all" || item.lyricist === musicLyricist) && (!animeSongsOnly || item.animeSong));
     const inVisualFacet = activeMedia !== "visual" || visualSubtype === "all" || item.visualSubtype === visualSubtype;
@@ -717,7 +812,7 @@ export default function Home() {
     if (sortMode === "title") return a.title.localeCompare(b.title, "zh-CN");
     // user_subjects.id is AUTOINCREMENT. Unlike updatedAt it stays fixed after edits.
     return b.id - a.id;
-  }), [taggedAnime, activeStatus, activeMedia, normalizedListQuery, searchIndex, musicAlbum, musicArtist, musicLyricist, animeSongsOnly, visualSubtype, videoSubtype, hideDropped, scoreFloor, ratingScope, sortMode]);
+  })), [anime, search, taggedAnime, activeStatus, activeMedia, normalizedListQuery, searchIndex, musicAlbum, musicArtist, musicLyricist, animeSongsOnly, visualSubtype, videoSubtype, hideDropped, scoreFloor, ratingScope, sortMode]);
   const { statusCounts, activeMediaCounts } = useMemo(() => {
     const statusCounts = { watching: 0, wish: 0, finished: 0, library: 0, dropped: 0, all: anime.length };
     const activeMediaCounts: Record<MediaType, number> = { anime: 0, movie: 0, tv: 0, game: 0, light_novel: 0, manga: 0, music: 0, visual: 0, video: 0 };
@@ -743,12 +838,24 @@ export default function Home() {
     }
     return { activeDeviceCount, totalInvestment, categoryCounts };
   }, [devices]);
-  const visibleDevices = useMemo(() => devices.filter((device) => {
+  const deviceResults = useMemo(() => collectionResults(devices, search, () => devices.filter((device) => {
     if (deviceCategoryTab !== "all" && device.category !== deviceCategoryTab) return false;
     if (deviceSubCategory !== "all" && device.subCategory !== deviceSubCategory) return false;
     if (deviceStatusTab !== "all" && device.status !== deviceStatusTab) return false;
     return !normalizedListQuery || `${device.name} ${device.subCategory} ${device.tags.join(" ")}`.toLowerCase().includes(normalizedListQuery);
-  }), [devices, deviceCategoryTab, deviceSubCategory, deviceStatusTab, normalizedListQuery]);
+  })), [devices, search, deviceCategoryTab, deviceSubCategory, deviceStatusTab, normalizedListQuery]);
+  const visibleAnime = mediaResults.items;
+  const visibleDevices = deviceResults.items;
+  const byNumber = activeView === "acg" ? mediaResults.byNumber : deviceResults.byNumber;
+  const matchedNumber = byNumber && search.id !== undefined ? collectionNumber(search.id, activeView) : "";
+  const numberSearch = matchedNumber ? { number: matchedNumber, clear: () => setListQuery("") } : undefined;
+  useEffect(() => {
+    if (matchedNumber) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [matchedNumber]);
+  // Use the matched work's own layout without changing the user's filters.
+  const resultMedia = !mediaResults.byNumber ? activeMedia
+    : visibleAnime.length && visibleAnime.every(item => item.mediaType === visibleAnime[0].mediaType)
+      ? normalizeMediaType(visibleAnime[0].mediaType) : "all";
   const visibleDeviceSubCategories = useMemo(() => {
     const configured = deviceCategoryTab === "all" ? deviceCategories.flatMap((category) => category.subCategories) : deviceSubCategories[deviceCategoryTab] || [];
     const inUse = devices.filter((device) => deviceCategoryTab === "all" || device.category === deviceCategoryTab).map((device) => device.subCategory).filter(Boolean);
@@ -773,7 +880,7 @@ export default function Home() {
   };
   const recoverCreatedId = async (queueId: number) => {
     const creation = createRequests.current.get(queueId);
-    if (!creation) return undefined;
+    if (!creation || creation.correctable) return undefined;
     try {
       const result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
       const saved = normalizeLoadedAnime(result.subject as Partial<Anime> & Record<string, unknown>);
@@ -826,6 +933,12 @@ export default function Home() {
     }
   };
   const deleteSelectedAnime = async (ids: number[]) => {
+    const release = beginBatch();
+    if (!release) return false;
+    try { return await deleteSelection(ids); }
+    finally { release(); }
+  };
+  const deleteSelection = async (ids: number[]) => {
     if (!stateLoaded || mediaLoadError) { setToast("请等待收藏读取成功后再删除；读取失败时请重新加载。"); return false; }
     const libraryIds = searchIndex ?? new Set(anime.map(item => item.id));
     const uniqueIds = Array.from(new Set(ids)).filter((id) => libraryIds.has(id));
@@ -875,6 +988,14 @@ export default function Home() {
     setCalendarDay(day);
     setModal("calendar");
   };
+  const storageChanged = (id: number, storageLinks: MediaStorageLink[]) => {
+    const confirmed = confirmedMedia.current.get(id);
+    if (confirmed) {
+      confirmedMedia.current.set(id, { ...confirmed, storageLinks });
+      if (stateLoaded && !mediaLoadError) cacheConfirmedMedia();
+    }
+    setAnime(items => items.map(item => item.id === id ? { ...item, storageLinks } : item));
+  };
   const loadDetail = async (id: number, signal?: AbortSignal) => {
     const queueId = mediaLocalIds.current.get(id) || id;
     if (mediaSaveStates[queueId] !== undefined) throw new Error("这条收藏还有未确认的修改，请先重试保存，或刷新核对云端内容。");
@@ -887,15 +1008,26 @@ export default function Home() {
     if (current.id !== id) throw new Error("作品编号不匹配，请重新核对。");
     const previous = confirmedMedia.current.get(current.id);
     confirmedMedia.current.set(current.id, current);
-    if (stateLoaded && !mediaLoadError && previous?.revision !== current.revision) cacheConfirmedMedia();
+    if (stateLoaded && !mediaLoadError && (previous?.revision !== current.revision ||
+        JSON.stringify(previous?.storageLinks) !== JSON.stringify(current.storageLinks))) cacheConfirmedMedia();
     setAnime((items) => items.map((item) => item.id === id ? current : item));
     return current;
   };
-  const openDetails = async (id: number) => {
+  const openDetails = async (id: number, restoring = false) => {
+    detailNavigation.current?.abort();
+    const controller = new AbortController();
+    detailNavigation.current = controller;
     try {
-      if (!await loadDetail(id)) return;
+      if (!await loadDetail(id, controller.signal) || controller.signal.aborted) return;
+      const marker = detailFromHistory(history.state);
+      if (restoring && marker !== id) return;
+      if (marker !== id) history.pushState({ ...history.state, libraryDetail: id }, "", location.href);
       setDetailId(id); setModal("detail");
-    } catch (error) { setToast(error instanceof Error ? error.message : "读取收藏详情失败，请重试。"); }
+    } catch (error) {
+      if (!controller.signal.aborted) setToast(error instanceof Error ? error.message : "读取收藏详情失败，请重试。");
+    } finally {
+      if (detailNavigation.current === controller) detailNavigation.current = null;
+    }
   };
   const discardDetailEdits = (id: number) => {
     const queueId = mediaLocalIds.current.get(id) || id;
@@ -911,6 +1043,7 @@ export default function Home() {
   const closeSecondary = (after?: () => void) => {
     if (!modal || closingModal) return;
     const closing = modal;
+    if (closing === "detail" && detailFromHistory(history.state) === detailId) history.back();
     setClosingModal(closing);
     window.setTimeout(() => {
       setModal(null); setClosingModal(null);
@@ -921,7 +1054,38 @@ export default function Home() {
       after?.();
     }, 190);
   };
+  useEffect(() => () => detailNavigation.current?.abort(), [activeView, activeMedia, activeStatus, modal]);
+  useEffect(() => {
+    // A second Back or Forward may arrive during the drawer's exit animation.
+    if (!modal && restoreAfterClose.current !== undefined) {
+      const id = restoreAfterClose.current;
+      restoreAfterClose.current = undefined;
+      if (detailFromHistory(history.state) === id) void openDetails(id, true);
+    }
+    const pop = () => {
+      detailNavigation.current?.abort();
+      const target = detailFromHistory(history.state);
+      if (closingModal) {
+        if (closingModal === "detail") restoreAfterClose.current = target;
+        return;
+      }
+      if (modal === "detail" && detailId && target !== detailId) {
+        if (detailGuard.current && !detailGuard.current()) {
+          history.pushState({ ...history.state, libraryDetail: detailId }, "", location.href);
+          return;
+        }
+        restoreAfterClose.current = target;
+        discardDetailEdits(detailId);
+        closeSecondary();
+      } else if (!modal && target) {
+        void openDetails(target, true);
+      }
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  });
   const rateAnime = (id: number, score: number, now: number) => {
+    if (!stateLoaded || mediaLoadError) { setToast("待收藏核对完成后再修改"); return; }
     const current = anime.find((item) => item.id === id);
     if (!current || current.mediaType === "visual") return;
     saveInBackground({ ...current, score, updatedAt: now }, `已评分 ${score} · ${scoreLabels[score]}`);
@@ -929,6 +1093,7 @@ export default function Home() {
   };
 
   const adjust = (id: number, delta: number, now: number) => {
+    if (!stateLoaded || mediaLoadError) { setToast("待收藏核对完成后再修改"); return; }
     const current = anime.find((item) => item.id === id);
     const nextProgress = current ? Math.min(current.total, Math.max(0, current.progress + delta)) : 0;
     if (current) saveInBackground({ ...current, progress: nextProgress, status: current.status === "wish" && nextProgress > 0 ? "watching" : current.status, updatedAt: now }, delta > 0 ? "已记录一集" : "已撤销一集");
@@ -1033,22 +1198,24 @@ export default function Home() {
       coverZoom: deviceForm.coverZoom,
       coverOffsetX: deviceForm.coverOffsetX,
       coverOffsetY: deviceForm.coverOffsetY,
-      tags: deviceForm.tags.split(/[,，、\s]+/).map((tag) => tag.trim()).filter(Boolean).slice(0, 12),
+      tags: deviceDraft && deviceForm.tags === deviceDraft.tags.join("，")
+        ? deviceDraft.tags : deviceForm.tags.split(/[,，、\n]+/).map((tag) => tag.trim()).filter(Boolean).slice(0, 12),
       rating: deviceForm.rating !== "" && Number.isInteger(Number(deviceForm.rating)) ? Math.min(10, Math.max(1, Number(deviceForm.rating))) : null,
       review: deviceForm.review.trim(),
       updatedAt: Date.now(),
     };
     const isNew = !deviceDraft;
     const requested: DevicePayload = {
-      id: deviceDraft?.id, name: device.name, category: device.category, subCategory: device.subCategory, status: device.status,
+      id: deviceDraft?.id, expectedUpdatedAt: deviceDraft?.updatedAt, name: device.name, category: device.category, subCategory: device.subCategory, status: device.status,
       price: device.price, currency: device.currency, purchaseDate: device.purchaseDate, receiptImage: device.receiptImage, coverImage: device.coverImage,
       coverPositionX: device.coverPositionX, coverPositionY: device.coverPositionY, coverZoom: device.coverZoom,
       coverOffsetX: device.coverOffsetX, coverOffsetY: device.coverOffsetY, tags: device.tags, rating: device.rating, review: device.review,
     };
-    const saved = normalizeDevice(await deviceDraftWriter.current.save(requested, saveDevice));
+    const saved = normalizeDevice(await deviceDraftWriter.current.save(requested, saveDevice, async id =>
+      (await loadDevices()).devices.find(device => device.id === id)));
     setDevices((items) => items.some((item) => item.id === saved.id) ? items.map((item) => item.id === saved.id ? saved : item) : [saved, ...items]);
     closeSecondary();
-    setToast(isNew ? "设备已加入藏品库" : "设备信息已更新");
+    setToast(isNew ? `设备已加入藏品库 · ${collectionNumber(saved.id, "devices")}` : "设备信息已更新");
   };
   const deleteDevice = async (id: number) => {
     if (!devicesPersistable) { setToast("请等待藏品读取成功后再删除；读取失败时请重新加载。"); return; }
@@ -1128,7 +1295,10 @@ export default function Home() {
     const newItem: Anime = { id: addDraftId.current, title: addForm.title.trim(), jp: addForm.jp || "", note: addForm.note || "手动加入月下集", progress: 0, total: isMusic || isVisual || isMovie || isVideo ? 1 : addForm.total || (addForm.mediaType === "game" ? 100 : 12), status: addForm.status, kind: "coral", score: undefined, image: isVisual ? undefined : addForm.image.trim() || (addForm.mediaType === "anime" && addForm.subjectId ? highResCoverUrl(addForm.jp || addForm.title) : ""), thumbnail: isVisual ? galleryCover : isVideo ? addForm.thumbnail.trim() : undefined, images: isVisual ? galleryImages : undefined, subjectId: isVisual || addForm.mediaType === "tv" || isMovie || isVideo ? undefined : addForm.subjectId, mediaType: addForm.mediaType, unit: setting.unit, globalScore: addForm.globalScore, source: isVideo ? "manual" : normalizeMediaSource(addForm.source, addForm.subjectId ? "bangumi" : "manual"), collection: addForm.collection || "", tags: personalTags, musicAlbum: isMusic ? addForm.musicAlbum.trim() : "", musicArtist: isMusic ? addForm.musicArtist.trim() : "", lyricist: isMusic ? addForm.lyricist.trim() : "", composer: isMusic ? addForm.composer.trim() : "", animeSong: isMusic && addForm.animeSong, visualSubtype: isVisual ? addForm.visualSubtype : "other", videoSubtype: isVideo ? normalizeMediaSubtype(addForm.videoSubtype) : "other", sourceUrl: isVisual || isVideo ? addForm.sourceUrl.trim() : "", pixivPid: isVisual ? addForm.pixivPid.trim() : "", author: isVisual ? addForm.author.trim() : "", twitterSource: isVisual ? addForm.twitterSource.trim() : "", characterTags: [], metadata, updatedAt: now };
     await persistAnime(newItem);
     addDraftId.current = null;
-    closeSecondary(); setAddForm(emptyAddForm()); setQuery(""); setToast(isMusic ? "单曲已加入月下集" : isVisual ? "视觉收藏已加入画廊" : isVideo ? "视频已加入月下集" : "已加入月下集");
+    closeSecondary(); setAddForm(emptyAddForm()); setQuery("");
+    const savedId = mediaServerIds.current.get(newItem.id);
+    const message = isMusic ? "单曲已加入月下集" : isVisual ? "视觉收藏已加入画廊" : isVideo ? "视频已加入月下集" : "已加入月下集";
+    setToast(savedId ? `${message} · ${collectionNumber(savedId)}` : message);
   };
   const createCollection = () => {
     const name = collectionName.trim();
@@ -1156,7 +1326,8 @@ export default function Home() {
     const primaryProvider = providers[0] || "manual";
     const source = primaryProvider === "bangumi" || primaryProvider === "anilist" || primaryProvider === "animeschedule" ? primaryProvider : "manual";
     const newItem: Anime = {
-      id: now, title: entry.title, jp: entry.jp, subjectId: source === "bangumi" ? entry.subjectId : undefined, note: `从星期${entry.day}放送表加入`, progress: 0, total: 12,
+      // An optimistic calendar item has no searchable number until the server confirms it.
+      id: -now, title: entry.title, jp: entry.jp, subjectId: source === "bangumi" ? entry.subjectId : undefined, note: `从星期${entry.day}放送表加入`, progress: 0, total: 12,
       status: "watching", kind: "coral", image: entry.coverUrl || highResCoverUrl(entry.coverQuery), next: entry.meta, mediaType: "anime", unit: "集", source, collection: "", tags: ["放送追更"], metadata: normalizeMediaMetadata({ sources: sourceIds, calendarTracking: true }), updatedAt: now,
     };
     setAnime((items) => [...items, newItem]);
@@ -1167,11 +1338,13 @@ export default function Home() {
     closeSecondary(); setToast("修改已保存");
   };
   const removeAnime = (id: number) => {
+    const release = beginBatch();
+    if (!release) { setToast("请先等待当前批量操作结束。"); return; }
     const removed = anime.find((item) => item.id === id);
     setAnime((items) => items.filter((item) => item.id !== id));
     void removePersistedAnime(id).then((deleted) => {
       if (!deleted && removed) setAnime((items) => items.some((item) => item.id === id) ? items : [...items, removed]);
-    });
+    }).finally(release);
     closeSecondary(); setToast("条目已移除");
   };
   const uploadBackground = async (file?: File) => {
@@ -1276,15 +1449,27 @@ export default function Home() {
     <header className="topbar"><div className="topbar-inner">
       <MoonThemeButton />
       <nav className="desktop-nav" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
-      <label className="library-search" inert={modal === "settings"}><span>⌕</span><input type="search" name="collection-search" autoComplete="off" value={listQuery} onChange={(event) => {
+      <label className="library-search" inert={modal === "settings"}><span aria-hidden="true">⌕</span><input type="search" name="collection-search" aria-label={activeView === "devices" ? "搜索藏品或编号" : "搜索收藏或编号"} autoComplete="off" value={listQuery} onChange={(event) => {
         // A password manager can update an unfocused field without a search interaction.
         if (event.currentTarget === document.activeElement) setListQuery(event.currentTarget.value);
-      }} placeholder={activeView === "devices" ? "搜索设备、标签或子类" : "搜索我的收藏"} /></label>
+      }} placeholder={activeView === "devices" ? "搜索藏品或编号" : "搜索收藏或编号"} title="输入 #123 查收藏，#D123 查藏品" /></label>
       <div className="header-actions"><button className="icon-button health-dot" onClick={() => setModal("connectivity")} aria-label="连通性检查"><i /></button><button className={`quiet-button sync-trigger ${modal === "sync" ? "open" : ""}`} onClick={() => modal === "sync" ? closeSecondary() : setModal("sync")} aria-expanded={modal === "sync"}><span className="button-label">同步</span><i className="sync-chevron" aria-hidden="true" /></button><ActionButton variant="primary" className="add-trigger" onClick={() => activeView === "devices" ? openDeviceEditor(null) : setModal("add")}><span className="plus-icon" aria-hidden="true">＋</span><span className="button-label">添加</span></ActionButton><button className="avatar" onClick={() => setModal("settings")} aria-label="打开偏好设置">{avatarUrl ? <img src={avatarUrl} alt="自定义头像" /> : DEFAULT_AVATAR_INITIAL}</button>{modal === "sync" && <><button className="popover-dismiss" onClick={() => closeSecondary()} aria-label="关闭同步菜单" /><LazyPanel close={() => closeSecondary()}><SyncMenu close={() => closeSecondary()} syncing={syncing} open={openSyncDialog} /></LazyPanel></>}</div>
     </div></header>
     <nav className="mobile-view-tabs" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
 
     <div className="page-wrap">
+      {((activeView === "acg" && anime.length > 0 && !stateLoaded) || (activeView === "devices" && devices.length > 0 && !devicesLoaded)
+        || (!preferencesReady && !preferencesError && (anime.length > 0 || devices.length > 0))) &&
+        <section className="save-notices" role="status">正在核对云端数据，请稍后再编辑。</section>}
+      {cloudChanged && <section className="save-notices"><div role="status"><span>请刷新以核对云端最新内容。</span>
+        <button disabled={!!modal || preferencesSaving || hasUnconfirmedChanges} onClick={() => window.location.reload()}>刷新</button>
+        <button onClick={() => setCloudChanged(false)}>稍后</button>
+      </div></section>}
+      {activeView === "devices" && !numberSearch && searchingLibrary && devicesLoaded && !deviceLoadError && <div className="search-scope" role="status">
+        <span>在当前藏品筛选中搜索 · {visibleDevices.length} 项</span>
+        <button onClick={() => { setDeviceCategoryTab("all"); setDeviceSubCategory("all"); setDeviceStatusTab("all"); }}>扩大到全部藏品</button>
+        <button onClick={() => setListQuery("")}>清除搜索</button>
+      </div>}
       {((!stateLoaded && !anime.length) || (!devicesLoaded && !devices.length && activeView === "devices") || mediaLoadError || deviceLoadError) && <section className="save-notices" aria-label="加载状态">
         {!stateLoaded && !anime.length && <p role="status">正在读取收藏…</p>}
         {!devicesLoaded && !devices.length && activeView === "devices" && <p role="status">正在读取藏品…</p>}
@@ -1296,13 +1481,13 @@ export default function Home() {
         {Object.entries(mediaSaveStates).map(([id, error]) => <div key={id} role={error ? "alert" : "status"}><span>{error || "正在保存收藏…"}</span>{error && <button onClick={() => { const failed = failedMediaSaves.current.get(Number(id)); if (failed) void persistAnime(failed.item, failed.original).catch(() => undefined); }}>重试保存</button>}</div>)}
         {Object.values(mediaSaveStates).some(Boolean) && <button onClick={() => window.location.reload()}>刷新核对云端</button>}
       </section>}
-      {(activeView !== "acg" || activeMedia !== "visual") && <CollectionSummary
+      {!numberSearch && (activeView !== "acg" || activeMedia !== "visual") && <CollectionSummary
         beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts}
         activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment}
       />}
-      {activeView === "acg" ? <MediaLibrary
+      {activeView === "acg" ? <MediaLibrary numberSearch={numberSearch} batch={{ busy: batchBusy, begin: beginBatch }} searchQuery={listQuery} searchGroups={searchGroups} ready={locationReady && stateLoaded && !mediaLoadError} searching={searchingLibrary} clearSearch={() => setListQuery("")}
         galleryEditor={{
-          load: loadDetail, pending: (id) => mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
+          load: loadDetail, onStorageChange: storageChanged, pending: (id) => pendingMediaChanges.current.has(mediaLocalIds.current.get(id) || id) || mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
           save: async (item, original) => {
             await persistAnime(item, original);
             return confirmedMedia.current.get(item.id) || item;
@@ -1311,13 +1496,13 @@ export default function Home() {
           visualSubtypeLabels, videoSubtypeLabels, syncSettings, titleMode,
         }}
         anime={anime} visibleAnime={visibleAnime} collections={collections} activeStatus={activeStatus} setActiveStatus={setActiveStatus} statusCounts={statusCounts}
-        activeMedia={activeMedia} setActiveMedia={setActiveMedia} includeStandaloneMedia={includeStandaloneMedia} setIncludeStandaloneMedia={setIncludeStandaloneMedia} mediaOrder={mediaOrder} mediaDragIndex={mediaDragIndex} moveMediaTab={moveMediaTab}
+        activeMedia={resultMedia} setActiveMedia={setActiveMedia} includeStandaloneMedia={includeStandaloneMedia} setIncludeStandaloneMedia={setIncludeStandaloneMedia} mediaOrder={mediaOrder} mediaDragIndex={mediaDragIndex} moveMediaTab={moveMediaTab}
         activeCollection={activeCollection} setActiveCollection={setActiveCollection} selectCollection={selectCollection} openCollectionManager={() => setModal("collection_manager")}
         openAdd={() => setModal("add")} openCollection={() => setModal("collection")} openSubtypeManager={openSubtypeManager} acgLayout={acgLayout} setAcgLayout={setAcgLayout} musicLayout={musicLayout} setMusicLayout={setMusicLayout}
         ratingScope={ratingScope} setRatingScope={setRatingScope} scoreFloor={scoreFloor} setScoreFloor={setScoreFloor} activeTags={activeTags} setActiveTags={setActiveTags} tagCounts={tagCounts} setTagPreferences={setTagPreferences} hideDropped={hideDropped} setHideDropped={setHideDropped} sortOptions={sortOptions} sortMode={sortMode} setSortMode={setSortMode}
         musicAlbum={musicAlbum} setMusicAlbum={setMusicAlbum} musicArtist={musicArtist} setMusicArtist={setMusicArtist} musicLyricist={musicLyricist} setMusicLyricist={setMusicLyricist} animeSongsOnly={animeSongsOnly} setAnimeSongsOnly={setAnimeSongsOnly} visualSubtype={visualSubtype} setVisualSubtype={setVisualSubtype} visualSubtypeLabels={visualSubtypeLabels} videoSubtype={videoSubtype} setVideoSubtype={setVideoSubtype} videoSubtypeLabels={videoSubtypeLabels}
         onAdjust={(id, delta) => adjust(id, delta, Date.now())} onDetails={openDetails} onRate={(id, score) => rateAnime(id, score, Date.now())} onBatchDelete={deleteSelectedAnime} titleMode={titleMode} openCalendar={openCalendar} toggleCalendarTracking={(entry) => toggleCalendarTracking(entry, Date.now())} airingSchedules={airingSchedules} airingBySubjectId={airingBySubjectId}
-      /> : <DeviceLibrary
+      /> : <DeviceLibrary numberSearch={numberSearch} ready={locationReady && devicesLoaded && !deviceLoadError} searching={searchingLibrary}
         deviceCount={devices.length} categoryCounts={categoryCounts} visibleDevices={visibleDevices} activeCount={activeDeviceCount} totalInvestment={totalInvestment} categoryTab={deviceCategoryTab} setCategoryTab={setDeviceCategoryTab} categories={deviceCategories} categoryLabels={deviceCategoryLabels} statusTab={deviceStatusTab} setStatusTab={setDeviceStatusTab} visibleSubCategories={visibleDeviceSubCategories} subCategory={deviceSubCategory} setSubCategory={setDeviceSubCategory} openCategoryManager={openDeviceCategoryManager} layout={deviceLayout} setLayout={setDeviceLayout} openEditor={openDeviceEditor} onDelete={deleteDevice} onReceipt={openReceipt}
       />}
     </div>
@@ -1354,7 +1539,7 @@ export default function Home() {
     {modal === "connectivity" && <ConnectivityModal close={() => closeSecondary()} />}
     {modal === "calendar" && <CalendarModal initialDay={calendarDay} close={() => closeSecondary()} titleMode={titleMode} anime={anime} airingSchedules={airingSchedules} toggle={(entry) => toggleCalendarTracking(entry, Date.now())} refreshSchedules={refreshAiringSchedules} />}
     {modal === "complete" && completionId !== null && <CompletionModal item={anime.find((item) => item.id === completionId)} close={() => closeSecondary()} confirm={() => completeAnime(Date.now())} />}
-    {detailItem && <DetailDrawer key={detailItem.id} item={detailItem} collections={collections} close={() => { discardDetailEdits(detailItem.id); closeSecondary(); }} save={saveDetails} remove={removeAnime} uploadImage={uploadImageAsset} imageUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} videoSubtypeLabels={videoSubtypeLabels} syncSettings={syncSettings} />}
+    {detailItem && <DetailDrawer onStorageChange={storageChanged} viewerGuard={detailGuard} key={detailItem.id} item={detailItem} collections={collections} close={() => { discardDetailEdits(detailItem.id); closeSecondary(); }} save={saveDetails} remove={removeAnime} uploadImage={uploadImageAsset} imageUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} videoSubtypeLabels={videoSubtypeLabels} syncSettings={syncSettings} />}
     {subtypeMedia && <SubtypeModal media={subtypeMedia}
       labels={subtypeMedia === "visual" ? visualSubtypeLabels : videoSubtypeLabels}
       close={closeSubtypeManager} save={(labels) => saveSubtypes(subtypeMedia, labels, Date.now())} />}

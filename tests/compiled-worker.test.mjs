@@ -51,8 +51,9 @@ test("a declared oversized gallery upload is rejected without waiting for its bo
   assert.equal(JSON.parse(json).code, "upload_too_large");
 });
 
-async function post(worker, token, key, gallery, source) {
+async function post(worker, token, key, gallery, source, options = {}) {
   const form = new FormData();
+  for (const [field, value] of Object.entries(options)) form.set(field, String(value));
   form.set("galleryId", String(gallery));
   form.set("uploadMode", "prepared-v1");
   form.set("sourceSha256", source);
@@ -71,11 +72,11 @@ async function post(worker, token, key, gallery, source) {
   return { status: response.status, replay: response.headers.get("x-idempotent-replay"), body: await response.json() };
 }
 
-async function isolatedWorker(t) {
+async function isolatedWorker(t, overrides = {}) {
   const owner = "isolated-owner";
   const nova = randomUUID();
   const hikari = randomUUID();
-  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari });
+  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari, ...overrides });
   t.after(() => worker.dispose());
   const db = await worker.getD1Database("DB");
   for (const name of readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort()) {
@@ -265,4 +266,675 @@ test("library versions are private, bound to a session and track related edits e
   assert.equal(logout.status, 200);
   assert.match(logout.headers.get("clear-site-data"), /"storage"/);
   assert.equal((await worker.dispatchFetch(url, { headers: { cookie } })).status, 401);
+});
+
+test("restored references share a display asset and preview until final removal", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/789";
+  await r2.put(key, display);
+  await r2.put(key + ".wall-v1.webp", preview);
+  for (const id of [1, 2]) {
+    const url = "/api/media-assets?v=789&ref=" + id;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Shared',?,1)").bind(id, owner, url).run();
+    await db.prepare("INSERT INTO user_subject_images(user_key,subject_id,thumbnail,created_at,updated_at) VALUES(?,?,?,1,1)").bind(owner, id, url).run();
+  }
+  for (const id of [1, 2]) {
+    const response = await worker.dispatchFetch("http://localhost/api/agent/media?id=" + id, {
+      method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "shared-delete-" + id },
+    });
+    assert.equal(response.status, 200);
+    for (const suffix of ["", ".wall-v1.webp"]) assert.equal(Boolean(await r2.head(key + suffix)), id === 1);
+  }
+});
+
+test("sensitive actions require credentials and password rotation invalidates old sessions", async t => {
+  const { worker, db } = await isolatedWorker(t);
+  const { pbkdf2Sync } = await import("node:crypto");
+  const password = randomUUID();
+  const salt = randomBytes(16);
+  const digest = pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url");
+  const encoded = ["pbkdf2-sha256", 100000, salt.toString("base64url"), digest].join("$");
+  await db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'fixture',?,1,1)").bind(encoded).run();
+  const submit = (path, body, cookie = "") => worker.dispatchFetch("http://localhost/api/auth/" + path,
+    { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const login = async () => {
+    const res = await submit("login", { username: "fixture", password });
+    assert.equal(res.status, 200);
+    return res.headers.get("set-cookie").split(";")[0];
+  };
+  const first = await login();
+  const other = await login();
+  for (const action of ["duration", "session-delete-all", "2fa-start"]) {
+    assert.equal((await submit("security", { action }, first)).status, 401);
+  }
+  const change = await submit("security", { action: "password", currentPassword: password, newPassword: randomUUID() }, first);
+  assert.equal(change.status, 200);
+  const current = change.headers.get("set-cookie").split(";")[0];
+  for (const cookie of [first, other, current]) {
+    const res = await worker.dispatchFetch("http://localhost/api/auth/security", { headers: { cookie } });
+    assert.equal(res.status, cookie === current ? 200 : 401);
+  }
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").first()).n, 1);
+});
+
+test("duplicate configured Agent identities fail closed", async t => {
+  const fixture = randomUUID();
+  const { worker } = await isolatedWorker(t, { YUEXIAJI_NOVA_TOKEN: fixture, YUEXIAJI_HIKARI_TOKEN: fixture });
+  assert.equal((await worker.dispatchFetch("http://localhost/api/agent", { headers: { authorization: "Bearer " + fixture } })).status, 401);
+});
+
+test("receipt cleanup retains shared device references and never deletes the other purpose", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const prefix = "device-assets/" + owner;
+  for (const purpose of ["receipt","cover"]) await bucket.put(prefix + "/" + purpose + "/999", display);
+  for (const id of [1, 2]) {
+    await db.prepare("INSERT INTO user_devices(id,user_key,name,category,receipt_image,updated_at) VALUES(?,?,'Device','audio',?,1)")
+      .bind(id, owner, "/api/device-assets?purpose=receipt&v=999&ref=" + id).run();
+  }
+  for (const id of [1, 2]) {
+    const res = await worker.dispatchFetch("http://localhost/api/agent/devices?id=" + id,
+      { method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "device-remove-" + id } });
+    assert.equal(res.status, 200);
+    assert.equal(Boolean(await bucket.head(prefix + "/receipt/999")), id === 1);
+    assert.ok(await bucket.head(prefix + "/cover/999"));
+  }
+});
+
+async function browserApi({ db, worker }) {
+  const token = randomUUID();
+  const hash = createHash("sha256").update(token).digest("hex");
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'admin','unused',1,1)"),
+    db.prepare("INSERT INTO admin_sessions(session_token_hash,created_at,expires_at,last_used_at) VALUES(?,?,?,?)").bind(hash, now, now + 600000, now),
+  ]);
+  return async (path, method = "GET", body, raw = false) => {
+    const response = await worker.dispatchFetch("http://localhost" + path, {
+      method, headers: { cookie: "__Host-yuexiaji_session=" + token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (raw) return response;
+    return { status: response.status, body: await response.json() };
+  };
+}
+
+test("gallery replacement requires the version of the returned list and keeps both R2 pairs on conflict", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, nova } = fixture;
+  const api = await browserApi(fixture);
+  const { id } = (await api("/api/media", "POST", { mediaType: "visual", title: "Snapshots" })).body.subject;
+  const path = "/api/gallery/images?subjectId=" + id;
+  const first = await post(worker, nova, "first", id, "a".repeat(64));
+  const initial = (await api(path)).body;
+  const second = await post(worker, nova, "second", id, "b".repeat(64));
+  assert.equal(second.status, 201);
+  for (const expectedRevision of [initial.revision, undefined]) {
+    const result = await api(path, "PATCH", { subjectId: id, images: initial.images, expectedRevision });
+    assert.equal(result.status, 409);
+    assert.equal(result.body.code, "media_conflict");
+  }
+  const current = (await api(path)).body;
+  assert.equal(current.images.length, 2);
+  assert.match(initial.revision, /^[a-f0-9]{64}$/);
+  assert.notEqual(current.revision, initial.revision);
+  assert.equal(current.revision, (await api("/api/media?id=" + id)).body.subjects[0].revision);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  for (const item of [first, second]) {
+    for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await r2.head(item.body.objectKey + suffix));
+  }
+  const ok = await api(path, "PATCH", { subjectId: id, images: current.images.reverse(), expectedRevision: current.revision });
+  assert.equal(ok.status, 200);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").first()).n, 2);
+});
+
+test("gallery limits count every unique image, reject the whole overflow and leave the last R2 pair intact", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, nova } = fixture;
+  const api = await browserApi(fixture);
+  const urls = Array.from({ length: 59 }, (_, i) => "/test/" + i);
+  const fields = { mediaType: "visual", title: "Capacity" };
+  const created = await api("/api/media", "POST", { ...fields, images: urls });
+  const { id, images } = created.body.subject;
+  assert.equal(images.length, 59);
+  const last = await post(worker, nova, "last", id, "c".repeat(64));
+  assert.equal(last.status, 201);
+  const full = (await api("/api/media?id=" + id)).body.subjects[0];
+  assert.equal(full.images.length, 60);
+  const overflow = ["/test/extra", ...full.images];
+  for (const [path, method, body] of [
+    ["/api/media", "POST", { ...fields, images: overflow }],
+    ["/api/media", "POST", { id, expectedRevision: full.revision, images: overflow, title: "no" }],
+    ["/api/gallery/images", "PATCH", { subjectId: id, expectedRevision: full.revision, images: overflow }],
+    ["/api/gallery/images", "POST", { subjectId: id, images: [urls[0], "/test/extra"] }],
+  ]) {
+    const result = await api(path, method, body);
+    assert.equal(result.status, 400);
+    assert.match(result.body.error, /60/);
+  }
+  assert.deepEqual((await api("/api/media?id=" + id)).body.subjects[0], full);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subjects").first()).n, 1);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  assert.equal((await r2.list()).objects.length, 2);
+  const dedup = await api("/api/media", "POST", { id, expectedRevision: full.revision, images: [urls[0], ...full.images] });
+  assert.equal(dedup.status, 200);
+  assert.deepEqual(dedup.body.subject.images.map(i => i.id), full.images.map(i => i.id));
+});
+
+test("gallery reorder and cover-only changes preserve prepared metadata and original deduplication", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, nova, hikari } = fixture;
+  const api = await browserApi(fixture);
+  const { id } = (await api("/api/media", "POST", { mediaType: "visual", title: "Order" })).body.subject;
+  const hashes = ["a".repeat(64), "b".repeat(64)];
+  for (const hash of hashes) await post(worker, nova, hash, id, hash, { sourceUrl: "https://example.invalid/" + hash[0] });
+  const select = "SELECT id, thumbnail, image_hash, width, height, mime, source_url, created_at FROM user_subject_images ORDER BY sort_order";
+  const before = (await db.prepare(select).all()).results;
+  const agent = agentApi(fixture, hikari);
+  const { gallery } = (await agent("gallery?id=" + id)).body;
+  const images = before.map(i => i.thumbnail).reverse();
+  assert.equal((await agent("gallery", "PATCH", { id, images })).status, 409);
+  assert.deepEqual((await db.prepare(select).all()).results, before);
+  assert.equal((await agent("gallery", "PATCH", { id, images, expectedRevision: gallery.revision })).status, 200);
+  assert.deepEqual((await db.prepare(select).all()).results, before.reverse());
+  const current = (await api("/api/media?id=" + id)).body.subjects[0];
+  const cover = await api("/api/media", "POST", {
+    id, expectedRevision: current.revision, images: current.images.map((i, index) => ({ url: i.thumbnail, isCover: index === 0 })),
+  });
+  assert.equal(cover.status, 200);
+  assert.equal(cover.body.subject.thumbnail, before[0].thumbnail);
+  assert.deepEqual((await db.prepare(select).all()).results, before);
+  const reused = await post(worker, nova, "repeat", id, hashes[0]);
+  assert.equal(reused.status, 200);
+  assert.equal(reused.body.skipped, true);
+  assert.equal(reused.body.images.length, 2);
+  assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 4);
+});
+
+test("gallery first append materializes a historical thumbnail once and respects explicit cover choice", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, owner, nova } = fixture;
+  const api = await browserApi(fixture);
+  for (const id of [1, 2, 3, 4]) {
+    const old = "/test/legacy-" + id;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Legacy',?,1)").bind(id, owner, old).run();
+    const path = "/api/gallery/images?subjectId=" + id;
+    const isCover = id === 2;
+    const result = id < 3
+      ? await post(worker, nova, "legacy-" + id, id, String(id).repeat(64), { isCover })
+      : await api(path, "POST", { subjectId: id, images: [old, ...(id === 3 ? ["/test/new"] : [])] });
+    assert.equal(result.status, 201);
+    const images = (await api(path)).body.images;
+    assert.equal(images.length, id === 4 ? 1 : 2);
+    assert.equal(images[0].thumbnail, old);
+    assert.ok(images[0].id > 0);
+    assert.equal(images.filter(i => i.isCover).length, 1);
+    assert.equal(images[0].isCover, !isCover);
+    const saved = (await api("/api/media?id=" + id)).body.subjects[0];
+    assert.equal(saved.thumbnail, isCover ? images[1].thumbnail : old);
+  }
+});
+
+test("gallery legacy cover and prepared append roll back together on insert failure", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(1,?,'visual','Legacy','/test/legacy',1)").bind(owner).run();
+  await db.prepare("CREATE TRIGGER fail_second BEFORE INSERT ON user_subject_images WHEN NEW.sort_order=1 BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+  const result = await post(worker, nova, "fail-second", 1, "a".repeat(64));
+  assert.equal(result.status, 500);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").first()).n, 0);
+  assert.equal((await db.prepare("SELECT thumbnail FROM user_subjects").first()).thumbnail, "/test/legacy");
+  assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 0);
+});
+
+test("gallery input errors leave the browser create key free, uncertain database writes stay locked", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db } = fixture;
+  const api = await browserApi(fixture);
+  const input = { mediaType: "visual", title: "Retry", idempotencyKey: "invalid-gallery" };
+  for (const images of ["oops", null, [{}], ["/test/valid", false], Array.from({ length: 61 }, (_, i) => "/test/" + i)]) {
+    const rejected = await api("/api/media", "POST", { ...input, images });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.code, "media_input_invalid");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
+  }
+  assert.equal((await api("/api/media", "POST", { ...input, images: ["/test/ok"] })).status, 201);
+  await db.prepare("CREATE TRIGGER fail_child BEFORE INSERT ON user_subject_images BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+  const uncertain = await api("/api/media", "POST", { ...input, idempotencyKey: "uncertain", images: ["/test/a"] });
+  assert.equal(uncertain.status, 503);
+  assert.equal(uncertain.body.code, "operation_outcome_unknown");
+  assert.equal((await db.prepare("SELECT status_code FROM agent_operations WHERE idempotency_key='uncertain'").first()).status_code, 102);
+});
+
+function agentApi({ worker, nova }, token = nova) {
+  return async (path, method = "GET", body, key = randomUUID()) => {
+    const res = await worker.dispatchFetch("http://localhost/api/agent/" + path, {
+      method, headers: { authorization: "Bearer " + token, "idempotency-key": key, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+}
+
+test("tag replacement checks supplied media revision, including concurrent writes and replay", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = agentApi(fixture);
+  const { id } = (await api("media", "POST", { title: "Tags", tags: ["old"] })).body.subject;
+  const expectedRevision = (await api("media?id=" + id)).body.subject.revision;
+  const writes = await Promise.all(["first", "second"].map(tag => api("tags", "POST", { id, expectedRevision, tags: [tag] })));
+  assert.deepEqual(writes.map(w => w.status).sort(), [200, 409]);
+  const latest = writes.find(w => w.status === 200).body.tags;
+  for (let i = 0; i < 2; i++) {
+    const stale = await api("tags", "POST", { id, expectedRevision, tags: ["old"] }, "stale-replace");
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.code, "media_conflict");
+  }
+  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, latest);
+  assert.equal((await api("tags", "POST", { id, tags: ["legacy"] })).status, 200);
+  assert.equal((await api("tags", "POST", { id, tags: Array.from({ length: 31 }, (_, i) => String(i)) })).status, 400);
+  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, ["legacy"]);
+});
+
+test("tag deletion filters both full columns before considering the 30 tag limit", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const api = agentApi(fixture);
+  for (const [id, count, extra] of [[1, 30, 1], [2, 29, 2], [3, 30, 2]]) {
+    const tags = Array.from({ length: count }, (_, i) => "primary-" + i);
+    const roles = Array.from({ length: extra }, (_, i) => "role-" + i);
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,tags,character_tags,updated_at) VALUES(?,?,'anime','Tags',?,?,1)")
+      .bind(id, owner, JSON.stringify(tags), JSON.stringify(roles)).run();
+  }
+  const removed = await api("tags?tag=primary-0", "DELETE");
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.changed, 3);
+  const rows = (await db.prepare("SELECT id,tags,character_tags FROM user_subjects ORDER BY id").all()).results;
+  for (const { id, tags, character_tags } of rows) {
+    const all = [...JSON.parse(tags), ...JSON.parse(character_tags)];
+    assert.deepEqual(all, [...Array.from({ length: id === 2 ? 28 : 29 }, (_, i) => "primary-" + (i + 1)), "role-0", ...(id === 1 ? [] : ["role-1"])]);
+    assert.deepEqual((await api("media?id=" + id)).body.subject.tags, all);
+  }
+  assert.equal((await api("tags?tag=role-1", "DELETE")).body.changed, 2);
+  const snapshot = await db.prepare("SELECT deletion_snapshot FROM agent_operations WHERE action='remove' ORDER BY id LIMIT 1").first();
+  assert.equal(JSON.parse(snapshot.deletion_snapshot).length, 3);
+});
+
+test("tag and provenance columns remain byte-identical during unrelated partial writes", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const api = agentApi(fixture);
+  const browser = await browserApi(fixture);
+  const primary = JSON.stringify(Array.from({ length: 30 }, (_, i) => "tag-" + i));
+  for (const [id, type] of [[1, "anime"], [2, "visual"], [3, "video"]]) {
+    await db.prepare(`INSERT INTO user_subjects(id,user_key,type,title,tags,character_tags,note,score,global_score,source,metadata,updated_at)
+      VALUES(?,?,?,'item',?,'[ "role" ]',' note ',8,7.5,'local','{"sources":{"anilist":"123"}}',1)`).bind(id, owner, type, primary).run();
+  }
+  const inspect = () => db.prepare("SELECT id, tags, character_tags, note, score, global_score, source, metadata FROM user_subjects ORDER BY id").all().then(r => r.results);
+  const before = await inspect();
+  await db.prepare("CREATE TRIGGER tags_untouched BEFORE UPDATE OF tags,character_tags ON user_subjects BEGIN SELECT RAISE(ABORT,'tag write'); END").run();
+  for (const [id, route] of [[1,"media"],[2,"gallery"],[3,"video"]]) {
+    assert.equal((await api(route, "PATCH", { id, title: "edited" })).status, 200);
+    const current = (await browser("/api/media?id=" + id)).body.subjects[0];
+    assert.equal(current.tags.length, 31);
+    assert.equal((await browser("/api/media", "POST", { id, collection: "New", expectedRevision: current.revision })).status, 200);
+  }
+  assert.deepEqual(await inspect(), before);
+});
+
+test("versioned browser saves never create records with missing or deleted IDs", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const { id, revision } = (await api("/api/media", "POST", { title: "Original" })).body.subject;
+  assert.equal((await api("/api/media?id=" + id, "DELETE")).status, 200);
+  for (const target of [id, undefined, null, 0, -2, "oops"]) {
+    const request = await api("/api/media", "POST", { id: target, title: "Stale", expectedRevision: revision });
+    assert.ok([404, 409].includes(request.status));
+  }
+  assert.equal((await api("/api/media")).body.subjects.length, 0);
+});
+
+test("device recovery against the browser API retains ID, version and untouched fields", async t => {
+  const { DeviceDraftWriter } = await import("../app/lib/client-save-state.ts");
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const writer = new DeviceDraftWriter();
+  const draft = { name: "Initial", category: "audio", status: "active", tags: ["Project Sekai"], review: "memo", rating: 9, receiptImage: "/test/receipt" };
+  const calls = [];
+  const write = async payload => {
+    calls.push(payload);
+    const result = await api("/api/devices", "POST", payload);
+    assert.equal(result.status, 200);
+    if (calls.length === 1) throw new Error("lost");
+    return result.body;
+  };
+  await assert.rejects(writer.save(draft, write), /lost/);
+  const recovered = await writer.save({ ...draft, name: "Changed" }, write);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(Object.keys(calls[2]).sort(), ["expectedUpdatedAt", "id", "name"]);
+  assert.equal(calls[2].id, recovered.id);
+  const rows = (await fixture.db.prepare("SELECT id,name,review,rating,tags,receipt_image FROM user_devices").all()).results;
+  assert.deepEqual(rows, [{ id: recovered.id, name: "Changed", review: "memo", rating: 9, tags: JSON.stringify(draft.tags), receipt_image: draft.receiptImage }]);
+});
+
+test("scheduled backup failure keeps its alert and still expires due receipts", async t => {
+  const { worker, db, owner } = await isolatedWorker(t);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  await db.prepare("INSERT INTO user_subjects(user_key,type,title,thumbnail,updated_at) VALUES(?,'visual','Invalid','/api/media-assets?v=bad&unknown=test',1)").bind(owner).run();
+  for (const [key, action, status, deadline] of [["due","delete",200,1],["later","delete",200,Date.now()+86400000],["pending","create",102,1],["asset","upload",201,1]]) {
+    await db.prepare(`INSERT INTO agent_operations(user_key,agent,idempotency_key,resource,action,status_code,response_json,deletion_snapshot,redact_after,created_at)
+      VALUES(?,'nova',?,'media',?,?,'{"ok":true}','{}',?,1)`).bind(owner, key, action, status, deadline).run();
+  }
+  const service = await worker.getWorker();
+  const result = await service.scheduled();
+  assert.notEqual(result.outcome, "ok");
+  const alert = (await bucket.list()).objects.find(item => item.key.endsWith("/last-error.json"));
+  assert.ok(alert);
+  assert.match((await (await bucket.get(alert.key)).json()).error, /站内图片/);
+  const rows = (await db.prepare("SELECT idempotency_key,deletion_snapshot,response_json FROM agent_operations ORDER BY id").all()).results;
+  assert.equal(rows[0].deletion_snapshot, null);
+  assert.equal(JSON.parse(rows[0].response_json).code, "receipt_expired");
+  assert.ok(rows.slice(1).every(row => row.deletion_snapshot === "{}"));
+  await db.prepare("UPDATE user_subjects SET thumbnail=''").run();
+  assert.equal((await service.scheduled()).outcome, "ok");
+  assert.equal((await (await bucket.get(alert.key)).json()).error, null);
+});
+
+test("scheduled cleanup failure is observable without suppressing a successful backup", async t => {
+  const { worker, db } = await isolatedWorker(t);
+  await db.prepare("ALTER TABLE agent_operations RENAME COLUMN redact_after TO fixture_deadline").run();
+  const service = await worker.getWorker();
+  assert.notEqual((await service.scheduled()).outcome, "ok");
+  const bucket = await worker.getR2Bucket("BUCKET");
+  assert.ok((await bucket.list()).objects.some(item => item.key.includes("daily-")));
+});
+
+test("session listing omits idle, expired and pending sessions and reports the effective deadline", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const now = Date.now(), day = 86400000;
+  for (const [name, used, expires, pending] of [["idle",31,60,0],["expired",1,-1,0],["pending",1,1,1],["active",29,60,0],["short",1,2,0]]) {
+    await fixture.db.prepare("INSERT INTO admin_sessions(session_token_hash,device_name,created_at,last_used_at,expires_at,pending) VALUES(?,?,?,?,?,?)")
+      .bind(randomUUID(),name,now-45*day,now-used*day,now+expires*day,pending).run();
+  }
+  const result = await api("/api/auth/security");
+  assert.equal(result.status, 200);
+  const sessions = result.body.sessions;
+  assert.deepEqual(sessions.filter(s => !s.current).map(s => s.deviceName).sort(), ["active","short"]);
+  assert.equal(Date.parse(sessions.find(s => s.deviceName === "active").expiresAt), now+day);
+  assert.equal(Date.parse(sessions.find(s => s.deviceName === "short").expiresAt), now+2*day);
+  assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").first()).n, 6);
+});
+
+test("lost creation and follow-up responses require a fresh device read before reverting the draft", async t => {
+  const { DeviceDraftWriter } = await import("../app/lib/client-save-state.ts");
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const writer = new DeviceDraftWriter();
+  const draft = { name: "Initial", category: "audio", status: "active", tags: ["Project Sekai"], review: "memo", rating: 8 };
+  const calls = [];
+  const write = async payload => {
+    calls.push(payload);
+    const result = await api("/api/devices", "POST", payload);
+    assert.equal(result.status, 200);
+    if (calls.length === 1 || calls.length === 3) throw new Error("lost");
+    return result.body;
+  };
+  const read = async id => (await api("/api/devices")).body.devices.find(device => device.id === id);
+  await assert.rejects(writer.save(draft, write, read), /lost/);
+  await assert.rejects(writer.save({ ...draft, name: "Temporary" }, write, read), /lost/);
+  const before = await read(calls[2].id);
+  assert.equal(before.name, "Temporary");
+  const saved = await writer.save(draft, write, read);
+  assert.deepEqual(calls[3], { id: before.id, expectedUpdatedAt: Date.parse(before.updatedAt), name: "Initial" });
+  assert.equal(saved.id, before.id);
+  const rows = (await fixture.db.prepare("SELECT id,name,review,rating,tags FROM user_devices").all()).results;
+  assert.deepEqual(rows, [{ id: before.id, name: "Initial", review: "memo", rating: 8, tags: JSON.stringify(draft.tags) }]);
+});
+
+test("device recovery compares persisted values and can shorten a long review after two lost responses", async t => {
+  const { DeviceDraftWriter } = await import("../app/lib/client-save-state.ts");
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const writer = new DeviceDraftWriter();
+  const draft = { name: "Original", category: "audio", subCategory: "", status: "active", tags: ["Project Sekai"], review: "memo", rating: 8 };
+  const attempted = { ...draft, review: "长".repeat(2010), subCategory: "a".repeat(38), coverZoom: 600, price: 32.456 };
+  const calls = [];
+  const write = async payload => {
+    calls.push(payload);
+    const result = await api("/api/devices", "POST", payload);
+    assert.equal(result.status, 200);
+    if (calls.length === 1 || calls.length === 3) throw new Error("lost");
+    return result.body;
+  };
+  const read = async id => (await api("/api/devices")).body.devices.find(device => device.id === id);
+  await assert.rejects(writer.save(draft, write, read), /lost/);
+  await assert.rejects(writer.save(attempted, write, read), /lost/);
+  const saved = await writer.save({ ...attempted, review: "保留草稿" }, write, read);
+  assert.deepEqual(Object.keys(calls[3]).sort(), ["expectedUpdatedAt", "id", "review"]);
+  assert.equal(saved.id, calls[2].id);
+  assert.equal(saved.review, "保留草稿");
+  assert.equal(saved.coverZoom, 500);
+  assert.equal(saved.price, 32.46);
+  assert.equal(saved.subCategory.length, 30);
+  assert.deepEqual(saved.tags, draft.tags);
+  assert.equal(saved.rating, 8);
+});
+
+test("legacy leading zeros select the exact display and preview keys for restored references", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, owner } = fixture;
+  const api = await browserApi(fixture);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const media = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/000123";
+  await bucket.put(media, display);
+  await bucket.put(media + ".wall-v1.webp", preview);
+  await bucket.put("device-assets/" + encodeURIComponent(owner) + "/cover/000456", display);
+  for (const [path, expected] of [
+    ["/api/media-assets?v=000123&ref=0", display],
+    ["/api/media-assets?ref=1&v=000123&preview=wall", preview],
+    ["/api/device-assets?purpose=cover&v=000456", display],
+  ]) {
+    const response = await api(path, "GET", undefined, true);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+  }
+  for (const version of ["123", "0", "0000000000000000", "invalid"]) {
+    assert.equal((await api("/api/media-assets?v=" + version, "GET", undefined, true)).status, 404);
+  }
+});
+
+for (const path of ["media", "gallery"]) {
+  test("Agent " + path + " refuses unversioned or stale gallery replacement and retains all objects", async t => {
+    const fixture = await isolatedWorker(t);
+    const { worker, nova } = fixture;
+    const api = agentApi(fixture);
+    const browser = await browserApi(fixture);
+    const { id } = (await browser("/api/media", "POST", { mediaType: "visual", title: "Protected" })).body.subject;
+    const first = await post(worker, nova, "first", id, "c".repeat(64));
+    const read = async () => (await api("media?id=" + id)).body.subject;
+    const before = await read();
+    const second = await post(worker, nova, "second", id, "d".repeat(64));
+    assert.equal(second.status, 201);
+    const current = await read();
+    assert.equal(current.images.length, 2);
+    for (const expectedRevision of [before.revision, undefined]) {
+      const result = await api(path, "PATCH", { id, expectedRevision, title: "Stale", images: before.images });
+      assert.equal(result.status, 409);
+      assert.equal((await read()).revision, current.revision);
+    }
+    const bucket = await worker.getR2Bucket("BUCKET");
+    for (const item of [first, second]) {
+      for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await bucket.head(item.body.objectKey + suffix));
+    }
+    const urls = current.images.map(image => image.thumbnail).reverse();
+    assert.equal((await api(path, "PATCH", { id, images: urls })).status, 409);
+    assert.equal((await api(path, "PATCH", { id, images: urls, expectedRevision: current.revision })).status, 200);
+    assert.deepEqual((await read()).images.map(item => item.imageHash), ["d".repeat(64), "c".repeat(64)]);
+    const extra = ["/test/addition", ...urls];
+    assert.equal((await api(path, "PATCH", { id, images: extra })).status, 200);
+    const changed = [{ thumbnail: urls[0], sourceUrl: "/test/changed" }, urls[1]];
+    assert.equal((await api(path, "PATCH", { id, images: ["/test/addition", ...changed, "/test/new"] })).status, 409);
+    assert.equal((await read()).images.length, 3);
+  });
+}
+
+test("all gallery list edits retain a legacy default cover, unversioned removal fails", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const browser = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  for (const [index, path] of ["media", "gallery", "/api/media", "/api/gallery/images"].entries()) {
+    const id = index + 1;
+    const old = "/test/old-" + id;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Legacy',?,1)").bind(id, owner, old).run();
+    const read = async () => (await browser("/api/media?id=" + id)).body.subjects[0];
+    const before = await read();
+    assert.equal((await browser("/api/media", "POST", { id, thumbnail: "" })).status, 409);
+    assert.equal((await agent("media", "PATCH", { id, thumbnail: "" })).status, 409);
+    assert.equal((await agent("media", "PATCH", { id, mediaType: "video" })).status, 409);
+    assert.equal((await agent("gallery", "PATCH", { id, images: ["/test/new"] })).status, 409);
+    assert.equal((await read()).revision, before.revision);
+    const images = ["/test/new", old];
+    const result = path.startsWith("/")
+      ? await browser(path, path === "/api/media" ? "POST" : "PATCH", { id, subjectId: id, images, expectedRevision: before.revision })
+      : await agent(path, "PATCH", { id, images });
+    assert.equal(result.status, 200, path);
+    const after = await read();
+    assert.equal(after.thumbnail, old);
+    assert.deepEqual(after.images.map(image => image.thumbnail), images);
+    assert.ok(after.images.every(image => image.id > 0));
+    assert.deepEqual(after.images.map(image => image.isCover), [false, true]);
+  }
+});
+
+test("a legacy gallery thumbnail is checked before clipping or reserving a create key", async t => {
+  const fixture = await isolatedWorker(t);
+  const browser = await browserApi(fixture);
+  const target = { title: "Legacy", mediaType: "visual", idempotencyKey: "legacy-thumbnail" };
+  const valid = "/test/" + "a".repeat(494);
+  for (const bad of [{ thumbnail: valid + "1" }, { image: valid + "2" }, { thumbnail: ["bad"] }, { thumbnail: "", image: valid + "4" }]) {
+    const result = await browser("/api/media", "POST", { ...target, ...bad });
+    assert.equal(result.status, 400);
+    assert.equal(result.body.code, "media_input_invalid");
+  }
+  assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
+  const created = await browser("/api/media", "POST", { ...target, thumbnail: valid });
+  assert.equal(created.status, 201);
+  const { id, revision } = created.body.subject;
+  assert.equal(created.body.subject.images[0].thumbnail, valid);
+  for (const field of ["thumbnail", "thumbnailUrl"]) {
+    const patch = await agentApi(fixture)("media", "PATCH", { id, [field]: valid + "3", expectedRevision: revision });
+    assert.equal(patch.status, 400);
+  }
+  assert.equal((await browser("/api/media?id=" + id)).body.subjects[0].revision, revision);
+
+  const historical = valid + "legacy";
+  await fixture.db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(99,?,'visual','Historical',?,1)")
+    .bind(fixture.owner, historical).run();
+  assert.equal((await agentApi(fixture)("media", "PATCH", { id: 99, title: "Edited" })).status, 200);
+  assert.equal((await fixture.db.prepare("SELECT thumbnail FROM user_subjects WHERE id=99").first()).thumbnail, historical);
+  assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM user_subject_images WHERE subject_id=99").first()).n, 0);
+});
+
+test("versioned replacement can clear or repair a long legacy cover without accepting new long URLs", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner, hikari } = fixture;
+  const browser = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  const restricted = agentApi(fixture, hikari);
+  const legacy = "/test/" + "l".repeat(4090);
+  for (const [index, path] of ["/api/gallery/images", "/api/media", "media", "gallery"].entries()) {
+    const id = 1 + index;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Repair',?,1)").bind(id, owner, legacy).run();
+    const read = async () => (await browser("/api/gallery/images?subjectId=" + id)).body;
+    const { revision } = await read();
+    const change = (images, expectedRevision = revision) => {
+      const payload = { id, subjectId: id, expectedRevision, images };
+      return path.startsWith("/") ? browser(path, path === "/api/media" ? "POST" : "PATCH", payload) : agent(path, "PATCH", payload);
+    };
+    assert.equal((await change([], "stale")).status, 409);
+    assert.equal((await change([legacy + "new"])).status, 400);
+    assert.equal((await read()).revision, revision);
+    assert.equal((await restricted("gallery", "PATCH", { id, expectedRevision: revision, images: [] })).status, 403);
+    const replacement = index % 2 ? ["/test/repaired"] : [];
+    assert.equal((await change(replacement)).status, 200, path);
+    assert.deepEqual((await read()).images.map(i => i.thumbnail), replacement);
+    const row = await db.prepare("SELECT thumbnail FROM user_subjects WHERE id=?").bind(id).first();
+    assert.equal(row.thumbnail, replacement[0] || "");
+  }
+});
+
+test("an existing long thumbnail can survive append and reorder without being copied to another gallery", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner, hikari } = fixture;
+  const browser = await browserApi(fixture);
+  const legacy = "/test/" + "l".repeat(700);
+  for (const id of [1, 2]) {
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Keep',?,1)").bind(id, owner, legacy).run();
+    const append = id === 1
+      ? await browser("/api/gallery/images", "POST", { subjectId: id, images: ["/test/new"] })
+      : await agentApi(fixture, hikari)("gallery", "PATCH", { id, images: [legacy, "/test/new"] });
+    assert.equal(append.status, id === 1 ? 201 : 200);
+    const read = async () => (await browser("/api/gallery/images?subjectId=" + id)).body;
+    const current = await read();
+    assert.deepEqual(current.images.map(i => i.thumbnail), [legacy, "/test/new"]);
+    assert.equal(current.images[0].isCover, true);
+    assert.equal((await browser("/api/gallery/images", "PATCH", {
+      subjectId: id, expectedRevision: current.revision, images: ["/test/new", legacy],
+    })).status, 200);
+    const next = await read();
+    assert.equal(next.images[1].thumbnail, legacy);
+    assert.equal(next.images[1].id, current.images[0].id);
+    assert.equal(next.images[1].isCover, true);
+  }
+  assert.equal((await browser("/api/media", "POST", { mediaType: "visual", title: "Other", images: [legacy] })).status, 400);
+});
+
+for (const client of ["Agent", "browser"]) {
+  test(client + " conversion to gallery preserves the media cover, display, preview and private fields", async t => {
+    const fixture = await isolatedWorker(t);
+    const { db, worker, owner } = fixture;
+    const browser = await browserApi(fixture);
+    const agent = agentApi(fixture);
+    const url = "/api/media-assets?v=000123";
+    const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/000123";
+    const r2 = await worker.getR2Bucket("BUCKET");
+    await r2.put(key, "display");
+    await r2.put(key + ".wall-v1.webp", "preview");
+    const input = { mediaType: "anime", title: "Convert", image: url, note: "Keep", tags: ["Project Sekai"], score: 8, globalScore: 7.5 };
+    const { id, revision } = (await browser("/api/media", "POST", input)).body.subject;
+    const patch = { id, mediaType: "visual", expectedRevision: revision };
+    const converted = client === "Agent" ? await agent("media", "PATCH", patch) : await browser("/api/media", "POST", patch);
+    assert.equal(converted.status, 200);
+    const record = (await browser("/api/media?id=" + id)).body.subjects[0];
+    assert.equal(record.thumbnail, url);
+    assert.deepEqual(record.images.map(image => [image.thumbnail, image.isCover]), [[url, true]]);
+    assert.ok(record.images[0].id > 0);
+    assert.equal(await (await r2.get(key)).text(), "display");
+    assert.equal(await (await r2.get(key + ".wall-v1.webp")).text(), "preview");
+    const row = await db.prepare("SELECT note,score,global_score,tags FROM user_subjects WHERE id=?").bind(id).first();
+    assert.deepEqual(row, { note: "Keep", score: 8, global_score: 7.5, tags: JSON.stringify(input.tags) });
+  });
+}
+
+test("implicit gallery conversion retains distinct stored artwork and honors explicit image lists", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const browser = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  const primary = "/test/thumb";
+  const cover = "/test/" + "a".repeat(730);
+  for (const [index, images] of [undefined, [], ["/test/replacement"]].entries()) {
+    const id = index + 1;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,image,updated_at) VALUES(?,?,'video','Both',?,?,1)")
+      .bind(id, owner, primary, cover).run();
+    const read = async () => (await browser("/api/media?id=" + id)).body.subjects[0];
+    const patch = { id, mediaType: "visual", expectedRevision: (await read()).revision, images };
+    assert.equal((await agent("media", "PATCH", patch)).status, 200);
+    const record = await read();
+    const expected = images ?? [primary, cover];
+    assert.deepEqual(record.images.map(image => image.thumbnail), expected);
+    assert.equal(record.thumbnail || "", expected[0] || "");
+    assert.ok(record.images.every((image, i) => image.id > 0 && image.isCover === (i === 0)));
+  }
 });

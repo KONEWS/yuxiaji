@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { timingSafeEqualText } from "./admin-auth";
 import { getCurrentUser } from "./current-user";
 
 export type AgentName = "nova" | "hikari" | "codex" | "chatgpt";
@@ -96,7 +97,11 @@ export function authenticateAgent(request: Request): AgentIdentity | Response {
   const token = bearer || request.headers.get("x-agent-token")?.trim();
   if (!token) return errorResponse("缺少 Agent Token", 401, { "www-authenticate": "Bearer" });
 
-  const match = configuredTokens().find(([, configured]) => Boolean(configured && configured.trim() && configured.trim() === token));
+  const matches = configuredTokens().filter(([, value]) => {
+    const configured = value?.trim() ?? "";
+    return configured.length >= 12 && timingSafeEqualText(configured, token);
+  });
+  const match = matches.length === 1 ? matches[0] : undefined;
   if (!match) return errorResponse("Agent Token 无效", 401, { "www-authenticate": "Bearer" });
   return { agent: match[0], userKey: getCurrentUser(request), source: "openclaw" };
 }

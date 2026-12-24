@@ -1,5 +1,8 @@
 "use client";
 
+import type { BatchAccess } from "../../lib/organize-media";
+import { CollectionSummary, OrganizeMedia } from "./organize-media";
+import { ArchiveReview } from "./archive-review";
 import { lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { highResCoverUrl } from "../../lib/client-api";
 import { mediaMeta, mediaSettings, statusLabels, primaryStatusMeta, secondaryStatusMeta } from "../../lib/tracker-data";
@@ -7,7 +10,7 @@ import { isCollectionMediaType, normalizeMediaType, type TagPreferences, type Su
 import { formatAiringCountdown, formatWeekday, week } from "../../lib/anime-airing-time";
 import { calendarEntries } from "../../lib/calendar-tracking";
 import { mediaImageUrl, normalizeMediaImages, type AiringSchedule, type Anime, type CalendarDay, type CalendarEntry, type LayoutMode, type MediaTab, type MediaType, type SortMode, type Status, type TagEntry, type WeekDay } from "../../lib/tracker-types";
-import { CalendarPoster, CoverImage, Rating, RoundedSelect } from "./common";
+import { CalendarPoster, CollectionNumber, CoverImage, NumberSearchHeading, Rating, RoundedSelect, type NumberSearch } from "./common";
 import { groupMusicBy, musicShelfPage, type MusicGroupMode } from "../../lib/music-shelves";
 import { galleryCollection, galleryPageStarts } from "../../lib/gallery-layout";
 import { COLLECTION_PAGE_SIZE } from "../../lib/collection-page";
@@ -19,7 +22,7 @@ import { TagManagerModal } from "./lazy-dialogs";
 
 const LazyGalleryGrid = lazy(() => import("./gallery-grid").then(module => ({ default: module.GalleryGrid })));
 
-function MusicCard({ item, titleMode, onDetails, onRate, selectionMode, selected, onSelect, indexNo }: { item: Anime; titleMode: string; onDetails: (id: number) => void; onRate: (id: number, score: number) => void; selectionMode: boolean; selected: boolean; onSelect: (id: number) => void; indexNo?: number }) {
+function MusicCard({ item, titleMode, onDetails, onRate, selectionMode, selected, onSelect }: { item: Anime; titleMode: string; onDetails: (id: number) => void; onRate: (id: number, score: number) => void; selectionMode: boolean; selected: boolean; onSelect: (id: number) => void }) {
   const title = titleMode === "jp" && item.jp ? item.jp : item.title;
   const cover = item.image || item.thumbnail || "";
   return <article className={`music-record ${selected ? "batch-selected" : ""}`}>
@@ -28,7 +31,7 @@ function MusicCard({ item, titleMode, onDetails, onRate, selectionMode, selected
         <CoverImage key={cover} className="music-record-image" src={cover} alt={`${title}封面`} placeholder="♫" framing={item.metadata || {}} />
         <span className="music-record-open" aria-hidden="true">查看唱片 ↗</span>
       </button>
-      {typeof indexNo === "number" && <span className="music-record-no" aria-hidden="true">NO.{String(indexNo).padStart(3, "0")}</span>}
+      <CollectionNumber id={item.id} onCover />
       {selectionMode && <label className="batch-checkbox poster-checkbox" aria-label={`选择${item.title}`}><input type="checkbox" checked={selected} onChange={() => onSelect(item.id)} /></label>}
       {item.animeSong && <span className="music-record-badge">动漫歌曲</span>}
     </div>
@@ -42,7 +45,7 @@ function MusicCard({ item, titleMode, onDetails, onRate, selectionMode, selected
   </article>;
 }
 
-function MusicListRow({ item, titleMode, onDetails, selectionMode, selected, onSelect, indexNo }: { item: Anime; titleMode: string; onDetails: (id: number) => void; selectionMode: boolean; selected: boolean; onSelect: (id: number) => void; indexNo?: number }) {
+function MusicListRow({ item, titleMode, onDetails, selectionMode, selected, onSelect }: { item: Anime; titleMode: string; onDetails: (id: number) => void; selectionMode: boolean; selected: boolean; onSelect: (id: number) => void }) {
   const displayTitle = titleMode === "jp" && item.jp ? item.jp : item.title;
   const cover = item.image || item.thumbnail || "";
   const artist = item.musicArtist || "歌手未记录";
@@ -55,7 +58,7 @@ function MusicListRow({ item, titleMode, onDetails, selectionMode, selected, onS
         <CoverImage key={cover} className="music-list-cover-image" src={cover} alt={`${item.title}封面`} placeholder={item.title.slice(0, 2)} framing={item.metadata || {}} />
       </button>
       <div className="music-list-info">
-        {typeof indexNo === "number" && <span className="music-list-no" aria-hidden="true">NO.{String(indexNo).padStart(3, "0")}</span>}
+        <CollectionNumber id={item.id} />
         <button type="button" className="music-list-title" onClick={() => onDetails(item.id)} title={displayTitle}>{displayTitle}</button>
         <div className="music-list-artist"><span title={artist}>{artist}</span>{item.animeSong && <em>动漫歌曲</em>}</div>
         {credits && <div className="music-list-credits" title={credits}>{credits}</div>}
@@ -71,13 +74,13 @@ function MusicListRow({ item, titleMode, onDetails, selectionMode, selected, onS
 
 const MUSIC_GROUP_MODES: [MusicGroupMode, string][] = [["artist", "按歌手"], ["album", "按专辑"], ["year", "按年份"]];
 
-function MusicShelves({ groups, catalogNo, titleMode, onDetails, onRate, selectionMode, selectedIds, onSelect }: { groups: ReturnType<typeof musicShelfPage>; catalogNo: Map<number, number>; titleMode: string; onDetails: (id: number) => void; onRate: (id: number, score: number) => void; selectionMode: boolean; selectedIds: Set<number>; onSelect: (id: number) => void }) {
+function MusicShelves({ groups, titleMode, onDetails, onRate, selectionMode, selectedIds, onSelect }: { groups: ReturnType<typeof musicShelfPage>; titleMode: string; onDetails: (id: number) => void; onRate: (id: number, score: number) => void; selectionMode: boolean; selectedIds: Set<number>; onSelect: (id: number) => void }) {
   return <div className="music-shelves">
     {groups.map((group) => <section key={group.label} className="music-shelf" aria-label={`${group.label} 陈列架`}>
       <div className="music-shelf-head"><h3>{group.label}</h3><span>{group.total} 首</span></div>
       <div className="music-shelf-board">
         <div className="anime-grid music-record-grid">
-          {group.items.map((item) => <MusicCard key={item.id} item={item} titleMode={titleMode} onDetails={onDetails} onRate={onRate} selectionMode={selectionMode} selected={selectedIds.has(item.id)} onSelect={onSelect} indexNo={catalogNo.get(item.id)} />)}
+          {group.items.map((item) => <MusicCard key={item.id} item={item} titleMode={titleMode} onDetails={onDetails} onRate={onRate} selectionMode={selectionMode} selected={selectionMode && selectedIds.has(item.id)} onSelect={onSelect} />)}
         </div>
       </div>
     </section>)}
@@ -114,13 +117,13 @@ function AnimeCard({ item, onAdjust, onDetails, onRate, titleMode, layout, visua
   const actions = <>{tracksProgress && <><button className="square" onClick={() => onAdjust(item.id, -setting.step)} aria-label="撤销上次进度">−</button><button className="record" onClick={() => onAdjust(item.id, setting.step)}>{setting.action}</button></>}<button className="text-button" onClick={() => onDetails(item.id)}>详情 <span>↗</span></button></>;
   if (layout === "list") return <article className={`anime-list-row ${selected ? "batch-selected" : ""}`}>
     <div className="anime-list-category">{selectionMode && <label className="batch-checkbox" aria-label={`选择${item.title}`}><input type="checkbox" checked={selected} onChange={() => onSelect(item.id)} /></label>}<span className={`media-badge media-${mediaType}`}>{mediaLabel}</span>{statusLabel && <small>{statusLabel}</small>}</div>
-    <div className={isVisual ? "anime-list-main gallery-list-main" : "anime-list-main"}><div className="anime-list-title-line"><h3>{displayTitle}</h3><span className="anime-list-subtitle">{item.jp || item.source || "未记录来源"}</span>{item.tags.length > 0 && <span className="anime-list-tags">{item.tags.slice(0, 3).map((tag) => <span key={tag}>#{tag}</span>)}</span>}</div>{airingInfo}</div>
+    <div className={isVisual ? "anime-list-main gallery-list-main" : "anime-list-main"}><CollectionNumber id={item.id} /><div className="anime-list-title-line"><h3>{displayTitle}</h3><span className="anime-list-subtitle">{item.jp || item.source || "未记录来源"}</span>{item.tags.length > 0 && <span className="anime-list-tags">{item.tags.slice(0, 3).map((tag) => <span key={tag}>#{tag}</span>)}</span>}</div>{airingInfo}</div>
     {!isVisual && <div className="anime-list-score"><b>{item.score ? item.score.toFixed(1) : "—"}</b><small>个人评分</small></div>}
     <div className="anime-list-progress">{isMusic ? <small>{item.musicArtist || "单曲"}</small> : isVisual ? <small>{item.visualSubtype ? visualSubtypeLabels[item.visualSubtype] : "视觉收藏"}</small> : isVideo ? <small>{item.videoSubtype ? videoSubtypeLabels[item.videoSubtype] : "视频收藏"}</small> : <><b>{progressText}</b><small>{percentage}%</small></>}</div>
     <div className="anime-list-actions">{actions}</div>
   </article>;
   return <article className={`anime-card ${selected ? "batch-selected" : ""}`}>
-    <div className={`anime-poster poster-${item.kind} ${isVisual ? "gallery-poster" : ""}`}>{selectionMode && <label className="batch-checkbox poster-checkbox" aria-label={`选择${item.title}`}><input type="checkbox" checked={selected} onChange={() => onSelect(item.id)} /></label>}<CoverImage key={cover} className="anime-cover-image" src={cover} alt={`${item.title}封面`} placeholder={item.title.slice(0, 2)} framing={isVisual ? {} : item.metadata || {}} fit={isVisual ? "contain" : "cover"} />{statusLabel && <span className="poster-status">{statusLabel}</span>}{isVisual && galleryCount > 1 && <em className="gallery-count" aria-label={`共 ${galleryCount} 张图片`}>＋{galleryCount - 1}</em>}</div>
+    <div className={`anime-poster poster-${item.kind} ${isVisual ? "gallery-poster" : ""}`}>{selectionMode && <label className="batch-checkbox poster-checkbox" aria-label={`选择${item.title}`}><input type="checkbox" checked={selected} onChange={() => onSelect(item.id)} /></label>}<CoverImage key={cover} className="anime-cover-image" src={cover} alt={`${item.title}封面`} placeholder={item.title.slice(0, 2)} framing={isVisual ? {} : item.metadata || {}} fit={isVisual ? "contain" : "cover"} /><CollectionNumber id={item.id} onCover />{statusLabel && <span className="poster-status">{statusLabel}</span>}{isVisual && galleryCount > 1 && <em className="gallery-count" aria-label={`共 ${galleryCount} 张图片`}>＋{galleryCount - 1}</em>}</div>
     <div className="anime-info">
       <div className="anime-title"><div><h3>{displayTitle}</h3><p><span className={`media-badge media-${mediaType}`}>{mediaLabel}</span>{sourceLabel}{!isVisual && <> · 个人评分 {item.score ? item.score.toFixed(1) : "未评"}</>}</p></div><button type="button" className="mobile-detail-trigger" onClick={() => onDetails(item.id)}>详情</button></div>
       {item.next && <div className="next-episode">{item.next}</div>}
@@ -137,12 +140,17 @@ function AnimeCard({ item, onAdjust, onDetails, onRate, titleMode, layout, visua
 }
 
 function WeeklyCalendar({ open, toggle, titleMode, airingSchedules, anime }: { open: (day: CalendarDay) => void; toggle: (item: CalendarEntry) => void; titleMode: string; airingSchedules: AiringSchedule[]; anime: Anime[] }) {
-  const [activeDay, setActiveDay] = useState<WeekDay>("五");
+  const [activeDay, setActiveDay] = useState<WeekDay>(() => week[(new Date(Date.now() + 8 * 3600_000).getUTCDay() + 6) % 7]);
   const mini = useMemo(() => calendarEntries(airingSchedules, anime, activeDay, 5), [activeDay, airingSchedules, anime]);
   return <aside className="schedule-panel"><div className="schedule-title"><div><p>星期{activeDay}</p><h2>放送更新</h2></div><button onClick={() => open("all")}>查看全部 <span>→</span></button></div><div className="week-strip">{week.map((day) => <button key={day} className={day === activeDay ? "active" : ""} onClick={() => setActiveDay(day)} aria-pressed={day === activeDay}><b>{day}</b></button>)}</div><div className="schedule-list">{mini.map((item) => <div key={`${item.source}:${item.subjectId ?? item.title}:${item.day}`} className={`schedule-row ${item.followed ? "current" : ""}`}><button className="schedule-open" onClick={() => open(activeDay)}><CalendarPoster item={item} /><span><b>{titleMode === "jp" && item.jp ? item.jp : item.title}</b><small>{item.meta}</small></span></button><button className="schedule-add" onClick={() => toggle(item)} aria-label={item.followed ? `取消追更${item.title}` : `追番${item.title}`} title={item.followed ? "再次点击取消追更" : "加入追更"}>{item.followed ? "✓" : "＋"}</button></div>)}</div></aside>;
 }
 
 type MediaLibraryProps = {
+  batch: BatchAccess;
+  searchQuery: string;
+  searchGroups: Map<MediaType, number>;
+  ready: boolean; searching: boolean; clearSearch: () => void;
+  numberSearch?: NumberSearch;
   anime: Anime[]; visibleAnime: Anime[]; collections: string[]; activeStatus: Status | "all"; setActiveStatus: (value: Status | "all") => void; statusCounts: Record<Status | "all", number>;
   activeMedia: MediaType | "all"; setActiveMedia: (value: MediaType | "all") => void; includeStandaloneMedia: boolean; setIncludeStandaloneMedia: (value: boolean) => void; mediaOrder: MediaTab[]; mediaDragIndex: { current: number | null }; moveMediaTab: (index: number) => void;
   activeCollection: string; setActiveCollection: (value: string) => void; selectCollection: (value: string) => void;
@@ -156,7 +164,8 @@ type MediaLibraryProps = {
 
 export function MediaLibrary(props: MediaLibraryProps) {
   const [canDragMedia, setCanDragMedia] = useState(true);
-  const [selectionMode, setSelectionMode] = useState(false);
+  const [selecting, setSelectionMode] = useState(false);
+  const selectionMode = selecting && !props.numberSearch;
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [musicGroupMode, setMusicGroupMode] = useState<MusicGroupMode>(() => {
@@ -191,12 +200,11 @@ export function MediaLibrary(props: MediaLibraryProps) {
   const gallery = useMemo(() => isGallery ? galleryCollection(props.visibleAnime, props.titleMode) : null,
     [isGallery, props.visibleAnime, props.titleMode]);
   const filterCount = props.activeTags.length + Number(props.activeCollection !== "all");
-  const musicShelf = props.activeMedia === "music" && props.musicLayout === "grid";
+  const musicShelf = !props.numberSearch && props.activeMedia === "music" && props.musicLayout === "grid";
   const groups = useMemo(() => musicShelf ? groupMusicBy(props.visibleAnime, musicGroupMode) : [], [musicShelf, props.visibleAnime, musicGroupMode]);
-  const { items: pageItems, anchor: pageAnchor, range: pageRange, total: pageTotal, go: goPage } = useCollectionPage(props.visibleAnime, musicShelf ? musicGroupMode : "");
-  const catalogNo = useMemo(() => new Map(musicShelf ? props.visibleAnime.map((item, index) => [item.id, index + 1] as const) : []), [musicShelf, props.visibleAnime]);
+  const { items: pageItems, anchor: pageAnchor, range: pageRange, total: pageTotal, go: goPage } = useCollectionPage(props.visibleAnime, musicShelf ? musicGroupMode : "", undefined, props.ready && !props.numberSearch && !isGallery && "media");
   const musicStats = useMemo(() => {
-    if (props.activeMedia !== "music") return null;
+    if (props.activeMedia !== "music" || props.numberSearch) return null;
     const albums = new Set<string>();
     const artists = new Set<string>();
     const lyricists = new Set<string>();
@@ -212,7 +220,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
     }
     const sorted = (values: Set<string>) => [...values].sort((a, b) => a.localeCompare(b, "zh-CN"));
     return { total, animeSongs, average: scored ? sum / scored : null, albums: sorted(albums), artists: sorted(artists), lyricists: sorted(lyricists) };
-  }, [props.activeMedia, props.anime]);
+  }, [props.activeMedia, props.anime, props.numberSearch]);
   useEffect(() => {
     const mediaQuery = window.matchMedia("(min-width: 681px)");
     const update = () => setCanDragMedia(mediaQuery.matches);
@@ -228,6 +236,9 @@ export function MediaLibrary(props: MediaLibraryProps) {
     const common = available.filter((entry) => !entry.pinned);
     return [...pinned, ...common].slice(0, 15);
   }, [tagCounts]);
+  const selectionScope = selectionMode ? JSON.stringify([props.searchQuery, props.activeMedia, props.includeStandaloneMedia,
+    props.activeStatus, props.activeCollection, props.activeTags, props.ratingScope, props.scoreFloor, props.hideDropped,
+    props.musicAlbum, props.musicArtist, props.musicLyricist, props.animeSongsOnly, props.visualSubtype, props.videoSubtype]) : "";
   const selectedVisibleIds = useMemo(() => selectedIds.size ? props.visibleAnime.filter((item) => selectedIds.has(item.id)).map((item) => item.id) : [], [props.visibleAnime, selectedIds]);
   const allVisibleSelected = props.visibleAnime.length > 0 && selectedVisibleIds.length === props.visibleAnime.length;
   const toggleSelection = useCallback((id: number) => setSelectedIds((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }), []);
@@ -271,11 +282,33 @@ export function MediaLibrary(props: MediaLibraryProps) {
   const layout = props.activeMedia === "music" ? props.musicLayout : props.acgLayout;
   const setLayout = props.activeMedia === "music" ? props.setMusicLayout : props.setAcgLayout;
   const musicList = props.activeMedia === "music" && layout === "list";
-  const emptyState = !pageTotal && <div className="empty-state"><b>这里暂时没有收藏</b><p>可以调整筛选条件，或者添加一个新条目。</p><button onClick={props.openAdd}>添加收藏</button></div>;
-  return <><section className={`content-grid ${props.activeMedia === "music" ? "music-library" : isGallery ? "gallery-library" : ""}`}><div className="library-panel"><div className="section-title"><div><h2>{gallery ? "画廊" : activeMediaLabel}</h2><p>{gallery ? `${props.visibleAnime.length} 件作品 · ${gallery.photos.length} 张图片` : musicStats ? `${props.visibleAnime.length} 首音乐 · ${musicStats.albums.length} 张专辑 · ${musicStats.artists.length} 位歌手` : `${props.visibleAnime.length} 个条目 · ${mediaScopeLabel}`}</p></div>{!gallery && <div className="section-title-actions"><div className="view-toggle" role="group" aria-label="收藏库显示方式"><button type="button" className={layout === "grid" ? "active" : ""} onClick={() => setLayout("grid")} aria-label="网格显示" aria-pressed={layout === "grid"} title="网格显示">▦</button><button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")} aria-label="列表显示" aria-pressed={layout === "list"}>☷</button></div><button className="mobile-add" onClick={props.openAdd}>＋</button></div>}</div>
+  const emptyState = props.ready && !props.numberSearch && !pageTotal && (props.searching ? <div className="empty-state"><b>当前范围内没有匹配的收藏</b><button onClick={props.clearSearch}>清除搜索</button><button onClick={showAllMedia}>扩大到全部媒体</button></div> : <div className="empty-state"><b>这里暂时没有收藏</b><p>可以调整筛选条件，或者添加一个新条目。</p><button onClick={props.openAdd}>添加收藏</button></div>);
+  return <><section className={`content-grid ${props.activeMedia === "music" ? "music-library" : isGallery ? "gallery-library" : ""}${props.numberSearch ? " number-results" : ""}`}><div className="library-panel">
+    <div className="section-title">
+      {props.numberSearch
+        ? <NumberSearchHeading search={props.numberSearch} count={pageTotal} label={gallery ? "画廊" : activeMediaLabel} />
+        : <div><h2>{gallery ? "画廊" : activeMediaLabel}</h2><p>{gallery ? `${props.visibleAnime.length} 件作品 · ${gallery.photos.length} 张图片` : musicStats ? `${props.visibleAnime.length} 首音乐 · ${musicStats.albums.length} 张专辑 · ${musicStats.artists.length} 位歌手` : `${props.visibleAnime.length} 个条目 · ${mediaScopeLabel}`}</p></div>}
+      {!gallery && (!props.numberSearch || pageTotal > 0) && <div className="section-title-actions"><div className="view-toggle" role="group" aria-label="收藏库显示方式"><button type="button" className={layout === "grid" ? "active" : ""} onClick={() => setLayout("grid")} aria-label="网格显示" aria-pressed={layout === "grid"} title="网格显示">▦</button><button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")} aria-label="列表显示" aria-pressed={layout === "list"}>☷</button></div>{!props.numberSearch && <button className="mobile-add" onClick={props.openAdd}>＋</button>}</div>}
+    </div>
+    {!props.numberSearch && <>
+    {props.ready && <ArchiveReview items={props.anime} open={props.onDetails} />}
+    {props.searching && <div className="search-scope" role="status">
+      <span>在{activeMediaLabel}当前筛选中搜索 · {props.visibleAnime.length} 项</span>
+      <div className="search-groups" aria-label="全媒体搜索分组">
+        <span>全媒体匹配</span>
+        {[...props.searchGroups].map(([type, count]) => <button key={type} onClick={() => {
+          showAllMedia();
+          props.setActiveMedia(type);
+          props.setVisualSubtype("all"); props.setVideoSubtype("all");
+          props.setMusicAlbum("all"); props.setMusicArtist("all"); props.setMusicLyricist("all"); props.setAnimeSongsOnly(false);
+        }}>{mediaMeta.find(([id]) => id === type)?.[1]} · {count}</button>)}
+        {!props.searchGroups.size && <span>无结果</span>}
+      </div>
+      <button onClick={showAllMedia}>扩大到全部媒体</button><button onClick={props.clearSearch}>清除搜索</button>
+    </div>}
     <div className={gallery && filtersOpen ? "library-nav-row filters-open" : "library-nav-row"}>
       <nav className="status-tabs unified-library-tabs" aria-label="收藏状态与独立媒体">{primaryStatusMeta.map(([id, label]) => <button key={id} className={props.activeStatus === id && (props.activeMedia === "all" || isCollectionMediaType(props.activeMedia)) ? "active" : ""} onClick={() => selectStatus(id)} aria-pressed={props.activeStatus === id && (props.activeMedia === "all" || isCollectionMediaType(props.activeMedia))}>{label}<span>{props.statusCounts[id]}</span></button>)}<i className="library-mode-divider" aria-hidden="true" />{orderedMediaMeta.filter(([id]) => ["music", "visual", "video"].includes(id)).map(([id, label, icon]) => <button key={id} className={`media-mode-button ${props.activeMedia === id ? "active" : ""}`} onClick={() => selectMedia(id as MediaType)} title={label}><i>{icon}</i>{label}</button>)}</nav>
-      <div className="status-actions"><button className={props.activeMedia === "all" && props.activeStatus === "all" && props.includeStandaloneMedia ? "all-status active" : "all-status"} onClick={showAllMedia}>全部 <span>{props.statusCounts.all}</span></button><RoundedSelect className="status-more" value={(props.activeMedia === "all" || isCollectionMediaType(props.activeMedia)) && secondaryStatusMeta.some(([id]) => id === props.activeStatus) ? props.activeStatus : "more"} onChange={(value) => { if (value !== "more") selectStatus(value as Status); }} options={[{ value: "more", label: "更多" }, ...secondaryStatusMeta.map(([id, label]) => ({ value: id, label: `${label} ${props.statusCounts[id]}` }))]} ariaLabel="更多状态" /></div>
+      <div className="status-actions"><button className={props.activeMedia === "all" && props.activeStatus === "all" && props.includeStandaloneMedia ? "all-status active" : "all-status"} onClick={showAllMedia} title="含音乐、画廊和视频">全媒体 <span>{props.statusCounts.all}</span></button><RoundedSelect className="status-more" value={(props.activeMedia === "all" || isCollectionMediaType(props.activeMedia)) && secondaryStatusMeta.some(([id]) => id === props.activeStatus) ? props.activeStatus : "more"} onChange={(value) => { if (value !== "more") selectStatus(value as Status); }} options={[{ value: "more", label: "更多" }, ...secondaryStatusMeta.map(([id, label]) => ({ value: id, label: `${label} ${props.statusCounts[id]}` }))]} ariaLabel="更多状态" /></div>
     </div>
     {gallery && <div className="gallery-toolbar">
       <RoundedSelect value={props.visualSubtype} onChange={props.setVisualSubtype} options={[{ value: "all", label: "全部类型" }, ...Object.entries(props.visualSubtypeLabels).map(([id, label]) => ({ value: id, label }))]} ariaLabel="按画廊子类型筛选" />
@@ -287,10 +320,12 @@ export function MediaLibrary(props: MediaLibraryProps) {
     {gallery && selectionMode && <div className="gallery-batch">
       <span>选择任一图片会选中整件作品，删除时会移除组内全部图片</span>
       <button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!pageTotal}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button>
-      <button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={!selectedVisibleIds.length}>删除已选作品 {selectedVisibleIds.length}</button>
+      <button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={props.batch.busy || !selectedVisibleIds.length}>删除已选作品 {selectedVisibleIds.length}</button>
     </div>}
+    {props.ready && props.activeCollection !== "all" && <CollectionSummary items={props.anime} name={props.activeCollection} />}
+    {props.ready && selectionMode && <OrganizeMedia key={selectionScope} batch={props.batch} selection={selectedIds} selected={props.visibleAnime.filter(item => selectedIds.has(item.id))} collections={props.collections} editor={props.galleryEditor} />}
     {(!gallery || filtersOpen) && <>
-    <div className="collection-controls"><div className="media-tabs" aria-label="媒体分类">{orderedMediaMeta.filter(([id]) => id === "all" || isCollectionMediaType(id)).map(([id, label, icon], index) => <button key={id} draggable={canDragMedia && id !== "all"} onDragStart={() => { if (canDragMedia && id !== "all") props.mediaDragIndex.current = index; }} onDragEnd={() => { props.mediaDragIndex.current = null; }} onDragOver={(event) => { if (canDragMedia && id !== "all") event.preventDefault(); }} onDrop={() => { if (canDragMedia && id !== "all") props.moveMediaTab(index); }} title={id === "all" ? "全部收藏（不含音乐、画廊和视频）" : canDragMedia ? "拖动排序" : label} className={props.activeMedia === id && (id !== "all" || !props.includeStandaloneMedia) ? "active" : ""} onClick={() => selectMedia(id as MediaType | "all")}><i>{icon}</i>{label}</button>)}</div><div className="library-tools"><button className="new-collection" onClick={props.openCollection}>＋ 新建合集</button><button className="collection-menu-button" onClick={props.openCollectionManager} aria-label="管理合集" title="管理合集">☰</button></div></div>
+    <div className="collection-controls"><div className="media-tabs" aria-label="媒体分类">{orderedMediaMeta.filter(([id]) => id === "all" || isCollectionMediaType(id)).map(([id, label, icon], index) => <button key={id} draggable={canDragMedia && id !== "all"} onDragStart={() => { if (canDragMedia && id !== "all") props.mediaDragIndex.current = index; }} onDragEnd={() => { props.mediaDragIndex.current = null; }} onDragOver={(event) => { if (canDragMedia && id !== "all") event.preventDefault(); }} onDrop={() => { if (canDragMedia && id !== "all") props.moveMediaTab(index); }} title={id === "all" ? "全部收藏（不含音乐、画廊和视频）" : canDragMedia ? "拖动排序" : label} className={props.activeMedia === id && (id !== "all" || !props.includeStandaloneMedia) ? "active" : ""} onClick={() => selectMedia(id as MediaType | "all")}><i>{icon}</i>{id === "all" ? "综合收藏" : label}</button>)}</div><div className="library-tools"><button className="new-collection" onClick={props.openCollection}>＋ 新建合集</button><button className="collection-menu-button" onClick={props.openCollectionManager} aria-label="管理合集" title="管理合集">☰</button></div></div>
     {props.collections.length > 0 && <nav className="collection-chips collection-row" aria-label="合集">{props.collections.map((name) => <button key={name} className={props.activeCollection === name ? "active" : ""} onClick={() => props.selectCollection(name)}>{name}</button>)}</nav>}
     <section className="tag-library" aria-label="标签"><div className="tag-library-title"><i>◇</i><h3>标签</h3><span>{tagCounts.length} 个{props.activeTags.length ? ` · 已选 ${props.activeTags.length}` : ""}</span><button className="tag-manage-trigger" onClick={() => setTagManagerOpen(true)}>管理</button></div><div className="tag-library-chips"><button className={props.activeTags.length === 0 ? "active" : ""} onClick={() => props.setActiveTags([])} aria-pressed={props.activeTags.length === 0}>全部</button>{shownTagCounts.map(({ label, count, pinned }) => <button key={label} className={props.activeTags.includes(label) ? "active" : ""} onClick={() => toggleTag(label)} aria-pressed={props.activeTags.includes(label)}>{pinned && <b>★</b>}#{label} <span>({count})</span></button>)}</div></section>
     <div className="sort-filter-bar">
@@ -300,7 +335,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
         {props.activeStatus === "all" && (props.activeMedia === "all" || isCollectionMediaType(props.activeMedia)) && <label className={props.hideDropped ? "active" : ""}><input type="checkbox" checked={props.hideDropped} onChange={(event) => props.setHideDropped(event.target.checked)} />隐藏抛弃</label>}
       </div>}
       <div className="sort-filter-actions">
-        {gallery ? <button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("visual")}>管理子类型</button> : <>{selectionMode && <><button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!props.visibleAnime.length}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button><button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={!selectedVisibleIds.length}>删除已选{selectedVisibleIds.length ? ` ${selectedVisibleIds.length}` : ""}</button></>}<button type="button" className={`batch-select-trigger ${selectionMode ? "active" : ""}`} onClick={toggleSelectionMode} aria-pressed={selectionMode}>{selectionMode ? "取消选择" : "批量选择"}</button></>}
+        {gallery ? <button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("visual")}>管理子类型</button> : <>{selectionMode && <><button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!props.visibleAnime.length}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button><button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={props.batch.busy || !selectedVisibleIds.length}>删除已选{selectedVisibleIds.length ? ` ${selectedVisibleIds.length}` : ""}</button></>}<button type="button" className={`batch-select-trigger ${selectionMode ? "active" : ""}`} onClick={toggleSelectionMode} aria-pressed={selectionMode}>{selectionMode ? "取消选择" : "批量选择"}</button></>}
         <RoundedSelect className="sort-select" closeOnScroll={!isGallery} value={props.sortMode} onChange={props.setSortMode} options={props.sortOptions} ariaLabel="排序方式" />
       </div>
     </div>
@@ -317,23 +352,24 @@ export function MediaLibrary(props: MediaLibraryProps) {
     </div>}
 
     {props.activeMedia === "video" && <div className="music-filter-bar"><RoundedSelect value={props.videoSubtype} onChange={props.setVideoSubtype} options={[{ value: "all", label: "全部" }, ...Object.entries(props.videoSubtypeLabels).map(([id, label]) => ({ value: id, label }))]} ariaLabel="按视频子分类筛选" /><button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("video")}>管理子类型</button></div>}
-    {gallery ? <LazyPanel close={() => selectMedia("all")} fallback={<p role="status">正在打开画廊…</p>}
+    </>}
+    {gallery ? <LazyPanel close={props.numberSearch?.clear ?? (() => selectMedia("all"))} fallback={<p role="status">正在打开画廊…</p>}
       errorFallback={<p role="alert">画廊加载失败，请刷新页面重试。</p>}>
-      {emptyState}<GalleryGrid editor={props.galleryEditor}
+      {emptyState}<GalleryGrid ready={props.ready && !props.numberSearch} editor={props.galleryEditor}
       entries={gallery.wall} photos={gallery.photos}
       labels={props.visualSubtypeLabels} onDetails={props.onDetails}
       selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} /></LazyPanel> : <>
     <div ref={pageAnchor} tabIndex={-1} className="collection-page-anchor" />
     <CollectionPager range={pageRange} total={pageTotal} go={goPage} />
-    {musicShelf && (emptyState || <MusicShelves groups={musicShelfPage(groups, pageRange)} catalogNo={catalogNo} titleMode={props.titleMode} onDetails={props.onDetails} onRate={props.onRate} selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} />)}
-    {!musicShelf && <div className={`anime-grid ${layout === "list" ? "anime-grid-list" : ""} ${musicList ? "music-track-list" : ""}`}>
-      {layout === "list" && (musicList ? <div className="music-list-header"><span>歌曲</span><span>专辑</span><span>评分</span><span>时长</span><span>操作</span></div> : <div className="anime-list-header"><span>分类</span><span>作品名</span><span>评分</span><span>进度</span><span>操作</span></div>)}
-      {pageItems.map((item, index) => musicList
-        ? <MusicListRow key={item.id} item={item} titleMode={props.titleMode} onDetails={props.onDetails} selectionMode={selectionMode} selected={selectedIds.has(item.id)} onSelect={toggleSelection} indexNo={pageRange.start + index + 1} />
+    {musicShelf && (emptyState || <MusicShelves groups={musicShelfPage(groups, pageRange)} titleMode={props.titleMode} onDetails={props.onDetails} onRate={props.onRate} selectionMode={selectionMode} selectedIds={selectedIds} onSelect={toggleSelection} />)}
+    {!musicShelf && <div className={`anime-grid ${layout === "list" ? "anime-grid-list" : ""} ${musicList ? "music-track-list" : props.activeMedia === "music" ? "music-record-grid" : ""}`}>
+      {layout === "list" && (!props.numberSearch || pageTotal > 0) && (musicList ? <div className="music-list-header"><span>歌曲</span><span>专辑</span><span>评分</span><span>时长</span><span>操作</span></div> : <div className="anime-list-header"><span>分类</span><span>作品名</span><span>评分</span><span>进度</span><span>操作</span></div>)}
+      {pageItems.map((item) => musicList
+        ? <MusicListRow key={item.id} item={item} titleMode={props.titleMode} onDetails={props.onDetails} selectionMode={selectionMode} selected={selectionMode && selectedIds.has(item.id)} onSelect={toggleSelection} />
         : normalizeMediaType(item.mediaType) === "music" && layout === "grid"
-        ? <MusicCard key={item.id} item={item} titleMode={props.titleMode} onDetails={props.onDetails} onRate={props.onRate} selectionMode={selectionMode} selected={selectedIds.has(item.id)} onSelect={toggleSelection} />
-        : <AnimeCard key={item.id} item={item} layout={layout} onAdjust={props.onAdjust} onDetails={props.onDetails} onRate={props.onRate} titleMode={props.titleMode} visualSubtypeLabels={props.visualSubtypeLabels} videoSubtypeLabels={props.videoSubtypeLabels} airingBySubjectId={props.airingBySubjectId} selectionMode={selectionMode} selected={selectedIds.has(item.id)} onSelect={toggleSelection} />)}
+        ? <MusicCard key={item.id} item={item} titleMode={props.titleMode} onDetails={props.onDetails} onRate={props.onRate} selectionMode={selectionMode} selected={selectionMode && selectedIds.has(item.id)} onSelect={toggleSelection} />
+        : <AnimeCard key={item.id} item={item} layout={layout} onAdjust={props.onAdjust} onDetails={props.onDetails} onRate={props.onRate} titleMode={props.titleMode} visualSubtypeLabels={props.visualSubtypeLabels} videoSubtypeLabels={props.videoSubtypeLabels} airingBySubjectId={props.airingBySubjectId} selectionMode={selectionMode} selected={selectionMode && selectedIds.has(item.id)} onSelect={toggleSelection} />)}
       {emptyState}
     </div>}
-    <CollectionPager range={pageRange} total={pageTotal} go={goPage} /></>}</div>{!gallery && props.activeMedia !== "music" && <WeeklyCalendar open={props.openCalendar} toggle={props.toggleCalendarTracking} titleMode={props.titleMode} airingSchedules={props.airingSchedules} anime={props.anime} />}</section>{tagManagerOpen && <LazyPanel close={() => setTagManagerOpen(false)}><TagManagerModal entries={tagCounts} activeTags={props.activeTags} setActiveTags={props.setActiveTags} close={() => setTagManagerOpen(false)} setPreferences={props.setTagPreferences} /></LazyPanel>}</>;
+    <CollectionPager range={pageRange} total={pageTotal} go={goPage} /></>}</div>{!props.numberSearch && !gallery && props.activeMedia !== "music" && <WeeklyCalendar open={props.openCalendar} toggle={props.toggleCalendarTracking} titleMode={props.titleMode} airingSchedules={props.airingSchedules} anime={props.anime} />}</section>{tagManagerOpen && <LazyPanel close={() => setTagManagerOpen(false)}><TagManagerModal entries={tagCounts} activeTags={props.activeTags} setActiveTags={props.setActiveTags} close={() => setTagManagerOpen(false)} setPreferences={props.setTagPreferences} /></LazyPanel>}</>;
 }

@@ -29,7 +29,7 @@
 - `POST /api/bangumi/sync`：按媒体类型刷新当前用户已绑定的 Bangumi 条目；默认使用公开 API，可通过 `x-bangumi-user-token` 或请求体中的 `userToken` 预留 user token。同一接口另支持 `mode: "import"` 按用户名导入 Bangumi 收藏；账户绑定与收藏拉取/推送见 `/api/bangumi/account` 与 `/api/bangumi/account/sync`。
 - `GET/POST /api/avatar`：读取或上传当前用户头像。
 - `GET /api/cover?q=`：按查询代理返回封面图片。
-- `GET/POST/PATCH/DELETE /api/gallery/images`：管理画廊条目的多张图片。
+- `GET/POST/PATCH/DELETE /api/gallery/images` 管理画廊图片。GET 返回与媒体详情相同的 `revision`，PATCH 全量替换必须提交 `expectedRevision`。缺少版本或版本过期返回 409，请重新读取后核对。POST 追加和 DELETE 按图片 ID 删除仍可独立调用。
 - `GET /api/anime/airing`、`POST /api/anime/airing/sync`、`POST/PATCH/DELETE /api/anime/airing/custom`：读取、同步放送日历及管理自定义放送数据。
 - `GET/POST/DELETE /api/bangumi/account`、`POST /api/bangumi/account/sync`：管理 Bangumi 账户绑定，并拉取或推送收藏。
 - `GET /api/background`：读取当前用户背景。
@@ -115,3 +115,11 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 - `worker/index.ts`
 
 更换这些实现并保留接口契约后，`app/page.tsx`、响应式样式和用户数据结构可以继续使用。
+
+受限 Agent 在通用媒体和画廊接口提交 images 时必须保留已有图片地址，可追加、调整顺序或选封面。删除或将画廊转出需 gallery:delete。仅改文字可省略 images。上传继续使用 prepared-v1。
+
+单条 Agent 媒体读取及 MCP get_media 返回 revision。更新可携带 expectedRevision，409 时先重读并人工核对差异，改变请求内容需新幂等键。浏览器完整表单必须提交版本，设备表单提交毫秒 expectedUpdatedAt。Agent 省略版本仍保留原有局部更新契约。
+
+Agent 通过 `/api/agent/media` 或 `/api/agent/gallery` 提交 `images` 替换、重排、改旧图属性，清空历史单封面或转换已有画廊类型时，必须提交读取时的 `expectedRevision`。缺少或过期返回 409，受限身份仍不能删图或转换类型。兼容无版本的纯追加列表，要求所有旧图的地址、相对顺序及元数据保持原样，可将新图设为封面。上传仍用 `prepared-v1`。
+
+`POST /api/agent/tags` 全量替换建议先读单条媒体的 `revision`，提交 `id`、`tags` 和 `expectedRevision`。版本过期返回 409。为兼容旧 Agent，省略版本时只核对服务端本次读取至事务提交期间的变更，无法识别更早的旧稿。显式标签列表最多 30 项、单项最多 80 字符，超限返回 400。删除标签时先从两列移除指定值，仍超过 30 项则保留分列。

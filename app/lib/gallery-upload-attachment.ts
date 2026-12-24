@@ -16,7 +16,25 @@ export async function attachUpload(userKey: string, subjectId: number, insertUrl
   // Each Agent owns its own operation key. Arbitrate cross-Agent writes in
   // D1 itself, including the final slot, cover choice and returned snapshot.
   // A null insertUrl allows promotion but cannot recreate a removed external row.
-  const [, , , images] = await db.batch([
+  const [, , , , images] = await db.batch([
+    // Materialize the legacy cover inside the same transaction as the
+    // capacity/duplicate checks. Concurrent appends see it exactly once.
+    db.insert(rows).select(db.select({
+      id: sql`NULL`.as("legacy_id"),
+      userKey: userSubjects.userKey,
+      subjectId: userSubjects.id,
+      thumbnail: userSubjects.thumbnail,
+      sourceUrl: sql`''`.as("legacy_sourceUrl"),
+      imageHash: sql`''`.as("legacy_imageHash"),
+      sortOrder: sql`0`.as("legacy_sortOrder"),
+      isCover: sql`1`.as("legacy_isCover"),
+      width: sql`NULL`.as("legacy_width"),
+      height: sql`NULL`.as("legacy_height"),
+      mime: sql`''`.as("legacy_mime"),
+      createdAt: userSubjects.updatedAt,
+      updatedAt: sql`${now}`.as("legacy_updatedAt"),
+    }).from(userSubjects).where(and(owned, sql`${insertUrl} IS NOT NULL AND trim(${userSubjects.thumbnail}) <> ''
+      AND NOT EXISTS (SELECT 1 FROM ${rows} WHERE ${album})`))),
     db.insert(rows).select(db.select({
       id: sql`NULL`.as("incoming_id"),
       userKey: sql`${userKey}`.as("incoming_userKey"),

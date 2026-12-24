@@ -66,13 +66,20 @@ export function galleryPageStarts(entries: GalleryPhoto[]) {
 export function gallerySizes(ratios: number[], width: number, gap: number, groups?: number[]) {
   if (width <= 0) return ratios.map(() => ({ width: 0, height: 0 }));
   const target = width < 600 ? Math.min(185, width * .48) : Math.min(285, width * .26);
+  // Leave room for the work number and, on narrow portraits, a second
+  // line for the position in the set. Keep the image's original ratio.
+  const minimumHeights = ratios.map((ratio, index) => {
+    const digits = String(groups?.[index] ?? "").length;
+    return Math.max(88, Math.max(68, 24 + digits * 7) / ratio);
+  });
   const best: { end: number; height: number; cost: number }[] = [];
   for (let i = ratios.length - 1; i >= 0; i--) {
-    let sum = 0;
+    let sum = 0, minimum = 0;
     for (let end = i + 1; end <= ratios.length; end++) {
       sum += ratios[end - 1];
+      minimum = Math.max(minimum, minimumHeights[end - 1]);
       const height = (width - (end - i - 1) * gap) / sum;
-      if (height <= 0) break;
+      if (end > i + 1 && height < minimum) break;
       const splitsSet = groups && end < ratios.length && groups[end - 1] === groups[end];
       const cost = Math.log(height / target) ** 2 + (splitsSet ? .35 : 0) + (best[end]?.cost ?? 0);
       if (!best[i] || cost < best[i].cost) best[i] = { end, height, cost };
@@ -81,7 +88,7 @@ export function gallerySizes(ratios: number[], width: number, gap: number, group
   const sizes: { width: number; height: number }[] = [];
   for (let start = 0; start < ratios.length; start = best[start].end) {
     const { end, height: fitted } = best[start];
-    const height = start === 0 && end === ratios.length ? Math.min(target, fitted) : fitted;
+    const height = start === 0 && end === ratios.length ? Math.min(Math.max(target, ...minimumHeights), fitted) : fitted;
     for (let i = start; i < end; i++) {
       sizes.push({ width: Math.floor(height * ratios[i] * 64) / 64, height });
     }

@@ -53,7 +53,8 @@ html[data-theme="ziye"] {
   --primary-surface: linear-gradient(125deg, #e2d7f2, color-mix(in srgb, var(--primary) 14%, #c8b8df));
   --primary-ink: #30293a; --primary-border: #ece2fa80; --primary-shadow: var(--glint), 0 3px 16px #2b273355;
   --danger-ink: #ffb6cc; --danger-border: #904968; --danger-surface: #482139;
-  --selection: linear-gradient(135deg, #807490, #655a77);
+  --selection-start: #726581;
+  --selection: linear-gradient(135deg, var(--selection-start), #655a77);
   background: var(--night-sky);
 
   & .auth-page { background: var(--night-sky); }

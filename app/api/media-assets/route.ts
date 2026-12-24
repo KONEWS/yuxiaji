@@ -1,3 +1,4 @@
+import { assetVersion } from "../../lib/asset-version.mjs";
 import { env } from "cloudflare:workers";
 import { imageSize } from "image-size";
 import { getCurrentUser } from "../../lib/current-user";
@@ -37,13 +38,6 @@ async function browserPreviewBytes(file: FormDataEntryValue | null) {
   const { width, height, type } = imageSize(bytes);
   if (type !== "webp") return null;
   return width > 0 && width <= 512 && height > 0 && height <= 640 ? buffer : null;
-}
-
-function assetVersion(value: string | null) {
-  const version = value?.trim() || "";
-  // Numeric values remain valid for thumbnails created before this change.
-  if (/^[0-9]{1,20}$/.test(version)) return Number(version) > 0 ? version : null;
-  return /^[A-Za-z0-9_-]{16,96}$/.test(version) ? version : null;
 }
 
 export async function GET(request: Request) {

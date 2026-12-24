@@ -113,7 +113,7 @@ async function writeStorage(request: Request, identity: AgentIdentity, action: "
     } else if (action === "update") {
       result = await updateMediaStorageLink(db, identity.userKey, mediaId, id!, body);
     } else {
-      result = await deleteMediaStorageLink(db, identity.userKey, mediaId, id!);
+      result = await deleteMediaStorageLink(db, identity.userKey, mediaId, id!, reservation.id);
     }
     const storageLinks = archiveResult?.storageLinks ?? await listMediaStorageLinks(db, identity.userKey, mediaId);
     const payload = {

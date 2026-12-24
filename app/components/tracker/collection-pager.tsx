@@ -1,11 +1,13 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { pageForScope, setPageLocation, type PageScope } from "../../lib/library-location";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { collectionPage, pageNumbers } from "../../lib/collection-page";
 
 /** Bound mounted cards without changing the full collection used for search/selection. */
-export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "", starts?: number[]) {
+export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "", starts?: number[], sync: PageScope | false = false) {
   const [position, setPosition] = useState({ signature: "", page: 0 });
+  const restored = useRef(false);
   const anchor = useRef<HTMLDivElement>(null);
   // Keep the page across edits that preserve order; reset when filters/order change.
   const signature = useMemo(() => groupMode + ":" + items.map((item) => item.id).join(","), [groupMode, items]);
@@ -15,6 +17,21 @@ export function useCollectionPage<T extends { id: number | string }>(items: T[],
   const range = starts
     ? { page, pages: starts.length, start: starts[page], end: starts[page + 1] ?? items.length }
     : collectionPage(items.length, page);
+  useEffect(() => {
+    if (!sync) return;
+    if (!restored.current) {
+      const initial = Math.min(pageForScope(location.search, sync), Math.max(0, range.pages - 1));
+      if (initial) {
+        const timer = setTimeout(() => {
+          restored.current = true;
+          setPosition({ signature, page: initial });
+        }, 0);
+        return () => clearTimeout(timer);
+      }
+      restored.current = true;
+    }
+    setPageLocation(range.page);
+  }, [sync, signature, range.page, range.pages]);
   const go = (page: number) => {
     setPosition({ signature, page });
     anchor.current?.scrollIntoView({ block: "start", behavior: "instant" });

@@ -31,4 +31,4 @@
 - 保留 `next.config.ts` 的 21 MiB 上限，保持框架与 Worker 的请求总量上限一致。Agent 展示图和预览图分别限制为 5 MiB 和 1 MiB。`worker/index.ts` 同时检查画廊上传声明的长度和无长度请求实际收到的字节。两条路径都要用编译后的 Worker 验证。
 - Schema 变化需生成并审阅新迁移。单独运行 Wrangler 部署命令不会应用 D1 迁移，`npm run deploy:built` 会先应用迁移。远端迁移、生产部署和 OpenClaw 主机操作按当前用户请求执行，不能把本地检查当作线上验证。
 - 用户指定的网站更新命令顺序：`npx wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc`；`npx wrangler d1 execute yuexiaji-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;" --config wrangler.jsonc`；`npx wrangler deploy --config wrangler.jsonc`。部署前完成对应构建与检查，按 schema 变化核对具体列；列出表名不能代替字段与 API 回读验证。
-- `npm run deploy:built` 封装上述三步，并在发布后只读验证 MCP OAuth 表字段和线上协议边界；`npm run deploy` 先检查、构建和测试再执行。该线上验证不创建授权、不读写收藏。本地生产部署与 GitHub Actions 部署只选择一个入口，避免重复发布；已推送 `master` 时优先等待对应 Actions 结果。
+- `npm run deploy:built` 封装上述三步，表名查询后先运行 `npm run verify:production-schema` 核对实际字段、索引、触发器和迁移记录，全部通过才能切换 Worker，发布后仍只读验证 MCP OAuth 表字段和线上协议边界；`npm run deploy` 先检查、构建和测试再执行。该线上验证不创建授权、不读写收藏。本地生产部署与 GitHub Actions 部署只选择一个入口，避免重复发布；已推送 `master` 时优先等待对应 Actions 结果。

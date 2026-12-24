@@ -1,11 +1,12 @@
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
+import { mediaRevision, MediaConflictError } from "../../../lib/media-revisions";
 import { getCurrentUser } from "../../../lib/current-user";
 import { guardBrowserApi } from "../../../lib/admin-auth";
 import {
-  appendGalleryImage,
-  galleryImagesForSubject,
+  appendGalleryImages,
+  gallerySnapshot,
   presentGalleryImage,
   removeGalleryImage,
   syncGalleryImages,
@@ -43,8 +44,14 @@ export async function GET(request: Request) {
   const db = getDb();
   const subject = await subjectFor(db, userKey, new URL(request.url).searchParams.get("subjectId"));
   if (!subject) return Response.json({ error: "画廊记录不存在或无权访问" }, { status: 404 });
-  const rows = await galleryImagesForSubject(db, userKey, subject.id);
-  return Response.json({ images: rows.map(presentGalleryImage), subjectId: subject.id }, { headers: { "cache-control": "no-store" } });
+  try {
+    const { rows, snapshot, legacy } = await gallerySnapshot(db, userKey, subject.id);
+    const images = legacy ? [legacy] : rows.map(presentGalleryImage);
+    return Response.json({ images, subjectId: subject.id, revision: await mediaRevision(snapshot) }, { headers: { "cache-control": "no-store" } });
+  } catch (error) {
+    if (error instanceof MediaConflictError) return Response.json({ error: "画廊记录不存在或无权访问" }, { status: 404 });
+    throw error;
+  }
 }
 
 export async function POST(request: Request) {
@@ -58,14 +65,10 @@ export async function POST(request: Request) {
   if (!subject) return Response.json({ error: "画廊记录不存在或无权修改" }, { status: 404 });
   try {
     const values = Array.isArray(body.images) ? body.images : [body.image || body];
-    const added = [];
-    for (const value of values) {
-      const result = await appendGalleryImage(db, userKey, subject.id, value);
-      if (!result.duplicate) added.push(result.image);
-    }
-    const rows = await galleryImagesForSubject(db, userKey, subject.id);
+    const { added, images: rows } = await appendGalleryImages(db, userKey, subject.id, values);
     return Response.json({ ok: true, subjectId: subject.id, added: added.map(presentGalleryImage), images: rows.map(presentGalleryImage) }, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (error) {
+    if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409 });
     return Response.json({ error: error instanceof Error ? error.message : "添加画廊图片失败" }, { status: 400 });
   }
 }
@@ -81,9 +84,10 @@ export async function PATCH(request: Request) {
   if (!subject) return Response.json({ error: "画廊记录不存在或无权修改" }, { status: 404 });
   if (!Array.isArray(body.images)) return Response.json({ error: "images 必须是数组" }, { status: 400 });
   try {
-    const rows = await syncGalleryImages(db, userKey, subject.id, body.images) || [];
+    const rows = await syncGalleryImages(db, userKey, subject.id, body.images, body.expectedRevision);
     return Response.json({ ok: true, subjectId: subject.id, images: rows.map(presentGalleryImage) }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
+    if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409 });
     return Response.json({ error: error instanceof Error ? error.message : "保存画廊图片失败" }, { status: 400 });
   }
 }
@@ -99,6 +103,7 @@ export async function DELETE(request: Request) {
     if (!result) return Response.json({ error: "图片不存在或无权删除" }, { status: 404 });
     return Response.json({ ok: true, subjectId: result.subjectId, images: result.images.map(presentGalleryImage) }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
+    if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409 });
     return Response.json({ error: error instanceof Error ? error.message : "删除画廊图片失败" }, { status: 500 });
   }
 }

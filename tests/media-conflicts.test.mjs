@@ -510,3 +510,54 @@ test("bulk library snapshots match individual reads and keep links scoped to the
   assert.ok(plan.results.some(row => row.detail.includes("user_subjects_user_updated_idx")));
   assert.ok(!plan.results.some(row => row.detail.includes("TEMP B-TREE")));
 });
+
+test("unversioned browser forms and stale Agent patches cannot roll back manual edits", async () => {
+  const first = await create({ note: "old", score: 6, tags: ["old"] });
+  const headers = { authorization: "Bearer media-conflicts-nova" };
+  const agent = await api("GET", undefined, "/api/agent/media?id=" + first.id, headers);
+  assert.equal(agent.body.subject.revision, first.revision);
+  assert.equal(agent.body.subject.snapshot, undefined);
+  const saved = await api("POST", { id: first.id, expectedRevision: first.revision, note: "manual", score: 9, tags: ["manual"] });
+  assert.equal(saved.status, 200);
+  conflict(await api("POST", { id: first.id, title: first.title, note: "old", tags: ["old"] }));
+  const stale = await api("PATCH", { id: first.id, expectedRevision: first.revision, note: "old" }, "/api/agent/media",
+    { ...headers, "Idempotency-Key": "stale-review" });
+  assert.equal(stale.status, 409);
+  const current = await read(first.id);
+  assert.equal(current.note, "manual");
+  assert.equal(current.score, 9);
+  assert.deepEqual(current.tags, ["manual"]);
+});
+
+test("failed child creation and failed parent deletion leave no partial gallery", async () => {
+  await sql(["CREATE TRIGGER fail_child BEFORE INSERT ON user_subject_images WHEN NEW.thumbnail='/test/fail' BEGIN SELECT RAISE(ABORT,'fixture'); END"]);
+  const failed = await api("POST", { title: "Rollback fixture", mediaType: "visual", images: ["/test/ok", "/test/fail"] });
+  assert.ok(failed.status >= 400);
+  await sql(["DROP TRIGGER fail_child"]);
+  assert.equal((await api()).body.subjects.some(item => item.title === "Rollback fixture"), false);
+  const gallery = await create({ mediaType: "visual", images: ["/test/a", "/test/b"] });
+  await sql([`CREATE TRIGGER fail_parent BEFORE DELETE ON user_subjects WHEN OLD.id=${gallery.id} BEGIN SELECT RAISE(ABORT,'fixture'); END`]);
+  try {
+    for (const route of ["media", "agent/gallery", "agent/media"]) {
+      const result = await api("DELETE", undefined, "/api/" + route + "?id=" + gallery.id,
+        route === "media" ? {} : { authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "rollback-" + route.split("/").pop() });
+      assert.equal(result.status, 500);
+      assert.equal((await read(gallery.id)).images.length, 2);
+    }
+  } finally { await sql(["DROP TRIGGER fail_parent"]); }
+});
+
+test("Agent deletion snapshots stay private and expired keys cannot execute twice", async () => {
+  const item = await create({ mediaType: "visual", note: "fixture-private", images: ["/test/snap"] });
+  const path = "/api/agent/media?id=" + item.id;
+  const headers = { authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "snapshot-check" };
+  const removed = await api("DELETE", undefined, path, headers);
+  assert.equal(removed.status, 200);
+  assert.doesNotMatch(JSON.stringify(removed.body), /fixture-private/);
+  const [results] = await sql(["SELECT deletion_snapshot FROM agent_operations WHERE idempotency_key='snapshot-check'"]);
+  const snap = JSON.parse(results.results[0].deletion_snapshot);
+  assert.equal(snap.subject.note, "fixture-private");
+  assert.equal(snap.images[0].thumbnail, "/test/snap");
+  await sql([`UPDATE agent_operations SET response_json='{"code":"receipt_expired","retryable":false}', deletion_snapshot=NULL WHERE idempotency_key='snapshot-check'`]);
+  assert.equal((await api("DELETE", undefined, path, headers)).body.code, "receipt_expired");
+});

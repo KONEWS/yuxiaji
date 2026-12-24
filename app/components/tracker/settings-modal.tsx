@@ -61,6 +61,18 @@ function subscribeLayout(update: () => void) {
 }
 const isDesktop = () => window.matchMedia(desktopQuery).matches;
 
+// Sensitive drafts belong to this dialog only. Never put them in preferences or browser storage.
+export function useSecurityDraft() {
+  const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "", totpCode: "" });
+  const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [setupCode, setSetupCode] = useState("");
+  const [setupPassword, setSetupPassword] = useState("");
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [bangumiToken, setBangumiToken] = useState("");
+  const [animeScheduleToken, setAnimeScheduleToken] = useState("");
+  return { passwords, setPasswords, setup, setSetup, setupCode, setSetupCode, setupPassword, setSetupPassword, backupCodes, setBackupCodes, bangumiToken, setBangumiToken, animeScheduleToken, setAnimeScheduleToken };
+}
+
 export function SettingsModal(props: {
   font: string; setFont: (value: string) => void;
   primaryColor: string; setPrimaryColor: (value: string) => void;
@@ -81,6 +93,7 @@ export function SettingsModal(props: {
 }) {
   const desktop = useSyncExternalStore(subscribeLayout, isDesktop, () => false);
   const avatarInput = useRef<HTMLInputElement>(null);
+  const draft = useSecurityDraft();
   const [page, setPage] = useState<SettingsPage | undefined>(() => props.initialSecurityOpen ? initialPage() : undefined);
   const [restore, setRestore] = useState<SettingsPage>();
   const [open, setOpen] = useState<InlineOption>();
@@ -147,7 +160,7 @@ export function SettingsModal(props: {
           softness={props.softness} setSoftness={props.setSoftness} upload={props.uploadBackground}
           ready={props.backgroundReady} uploading={props.backgroundUploading} />
       </SettingsFrame>
-      : <SecurityPanel tab={page} {...navigation} syncSettings={props.syncSettings} toggleSyncSetting={props.toggleSyncSetting} />}
+      : <SecurityPanel draft={draft} tab={page} {...navigation} syncSettings={props.syncSettings} toggleSyncSetting={props.toggleSyncSetting} />}
   </LazyPanel>;
 
   return <SettingsFrame sidebar={sidebar} close={close} restore={restore}>

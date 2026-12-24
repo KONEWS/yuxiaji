@@ -62,7 +62,6 @@ export function normalizeMediaImages(value: unknown, fallback = ""): MediaImage[
     }];
   });
   const unique = images.filter((entry, index, list) => list.findIndex((candidate) => mediaImageUrl(candidate) === mediaImageUrl(entry)) === index)
-    .slice(0, MAX_GALLERY_IMAGES)
     .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
   if (!unique.length && fallback) unique.push({ url: fallback, thumbnail: fallback, sortOrder: 0, isCover: true });
   const coverIndex = unique.findIndex((entry) => entry.isCover);

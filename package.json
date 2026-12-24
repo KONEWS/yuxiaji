@@ -14,15 +14,17 @@
     "pretest": "node scripts/verified-output.mjs start",
     "test": "npm run build && node scripts/verified-output.mjs built && node --test --test-concurrency=1 tests/rendered-html.test.mjs tests/media-storage-links.test.ts tests/storage-api.test.mjs tests/airing-api.test.mjs tests/airing-title.test.ts tests/mcp-connection.test.mjs tests/mcp-file-image.test.mjs tests/calendar-tracking.test.mjs tests/preferences-sync.test.mjs tests/media-progress.test.ts tests/media-conflicts.test.mjs tests/client-save-state.test.ts tests/frontend-performance.test.ts tests/gallery-cache.test.mjs tests/login-flow.test.ts tests/provider-responses.test.mjs tests/collection-backup.test.mjs tests/cover-framing.test.mjs tests/site-backup-data.test.mjs tests/backup-client.test.ts tests/backup-zip.test.ts tests/backup-archive.test.mjs tests/release-safety.test.mjs tests/compiled-worker.test.mjs",
     "posttest": "node scripts/verified-output.mjs pass",
+    "test:browser": "node --test tests/browser-review.mjs",
     "test:storage": "node --test tests/media-storage-links.test.ts tests/storage-api.test.mjs",
     "backup:drill": "node scripts/backup-restore-drill.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
     "db:migrate:remote": "wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc",
     "db:tables:remote": "wrangler d1 execute yuexiaji-db --remote --command \"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;\" --config wrangler.jsonc",
+    "verify:production-schema": "node scripts/verify-production-schema.mjs",
     "verify:content-connector": "node scripts/verify-content-connector.mjs",
     "verify:release": "node scripts/check-release-source.mjs && node scripts/verified-output.mjs verify && node scripts/operation-schema.mjs",
-    "deploy:built": "npm run verify:release && npm run db:migrate:remote && npm run db:tables:remote && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
+    "deploy:built": "npm run verify:release && node scripts/record-deployment.mjs && npm run db:migrate:remote && npm run db:tables:remote && npm run verify:production-schema && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
     "deploy": "npm run check && npm test && npm run deploy:built"
   },
   "dependencies": {
@@ -63,9 +65,6 @@
     "terser": "5.51.4",
     "minimatch@3.1.5": {
       "brace-expansion": "1.1.22"
-    },
-    "minimatch@10.2.5": {
-      "brace-expansion": "5.1.6"
     },
     "typescript-eslint": "8.76.0",
     "semver@6.3.1": "6.3.2",

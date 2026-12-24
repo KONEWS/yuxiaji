@@ -5,6 +5,8 @@ import { CacheWriteQueue } from "../app/lib/client-cache.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
+import { collectionNumber, collectionQuery, collectionResults } from "../app/lib/collection-number.ts";
+// @ts-expect-error Node's test runner loads TypeScript directly.
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 // @ts-expect-error Node's test runner loads TypeScript directly.
 import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
@@ -101,6 +103,73 @@ test("collection pages clamp after filtering and handle empty and exact-size res
 function entry(id: number, fields: Partial<Anime>): Anime {
   return { id, title: String(id), jp: "", note: "", progress: 0, total: 0, status: "watching", kind: "coral", tags: [], ...fields };
 }
+
+test("cover numbers identify the saved record across libraries, independently of rank or external IDs", () => {
+  assert.equal(collectionNumber(42), "#42");
+  assert.equal(collectionNumber(42, "devices"), "#D42");
+  for (const id of [-Date.now(), 0, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(collectionNumber(id), "");
+  }
+  for (const view of ["acg", "devices"] as const) {
+    assert.deepEqual(collectionQuery("#42", view), { view: "acg", id: 42, text: "", exact: true });
+    assert.deepEqual(collectionQuery("#D42", view), { view: "devices", id: 42, text: "", exact: true });
+    assert.deepEqual(collectionQuery("42", view), { view, id: 42, text: "42", exact: false });
+  }
+  for (const input of [" ＃００４２ ", "编号：42", "收藏编号 #42", "id: 42"]) {
+    assert.deepEqual(collectionQuery(input, "acg"), { view: "acg", id: 42, text: "", exact: true });
+  }
+  for (const input of ["编号 D42", "＃ｄ００４２", "#D 42"]) {
+    assert.deepEqual(collectionQuery(input, "acg"), { view: "devices", id: 42, text: "", exact: true });
+  }
+  for (const input of ["", " #风景 ", "v42", "D4", "D4DJ", "86 -不存在的战区-", "4.2", "4 2", "#0", "-42", "#9007199254740993"]) {
+    assert.deepEqual(collectionQuery(input, "acg"), { view: "acg", id: undefined, text: input.trim().toLowerCase(), exact: false });
+  }
+});
+
+test("short number aliases keep matching titles and device models", () => {
+  const query = collectionQuery("NO.6", "acg");
+  const titles = [{ id: 6, title: "Other" }, { id: 16, title: "NO.6" }];
+  assert.equal(query.text, "no.6");
+  assert.deepEqual(collectionResults(titles, query, () => [titles[1]]), { items: titles, byNumber: true });
+  const device = collectionQuery("D850", "devices");
+  const models = [{ id: 12, name: "Nikon D850" }];
+  assert.equal(device.text, "d850");
+  assert.deepEqual(collectionResults(models, device, () => models), { items: models, byNumber: false });
+  assert.deepEqual(collectionResults(models, collectionQuery("#D850", "devices"), () => models), { items: [], byNumber: true });
+});
+
+test("all nine media types can be found by exact number outside the current filters and page", () => {
+  const types = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
+  const library = Array.from({ length: 65 }, (_, index) => entry(index + 1, { title: "Other", subjectId: 101 }));
+  const targets = types.map((mediaType, index) => entry(101 + index, {
+    mediaType, title: "Same title", status: "dropped", collection: "Other", subjectId: 42,
+    tags: ["hidden"], pixivPid: "101", images: mediaType === "visual" ? [{ url: "/one" }, { url: "/two" }] : [],
+  }));
+  library.push(...targets);
+  for (const target of targets) {
+    const query = collectionQuery(collectionNumber(target.id), "acg");
+    const results = collectionResults(library, query, () => assert.fail("an exact lookup must not depend on active filters"));
+    assert.deepEqual(results, { items: [target], byNumber: true });
+    assert.equal(collectionNumber(results.items[0].id), collectionNumber(target.id));
+  }
+  const gallery = galleryCollection([targets[7]], "cn");
+  assert.deepEqual(gallery.wall.map(photo => collectionNumber(photo.item.id)), ["#108", "#108"]);
+  assert.deepEqual(collectionResults(library, collectionQuery("#999", "acg"), () => library), { items: [], byNumber: true });
+});
+
+test("bare digits pin the exact hit once while keeping ordinary keyword results in their original order", () => {
+  const items = [entry(420, { title: "No match" }), entry(5, { title: "42" }), entry(42, { title: "Target" }), entry(8, { pixivPid: "1420" })];
+  const query = collectionQuery("42", "acg");
+  const scoped = [items[3], items[1]];
+  const expected = { items: [items[2], ...scoped], byNumber: true };
+  assert.deepEqual(collectionResults(items, query, () => scoped), expected);
+  assert.deepEqual(collectionResults(items, query, () => [...scoped, items[2]]), expected);
+  assert.deepEqual(collectionResults(items, collectionQuery("#42", "acg"), () => scoped), { items: [items[2]], byNumber: true });
+  assert.deepEqual(collectionResults(items, collectionQuery("1420", "acg"), () => [items[3]]), { items: [items[3]], byNumber: false });
+  assert.deepEqual(collectionResults(items, collectionQuery("", "acg"), () => scoped), { items: scoped, byNumber: false });
+  const devices = [{ id: 420 }, { id: 42 }];
+  assert.deepEqual(collectionResults(devices, collectionQuery("#D42", "acg"), () => []), { items: [devices[1]], byNumber: true });
+});
 
 test("music shelves page globally ranked groups, preserving totals and every track", () => {
   const songs = Array.from({ length: 135 }, (_, i) => entry(i, {
@@ -267,6 +336,20 @@ test("prefer one row per small set while allowing large sets to wrap", () => {
   assert.ok(album.every(tile => tile.width > 70));
 });
 
+test("narrow gallery rows leave space for numbers, group counts and selection", () => {
+  const ratios = [.45, .5, .45, 1.85, 1.1, 1, ...Array(12).fill(.4), 1, .7, 1.2, .8];
+  const groups = [98501, 98501, 98501, 98501, 98501, 113, ...Array(12).fill(112), 110, 108, 108, 108];
+  for (const width of [292, 362, 599.75]) {
+    const sizes = gallerySizes(ratios, width, 7, groups);
+    for (const [index, tile] of sizes.entries()) {
+      assert.ok(tile.width >= 68 && tile.height >= 88);
+      assert.ok(Math.abs(tile.width / tile.height - ratios[index]) < .001);
+    }
+    assert.ok(gallerySizes([.4], width, 7, [98501])[0].width >= 68);
+    assert.ok(gallerySizes([.4], width, 7, [1234567890])[0].width >= 94);
+  }
+});
+
 test("only first-party display URLs opt into wall previews", () => {
   const url = "/api/media-assets?v=123";
   assert.equal(previewUrl(url), url + "&preview=wall");
@@ -280,7 +363,7 @@ test("only first-party display URLs opt into wall previews", () => {
 
 test("gallery warms beyond two pages, keeps near pages decoded and pauses on restricted connections", async () => {
   const { wall } = galleryCollection(Array.from({ length: 303 }, (_, i) =>
-    entry(i, { thumbnail: "/api/media-assets?v=warm-" + i })), "cn");
+    entry(i, { thumbnail: "/api/media-assets?v=warm-test-gallery-" + i })), "cn");
   wall[300].src = "https://example.com/image";
   wall[301].src = wall[299].src;
   const starts = galleryPageStarts(wall);
@@ -302,7 +385,9 @@ test("gallery warms beyond two pages, keeps near pages decoded and pauses on res
     async decode() { decoded.push(this.url); }
   }
   const descriptors = Object.getOwnPropertyDescriptors(globalThis);
-  const mocks = { window: globalThis, document: visibility, navigator: { connection }, Image: FakeImage };
+  let prefetchAll = false;
+  const mocks = { window: globalThis, document: visibility, navigator: { connection }, Image: FakeImage,
+    localStorage: { getItem: () => prefetchAll ? "1" : null } };
   try {
     for (const [key, value] of Object.entries(mocks)) Object.defineProperty(globalThis, key, { configurable: true, value });
     const run = () => prefetchGallery(wall, starts, 0, controller.signal);
@@ -312,6 +397,13 @@ test("gallery warms beyond two pages, keeps near pages decoded and pauses on res
     await run();
     assert.equal(requests.length, 0);
     connection.saveData = false;
+    connection.effectiveType = "3g";
+    await run();
+    assert.equal(requests.length, 120);
+    connection.effectiveType = "4g";
+    await run();
+    assert.equal(requests.length, 120);
+    prefetchAll = true;
     connection.effectiveType = "3g";
     await run();
     assert.equal(requests.length, 120);
@@ -439,4 +531,154 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
   assert.equal(records.size, 0);
   assert.deepEqual(await load(), ["6!"]);
   assert.deepEqual(await load(), ["6!"]);
+});
+
+// @ts-expect-error Node loads the source TypeScript directly.
+import { archiveReview } from "../app/lib/archive-review.ts";
+test("archive review keeps private paths out of reports and distinguishes stale and missing evidence", () => {
+  const data = [
+    { id: 1, title: "one", mediaType: "visual", sourceUrl: "same", images: [{ imageHash: "abc" }],
+      storageLinks: [{ state: "verified", path: "private", verifiedAt: 1, objectCount: 2 }] },
+    { id: 2, title: "two", sourceUrl: "same", images: [{ imageHash: "abc" }] },
+    { id: 3, title: "three", storageLinks: [{ state: "uncertain" }] },
+  ] as Anime[];
+  const rows = archiveReview(data, 91 * 86400000);
+  assert.deepEqual(rows[0].flags, ["验证超过 90 天", "图数不符", "疑似重复"]);
+  assert.deepEqual(rows[1].related, [1]);
+  assert.deepEqual(rows[2].flags, ["存疑或失败", "缺来源"]);
+  assert.doesNotMatch(JSON.stringify(rows), /private|same|abc/);
+});
+
+// @ts-expect-error Node loads the source TypeScript directly.
+import { detailFromHistory, libraryLocation, pageForScope } from "../app/lib/library-location.ts";
+test("library URL restores validated navigation fields, never free-text queries", () => {
+  assert.deepEqual(libraryLocation("?media=visual&status=all&page=3&q=secret&view=oops&collection=Demo&sort=oldest"), {
+    media: "visual", status: "all", page: 2, view: "acg", collection: "Demo", sort: "oldest", standalone: false,
+  });
+  assert.equal(libraryLocation("?page=-5").page, 0);
+});
+
+// @ts-expect-error Node loads the source TypeScript directly.
+import { mediaTags, planOrganization, saveOrganization } from "../app/lib/organize-media.ts";
+
+test("organization appends only new tags and skips missing revisions, occupied collections and excess tags", () => {
+  const original = entry(1, { revision: "v1", score: 9, note: "保留", tags: ["原标签"], collection: "已有" });
+  const missing = entry(2, {});
+  const full = entry(3, { revision: "v2", tags: Array.from({ length: 30 }, (_, i) => String(i)) });
+  const result = planOrganization([original, missing, full], { field: "tags", value: "原标签,新增，新增" });
+  assert.deepEqual(result, { updates: [{ original, next: { ...original, tags: ["原标签", "新增"] } }], skipped: 2 });
+  assert.deepEqual(original.tags, ["原标签"]);
+  assert.equal(planOrganization([original], { field: "collection", value: "换组" }).skipped, 1);
+  assert.equal(planOrganization([{ ...original, mediaType: "visual" }], { field: "status", value: "wish" }).skipped, 1);
+  assert.deepEqual(planOrganization([original], { field: "status", value: "wish" }).updates[0].next, { ...original, status: "wish" });
+});
+
+test("organization respects exact stored tags through serialization and stops on cancel or conflict", async () => {
+  const tags = ["Project Sekai", "北,南", "朝、夕", "原，文"];
+  const items = [1, 2, 3].map(id => entry(id, { revision: "v" + id, tags, note: "memo", score: 9 }));
+  const { updates } = planOrganization(items, { field: "tags", value: "追加 一,Project Sekai" });
+  const controller = new AbortController();
+  const saved: number[] = [];
+  await saveOrganization(updates, controller.signal, async (next, original) => {
+    assert.deepEqual(mediaTags(next), [...tags, "追加 一"]);
+    assert.equal(next.score, original.score);
+    assert.equal(next.note, original.note);
+    saved.push(next.id);
+    controller.abort();
+  }, () => {});
+  assert.deepEqual(saved, [1]);
+  await assert.rejects(saveOrganization(updates, new AbortController().signal, async next => {
+    saved.push(next.id);
+    if (next.id === 2) throw new Error("conflict");
+  }, () => {}), /conflict/);
+  assert.deepEqual(saved, [1, 1, 2]);
+});
+
+test("archive review recognizes supported source IDs without trusting empty labels", () => {
+  const rows = archiveReview([
+    { id: 1, metadata: { tmdbId: 123 } },
+    { id: 2, metadata: { vndbId: "v42" } },
+    { id: 3, metadata: { sources: { anilist: "456" } } },
+    { id: 4, metadata: { sources: { google_books: "volume" } } },
+    { id: 5, metadata: { identifiers: { isbn13: "9781234567890" } } },
+    { id: 6, pixivPid: " ", metadata: { sources: { anilist: " " } } },
+    { id: 7, metadata: { provider: "tmdb", sources: { other: "label" } } },
+  ] as Anime[], 0);
+  assert.deepEqual(rows.filter(row => row.flags.includes("缺来源")).map(row => row.id), [6, 7]);
+});
+
+test("archive review groups per-image sources with work sources, without exposing URLs", () => {
+  const url = "https://example.invalid/one";
+  const rows = archiveReview([
+    entry(1, { images: [{ sourceUrl: " " + url + " " }, { sourceUrl: url }] }),
+    entry(2, { images: [{ sourceUrl: url }] }),
+    entry(3, { twitterSource: "other\n" + url }),
+    entry(4, { images: [{ sourceUrl: " " }] }),
+  ], 0);
+  assert.deepEqual(rows.map(row => row.related), [[2, 3], [1, 3], [1, 2], []]);
+  assert.doesNotMatch(JSON.stringify(rows), /example|other/);
+});
+
+test("pagination restores only within the matching library and validates detail markers", () => {
+  for (const [search, expected] of [
+    ["?page=3", [2, 0, 0]],
+    ["?media=visual&page=3", [0, 2, 0]],
+    ["?view=devices&media=visual&page=3", [0, 0, 2]],
+  ] as const) {
+    assert.deepEqual((["media", "gallery", "devices"] as const).map(scope => pageForScope(search, scope)), expected);
+  }
+  assert.equal(detailFromHistory({ libraryDetail: 3 }), 3);
+  for (const state of [null, {}, { libraryDetail: "3" }, { libraryDetail: -1 }, { libraryDetail: 2.5 }]) {
+    assert.equal(detailFromHistory(state), undefined);
+  }
+});
+
+test("focus checks retry after an unavailable baseline and notify once per recovered data version", async t => {
+  const version = { scope: "s1", media: "m", devices: "d", preferences: "p", airing: "air-100" };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) throw new Error("offline");
+    if (calls === 2) return new Response(null, { status: 503 });
+    return Response.json(version);
+  });
+  const controller = new AbortController();
+  const cache = new LibraryCache(controller.signal);
+  assert.equal(await cache.changedSinceLoad(), false);
+  assert.equal(await cache.changedSinceLoad(), true, "unverified snapshot needs a one-time refresh prompt");
+  assert.equal(await cache.changedSinceLoad(), false);
+  version.airing = "air-101";
+  assert.equal(await cache.changedSinceLoad(), false);
+  version.devices = "new";
+  assert.equal(await cache.changedSinceLoad(), true);
+  assert.equal(await cache.changedSinceLoad(), false);
+  controller.abort();
+  assert.equal(await cache.changedSinceLoad(), false);
+  assert.equal(calls, 7);
+});
+
+test("airing time buckets expire cached schedules without repeating a cloud change alert", async t => {
+  const version = { scope: "s1", media: "m", devices: "d", preferences: "p", airing: "air-100" };
+  t.mock.method(globalThis, "fetch", async () => Response.json(version));
+  const cache = new LibraryCache(new AbortController().signal);
+  version.airing = "air-101";
+  assert.equal(await cache.changedSinceLoad(), false);
+  assert.equal(await cache.changedSinceLoad(), false);
+  for (const section of ["airing", "media", "devices", "preferences"] as const) {
+    version[section] = section + "-new-101";
+    assert.equal(await cache.changedSinceLoad(), true);
+    version.airing = "airing-new-102";
+    assert.equal(await cache.changedSinceLoad(), false);
+  }
+});
+
+test("restored shared gallery URLs retain the ref and opt into wall previews only for trusted shapes", () => {
+  const src = "/api/media-assets?v=000123&ref=0";
+  for (const url of [src, "/api/media-assets?ref=12&v=abcdefghijklmnop"]) {
+    assert.equal(previewUrl(url), url + "&preview=wall");
+    assert.equal(previewUrl(previewUrl(url)), previewUrl(url));
+  }
+  for (const url of [src + "&ref=1", src + "&v=1", src + "&extra=1", src + "#fragment",
+      src + "&preview=no", src + "x", src.replace("000123", "0"), src.replace("000123", "bad"),
+      "https://external.invalid" + src, "//external.invalid" + src]) assert.equal(previewUrl(url), url);
 });

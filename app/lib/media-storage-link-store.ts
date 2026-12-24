@@ -1,3 +1,4 @@
+import { captureDeletion } from "./deletion-snapshot";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../db";
 import { mediaStorageLinks, userSubjects } from "../../db/schema";
@@ -241,21 +242,19 @@ export async function updateMediaStorageLink(db: Database, userKey: string, medi
   return presentMediaStorageLink(updated);
 }
 
-export async function deleteMediaStorageLink(db: Database, userKey: string, mediaId: number, id: number) {
+export async function deleteMediaStorageLink(db: Database, userKey: string, mediaId: number, id: number, operation?: number) {
   await requireOwnedMedia(db, userKey, mediaId);
   const links = await rawLinks(db, userKey, mediaId);
   const existing = links.find((row) => row.id === id);
   if (!existing) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
   const replacement = links.find((row) => row.id !== id);
-  if (existing.isPrimary && replacement) {
-    const [deletedRows] = await db.batch([
-      db.delete(mediaStorageLinks).where(linkScope(userKey, mediaId, id)).returning({ id: mediaStorageLinks.id }),
-      db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: new Date() }).where(linkScope(userKey, mediaId, replacement.id)),
-    ] as const);
-    if (!deletedRows.length) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
-  } else {
-    const deletedRows = await db.delete(mediaStorageLinks).where(linkScope(userKey, mediaId, id)).returning({ id: mediaStorageLinks.id });
-    if (!deletedRows.length) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
-  }
+  const remove = db.delete(mediaStorageLinks).where(linkScope(userKey, mediaId, id)).returning({ id: mediaStorageLinks.id });
+  const promote = existing.isPrimary && replacement
+    ? [db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: new Date() }).where(linkScope(userKey, mediaId, replacement.id))]
+    : [];
+  const deletedRows = operation
+    ? (await db.batch([captureDeletion(db, operation, userKey, id, "storage"), remove, ...promote]))[1]
+    : (await db.batch([remove, ...promote]))[0];
+  if (!deletedRows.length) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
   return { id, mediaId };
 }

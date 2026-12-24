@@ -1,6 +1,7 @@
+import { assetVersion } from "./asset-version.mjs";
 import { env } from "cloudflare:workers";
 
-function versionFromUrl(value: unknown) {
+export function versionFromUrl(value: unknown) {
   if (typeof value !== "string") return null;
   // Only relative URLs emitted by our upload endpoint are eligible. An
   // external URL with the same path must never be interpreted as our object.
@@ -8,9 +9,7 @@ function versionFromUrl(value: unknown) {
   try {
     const parsed = new URL(value, "https://local.invalid");
     if (parsed.pathname !== "/api/media-assets") return null;
-    const version = parsed.searchParams.get("v")?.trim() || "";
-    if (/^[0-9]{1,20}$/.test(version)) return Number(version) > 0 ? version : null;
-    return /^[A-Za-z0-9_-]{16,96}$/.test(version) ? version : null;
+    return assetVersion(parsed.searchParams.get("v"));
   } catch {
     return null;
   }
@@ -90,4 +89,22 @@ export async function deleteMediaAsset(value: unknown, userKey: string) {
     // already succeeded and should not be rolled back for an R2 outage.
     return false;
   }
+}
+
+export function assetIdentity(value: unknown) {
+  const media = versionFromUrl(value);
+  if (media) return "media/" + media;
+  if (typeof value !== "string" || !value.trim().startsWith("/api/device-assets?")) return null;
+  const params = new URL(value, "https://local.invalid").searchParams;
+  const purpose = params.get("purpose") || "receipt";
+  if (purpose !== "receipt" && purpose !== "cover") return null;
+  const version = versionFromUrl("/api/media-assets?" + params.toString());
+  return version ? "device/" + purpose + "/" + version : null;
+}
+
+export async function removeOwnedAsset(value: string, user: string) {
+  const key = assetIdentity(value);
+  if (!key) return;
+  if (key.startsWith("media/")) return deleteMediaAsset(value, user);
+  await env.BUCKET.delete("device-assets/" + encodeURIComponent(user) + "/" + key.slice(7)).catch(() => undefined);
 }

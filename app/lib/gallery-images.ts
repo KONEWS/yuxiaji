@@ -1,9 +1,9 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userDevices, userSubjectImages, userSubjects } from "../../db/schema";
-import { deleteMediaAsset } from "./media-storage";
+import { removeOwnedAsset, assetIdentity } from "./media-storage";
 import { groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "./gallery-image-batches";
-import type { MediaWriteQuery } from "./media-revisions";
+import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
 
 export const MAX_GALLERY_IMAGES = 60;
 
@@ -36,33 +36,49 @@ function imageMime(value: unknown) {
   return ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"].includes(mime) ? mime : "";
 }
 
-export function sanitizeGalleryImages(value: unknown): GalleryImageInput[] | null {
-  if (!Array.isArray(value)) return null;
+export class GalleryInputError extends Error {}
+
+export function galleryImageAddress(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 500) {
+    throw new GalleryInputError("画廊图片地址不能为空或超过 500 个字符");
+  }
+  return value.trim();
+}
+
+export function sanitizeGalleryImages(value: unknown, existing: GalleryImageInput[] = []): GalleryImageInput[] {
+  if (!Array.isArray(value)) throw new GalleryInputError("images 必须是数组");
+  const byUrl = new Map(existing.map(row => [row.thumbnail, row]));
   const unique = new Set<string>();
   const images: GalleryImageInput[] = [];
-  for (const candidate of value.slice(0, MAX_GALLERY_IMAGES)) {
-    if (!candidate || Array.isArray(candidate)) continue;
-    const record = typeof candidate === "string" ? { thumbnail: candidate } : typeof candidate === "object" ? candidate as Record<string, unknown> : null;
-    if (!record) continue;
-    const thumbnail = textValue(record.thumbnail ?? record.url, 500);
-    if (!thumbnail || unique.has(thumbnail)) continue;
+  for (const candidate of value) {
+    const record = typeof candidate === "string" ? { thumbnail: candidate }
+      : candidate && typeof candidate === "object" && !Array.isArray(candidate) ? candidate as Record<string, unknown> : null;
+    if (!record) throw new GalleryInputError("画廊图片必须提供图片地址");
+    const address = record.thumbnail ?? record.url;
+    // Imported URLs can predate the input limit. Only exact matches in this
+    // subject's own snapshot can be retained without validating a new URL.
+    const thumbnail = typeof address === "string" && byUrl.has(address) ? address : galleryImageAddress(address);
+    if (unique.has(thumbnail)) continue;
+    if (images.length >= MAX_GALLERY_IMAGES) throw new GalleryInputError(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
     unique.add(thumbnail);
-    const rawId = Number(record.id);
+    // A URL is unique within a gallery. Never inherit metadata by ID alone
+    // when the request actually replaces an image with a different URL.
+    const old = byUrl.get(thumbnail);
     images.push({
-      ...(Number.isInteger(rawId) && rawId > 0 ? { id: rawId } : {}),
+      id: old?.id,
       thumbnail,
-      sourceUrl: textValue(record.sourceUrl, 1000),
-      imageHash: textValue(record.imageHash, 128),
+      sourceUrl: old && record.sourceUrl === undefined ? old.sourceUrl : textValue(record.sourceUrl, 1000),
+      imageHash: old && record.imageHash === undefined ? old.imageHash : textValue(record.imageHash, 128),
       sortOrder: images.length,
       isCover: Boolean(record.isCover),
-      width: positiveDimension(record.width),
-      height: positiveDimension(record.height),
-      mime: imageMime(record.mime ?? record.contentType),
+      width: old && record.width === undefined ? old.width : positiveDimension(record.width),
+      height: old && record.height === undefined ? old.height : positiveDimension(record.height),
+      mime: old && record.mime === undefined && record.contentType === undefined ? old.mime : imageMime(record.mime ?? record.contentType),
     });
   }
-  const requestedCover = images.findIndex((image) => image.isCover);
-  const coverIndex = requestedCover >= 0 ? requestedCover : images.length ? 0 : -1;
-  return images.map((image, index) => ({ ...image, sortOrder: index, isCover: index === coverIndex }));
+  const cover = images.find(image => image.isCover) ?? images.find(image => byUrl.get(image.thumbnail)?.isCover) ?? images[0];
+  for (const image of images) image.isCover = image === cover;
+  return images;
 }
 
 export function presentGalleryImage(row: GalleryImageRow) {
@@ -117,12 +133,15 @@ export async function galleryImagesForSubject(db: Database, userKey: string, sub
 }
 
 async function removeUnusedAssets(db: Database, userKey: string, candidates: string[]) {
-  const urls = Array.from(new Set(candidates.filter(Boolean)));
-  if (!urls.length) return;
-  // D1 permits at most 100 bound parameters per statement. Cleanup can span
-  // multiple galleries, so keep every reference query below that limit.
-  for (let offset = 0; offset < urls.length; offset += 90) {
-    const batch = urls.slice(offset, offset + 90);
+  const remaining = new Map<string, string>();
+  for (const url of candidates) {
+    const key = assetIdentity(url);
+    if (key) remaining.set(key, url);
+  }
+  if (!remaining.size) return;
+  // A restored object may have several URLs differing by ref or query order.
+  // Parse with the same rules as deletion. A failed check must retain the object.
+  try {
     const referenceColumns = [
       [userSubjectImages, userSubjectImages.userKey, userSubjectImages.thumbnail],
       [userSubjects, userSubjects.userKey, userSubjects.thumbnail],
@@ -131,122 +150,115 @@ async function removeUnusedAssets(db: Database, userKey: string, candidates: str
       [userDevices, userDevices.userKey, userDevices.coverImage],
       [userDevices, userDevices.userKey, userDevices.receiptImage],
     ] as const;
-    const references = await Promise.all(referenceColumns.map(([table, owner, image]) =>
-      db.select({ url: image }).from(table).where(and(eq(owner, userKey), inArray(sql<string>`${image}`, batch))),
-    ));
-    // A gallery URL can also be used as a media/device cover. Removing the
-    // gallery must not delete an object that another current record still uses.
-    const retained = new Set(references.flat().map((row) => row.url));
-    await Promise.all(batch.filter((url) => !retained.has(url)).map((url) => deleteMediaAsset(url, userKey)));
+    for (const [table, owner, image] of referenceColumns) {
+      const refs = await db.select({ url: image }).from(table)
+        .where(and(eq(owner, userKey), sql`trim(${image}) LIKE '/api/%'`));
+      for (const { url } of refs) remaining.delete(assetIdentity(url) ?? "");
+      if (!remaining.size) return;
+    }
+  } catch {
+    return;
   }
+  for (const url of remaining.values()) await removeOwnedAsset(url, userKey);
 }
 
-export async function syncGalleryImages(db: Database, userKey: string, subjectId: number, value: unknown) {
-  const images = sanitizeGalleryImages(value);
-  if (!images) throw new Error("images 必须是数组");
-  const existing = await galleryImagesForSubject(db, userKey, subjectId);
-  const existingById = new Map(existing.map((row) => [row.id, row]));
-  const existingByUrl = new Map(existing.map((row) => [row.thumbnail, row]));
-  const retainedIds = new Set<number>();
+export function initialGalleryImages(subject: typeof userSubjects.$inferInsert, value: unknown) {
+  if (subject.type !== "visual") return [];
+  return sanitizeGalleryImages(value === undefined ? (subject.thumbnail ? [subject.thumbnail] : []) : value);
+}
+
+/** AUTOINCREMENT makes the new subject the highest id. D1 serializes the
+ * entire batch, so no other subject can be inserted between these statements.
+ * Separate child inserts stay below D1's per-statement parameter limit. */
+export async function createWithGallery(db: Database, subject: typeof userSubjects.$inferInsert, images: GalleryImageInput[]) {
+  const thumbnail = subject.type === "visual" ? images.find(image => image.isCover)?.thumbnail ?? "" : subject.thumbnail;
+  const insert = db.insert(userSubjects).values({ ...subject, thumbnail }).returning();
   const now = new Date();
+  const children = images.map(image => db.insert(userSubjectImages).values({
+    ...image, id: undefined, userKey: subject.userKey, subjectId: sql`(SELECT MAX(id) FROM user_subjects)`,
+    createdAt: now, updatedAt: now,
+  }));
+  const [created] = await db.batch([insert, ...children]);
+  if (!created[0]) throw new Error("写入媒体记录失败");
+  return created[0];
+}
 
-  for (const image of images) {
-    const match = image.id ? existingById.get(image.id) : existingByUrl.get(image.thumbnail);
-    if (match && match.thumbnail === image.thumbnail) {
-      retainedIds.add(match.id);
-      await db.update(userSubjectImages).set({
-        sourceUrl: image.sourceUrl,
-        imageHash: image.imageHash,
-        sortOrder: image.sortOrder,
-        isCover: image.isCover,
-        width: image.width,
-        height: image.height,
-        mime: image.mime,
-        updatedAt: now,
-      }).where(and(
-        eq(userSubjectImages.id, match.id),
-        eq(userSubjectImages.userKey, userKey),
-        eq(userSubjectImages.subjectId, subjectId),
-      ));
-      continue;
-    }
-    const duplicateUrl = existingByUrl.get(image.thumbnail);
-    if (duplicateUrl) {
-      retainedIds.add(duplicateUrl.id);
-      await db.update(userSubjectImages).set({
-        sourceUrl: image.sourceUrl,
-        imageHash: image.imageHash,
-        sortOrder: image.sortOrder,
-        isCover: image.isCover,
-        width: image.width,
-        height: image.height,
-        mime: image.mime,
-        updatedAt: now,
-      }).where(and(
-        eq(userSubjectImages.id, duplicateUrl.id),
-        eq(userSubjectImages.userKey, userKey),
-        eq(userSubjectImages.subjectId, subjectId),
-      ));
-      continue;
-    }
-    const [created] = await db.insert(userSubjectImages).values({
-      userKey,
-      subjectId,
-      thumbnail: image.thumbnail,
-      sourceUrl: image.sourceUrl,
-      imageHash: image.imageHash,
-      sortOrder: image.sortOrder,
-      isCover: image.isCover,
-      width: image.width,
-      height: image.height,
-      mime: image.mime,
-      createdAt: now,
-      updatedAt: now,
-    }).returning({ id: userSubjectImages.id });
-    if (created) retainedIds.add(created.id);
-  }
+export async function gallerySnapshot(db: Database, userKey: string, id: number) {
+  const [row] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(
+    eq(userSubjects.userKey, userKey), eq(userSubjects.id, id), eq(userSubjects.type, "visual"),
+  )).limit(1);
+  if (!row) throw new MediaConflictError();
+  const rows = snapshotGalleryImages(row.snapshot);
+  return { snapshot: row.snapshot, rows, legacy: !rows.length ? presentLegacyGalleryImage(row) : null };
+}
 
-  const removed = existing.filter((row) => !retainedIds.has(row.id));
-  if (removed.length) {
-    await db.delete(userSubjectImages).where(and(
-      eq(userSubjectImages.userKey, userKey),
-      eq(userSubjectImages.subjectId, subjectId),
-      inArray(userSubjectImages.id, removed.map((row) => row.id)),
-    ));
-  }
-  const cover = images.find((image) => image.isCover)?.thumbnail || images[0]?.thumbnail || "";
-  await db.update(userSubjects).set({ thumbnail: cover, updatedAt: now }).where(and(
-    eq(userSubjects.id, subjectId),
-    eq(userSubjects.userKey, userKey),
-    eq(userSubjects.type, "visual"),
-  ));
-  await removeUnusedAssets(db, userKey, removed.map((row) => row.thumbnail));
+async function applyImages(db: Database, userKey: string, subjectId: number,
+  current: Awaited<ReturnType<typeof gallerySnapshot>>, value: unknown) {
+  const original = storedImages(current.rows, current.legacy?.thumbnail);
+  const plan = planGalleryImageSync(db, userKey, subjectId, value, current.rows, original);
+  await writeMediaSnapshot(db, userKey, subjectId, current.snapshot, plan.writes);
+  await removeUnusedAssets(db, userKey, plan.removedUrls);
   return galleryImagesForSubject(db, userKey, subjectId);
 }
 
-/** Plan the browser's explicit image replacement without executing any writes.
+export async function syncGalleryImages(db: Database, userKey: string, subjectId: number, value: unknown, expectedRevision: unknown) {
+  const current = await gallerySnapshot(db, userKey, subjectId);
+  if (expectedRevision !== await mediaRevision(current.snapshot)) throw new MediaConflictError();
+  return applyImages(db, userKey, subjectId, current, value);
+}
+
+function storedImages(rows: GalleryImageRow[], ...covers: (string | null | undefined)[]): GalleryImageInput[] {
+  if (rows.length) return [...rows];
+  // These are existing references, not new input. In particular, a user
+  // must be able to remove an old URL that no longer meets the write limit.
+  const urls = new Set(covers.filter((url): url is string => Boolean(url?.trim())));
+  return Array.from(urls, (thumbnail, sortOrder) => ({
+    thumbnail, sortOrder, isCover: sortOrder === 0, imageHash: "", sourceUrl: "", width: null, height: null, mime: "",
+  }));
+}
+
+export function hasGalleryCoverInput(body: Record<string, unknown>) {
+  return ["thumbnail", "thumbnailUrl", "image", "cover"].some(key => Object.hasOwn(body, key));
+}
+
+/** Both browser and Agent edits must carry the source artwork into a
+ * gallery before any cleanup can consider the old media cover unused. */
+export function planSubjectGalleryUpdate(db: Database, existing: typeof userSubjects.$inferSelect,
+  rows: GalleryImageRow[], thumbnail: string, body: Record<string, unknown>) {
+  const converting = existing.type !== "visual";
+  const original = storedImages(rows, existing.thumbnail, converting ? existing.image : null);
+  let images = body.images;
+  if (images === undefined) {
+    if (converting) {
+      images = hasGalleryCoverInput(body) ? (thumbnail ? [thumbnail] : []) : original;
+    } else {
+      if (!thumbnail || thumbnail === existing.thumbnail) return;
+      const ordered = original.map(image => ({ ...image, isCover: image.thumbnail === thumbnail }));
+      images = ordered.some(image => image.isCover) ? ordered : [...ordered, { thumbnail, isCover: true }];
+    }
+  }
+  return planGalleryImageSync(db, existing.userKey, existing.id, images, rows, original);
+}
+
+/** Plan image replacement without executing any writes.
  * The caller commits this together with its media snapshot guard in one D1
  * batch, so an Agent append cannot be mistaken for an intentional deletion.
  */
-export function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown, existing: GalleryImageRow[]) {
-  const images = sanitizeGalleryImages(value);
-  if (!images) throw new Error("images 必须是数组");
-  const existingById = new Map(existing.map((row) => [row.id, row]));
-  const existingByUrl = new Map(existing.map((row) => [row.thumbnail, row]));
+function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown,
+  existing: GalleryImageRow[], original: GalleryImageInput[]) {
+  const images = sanitizeGalleryImages(value, original);
   const retainedIds = new Set<number>();
   const writes: MediaWriteQuery[] = [];
   const now = new Date();
   for (const image of images) {
-    const byId = image.id ? existingById.get(image.id) : undefined;
-    const match = byId?.thumbnail === image.thumbnail ? byId : existingByUrl.get(image.thumbnail);
     const values = {
       sourceUrl: image.sourceUrl, imageHash: image.imageHash, sortOrder: image.sortOrder,
       isCover: image.isCover, width: image.width, height: image.height, mime: image.mime, updatedAt: now,
     };
-    if (match) {
-      retainedIds.add(match.id);
+    if (image.id) {
+      retainedIds.add(image.id);
       writes.push(db.update(userSubjectImages).set(values).where(and(
-        eq(userSubjectImages.id, match.id), eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, subjectId),
+        eq(userSubjectImages.id, image.id), eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, subjectId),
       )));
     } else {
       writes.push(db.insert(userSubjectImages).values({ ...values, userKey, subjectId, thumbnail: image.thumbnail, createdAt: now }));
@@ -260,116 +272,65 @@ export function planGalleryImageSync(db: Database, userKey: string, subjectId: n
   writes.push(db.update(userSubjects).set({
     thumbnail: images.find((image) => image.isCover)?.thumbnail || images[0]?.thumbnail || "", updatedAt: now,
   }).where(and(eq(userSubjects.id, subjectId), eq(userSubjects.userKey, userKey), eq(userSubjects.type, "visual"))));
-  return { writes, removedUrls: removed.map((row) => row.thumbnail) };
+  return { original, images, writes, removedUrls: removed.map((row) => row.thumbnail) };
+}
+
+export async function appendGalleryImages(db: Database, userKey: string, subjectId: number, values: unknown[]) {
+  const current = await gallerySnapshot(db, userKey, subjectId);
+  const next = storedImages(current.rows, current.legacy?.thumbnail);
+  const chosen: string[] = [];
+  const added = new Set<string>();
+  let changed = Boolean(current.legacy && values.length);
+  for (const value of values) {
+    const [image] = sanitizeGalleryImages([value], next);
+    const duplicate = next.find(row => row.thumbnail === image.thumbnail || Boolean(image.imageHash && row.imageHash === image.imageHash));
+    const chosenUrl = duplicate?.thumbnail ?? image.thumbnail;
+    chosen.push(chosenUrl);
+    if (!duplicate) {
+      if (next.length >= MAX_GALLERY_IMAGES) throw new GalleryInputError(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
+      next.push({ ...image, id: undefined, isCover: !next.length });
+      changed = true;
+      added.add(chosenUrl);
+    }
+    if ((value as { isCover?: boolean })?.isCover) {
+      next.forEach((row, index) => { next[index] = { ...row, isCover: row.thumbnail === chosenUrl }; });
+      changed = true;
+    }
+  }
+  const images = changed ? await applyImages(db, userKey, subjectId, current, next) : current.rows;
+  return { images, added: images.filter(row => added.has(row.thumbnail)), chosen };
 }
 
 export async function appendGalleryImage(db: Database, userKey: string, subjectId: number, value: unknown) {
-  const [image] = sanitizeGalleryImages([value]) || [];
-  if (!image) throw new Error("缺少有效的画廊图片地址");
-  const existing = await galleryImagesForSubject(db, userKey, subjectId);
-  const duplicate = existing.find((row) => row.thumbnail === image.thumbnail || Boolean(image.imageHash && row.imageHash === image.imageHash));
-  const requestedCover = Boolean((value as Record<string, unknown> | null)?.isCover);
-  if (duplicate) {
-    if (!requestedCover) return { image: duplicate, images: existing, duplicate: true };
-    const now = new Date();
-    await db.update(userSubjectImages).set({ isCover: false, updatedAt: now }).where(and(
-      eq(userSubjectImages.userKey, userKey),
-      eq(userSubjectImages.subjectId, subjectId),
-    ));
-    await db.update(userSubjectImages).set({ isCover: true, updatedAt: now }).where(and(
-      eq(userSubjectImages.id, duplicate.id),
-      eq(userSubjectImages.userKey, userKey),
-      eq(userSubjectImages.subjectId, subjectId),
-    ));
-    await db.update(userSubjects).set({ thumbnail: duplicate.thumbnail, updatedAt: now }).where(and(
-      eq(userSubjects.id, subjectId),
-      eq(userSubjects.userKey, userKey),
-      eq(userSubjects.type, "visual"),
-    ));
-    const promoted = { ...duplicate, isCover: true, updatedAt: now };
-    return {
-      image: promoted,
-      images: existing.map((row) => row.id === duplicate.id ? promoted : { ...row, isCover: false, updatedAt: now }),
-      duplicate: true,
-    };
-  }
-  if (existing.length >= MAX_GALLERY_IMAGES) throw new Error(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
-  const makeCover = requestedCover || existing.length === 0 || !existing.some((row) => row.isCover);
-  const now = new Date();
-  if (makeCover && existing.length) await db.update(userSubjectImages).set({ isCover: false, updatedAt: now }).where(and(
-    eq(userSubjectImages.userKey, userKey),
-    eq(userSubjectImages.subjectId, subjectId),
-  ));
-  const [created] = await db.insert(userSubjectImages).values({
-    userKey,
-    subjectId,
-    thumbnail: image.thumbnail,
-    sourceUrl: image.sourceUrl,
-    imageHash: image.imageHash,
-    sortOrder: existing.length,
-    isCover: makeCover,
-    width: image.width,
-    height: image.height,
-    mime: image.mime,
-    createdAt: now,
-    updatedAt: now,
-  }).returning();
-  if (!created) throw new Error("添加画廊图片失败");
-  if (makeCover) await db.update(userSubjects).set({ thumbnail: created.thumbnail, updatedAt: now }).where(and(
-    eq(userSubjects.id, subjectId),
-    eq(userSubjects.userKey, userKey),
-    eq(userSubjects.type, "visual"),
-  ));
-  return { image: created, images: [...existing.map((row) => ({ ...row, isCover: makeCover ? false : row.isCover })), created], duplicate: false };
+  const { images, added, chosen } = await appendGalleryImages(db, userKey, subjectId, [value]);
+  const image = images.find(row => row.thumbnail === chosen[0]);
+  if (!image) throw new Error("添加画廊图片失败");
+  return { image, images, duplicate: !added.length };
 }
 
 export async function removeGalleryImage(db: Database, userKey: string, imageId: number) {
   const [existing] = await db.select().from(userSubjectImages).where(and(
-    eq(userSubjectImages.id, imageId),
-    eq(userSubjectImages.userKey, userKey),
+    eq(userSubjectImages.id, imageId), eq(userSubjectImages.userKey, userKey),
   )).limit(1);
   if (!existing) return null;
-  await db.delete(userSubjectImages).where(and(eq(userSubjectImages.id, imageId), eq(userSubjectImages.userKey, userKey)));
-  const remaining = await galleryImagesForSubject(db, userKey, existing.subjectId);
-  const currentCover = remaining.findIndex((row) => row.isCover);
-  const coverIndex = currentCover >= 0 ? currentCover : remaining.length ? 0 : -1;
-  const now = new Date();
-  const normalized = remaining.map((row, index) => ({ ...row, sortOrder: index, isCover: index === coverIndex, updatedAt: now }));
-  for (const row of normalized) {
-    if (row.sortOrder !== remaining.find((candidate) => candidate.id === row.id)?.sortOrder || row.isCover !== Boolean(remaining.find((candidate) => candidate.id === row.id)?.isCover)) {
-      await db.update(userSubjectImages).set({ sortOrder: row.sortOrder, isCover: row.isCover, updatedAt: now }).where(and(
-        eq(userSubjectImages.id, row.id),
-        eq(userSubjectImages.userKey, userKey),
-      ));
-    }
-  }
-  const cover = normalized.find((row) => row.isCover)?.thumbnail || normalized[0]?.thumbnail || "";
-  await db.update(userSubjects).set({ thumbnail: cover, updatedAt: new Date() }).where(and(
-    eq(userSubjects.id, existing.subjectId),
-    eq(userSubjects.userKey, userKey),
-    eq(userSubjects.type, "visual"),
-  ));
-  await removeUnusedAssets(db, userKey, [existing.thumbnail]);
-  return { subjectId: existing.subjectId, images: normalized };
+  const current = await gallerySnapshot(db, userKey, existing.subjectId);
+  const remaining = current.rows.filter(row => row.id !== imageId);
+  if (remaining.length === current.rows.length) return null;
+  return { subjectId: existing.subjectId, images: await applyImages(db, userKey, existing.subjectId, current, remaining) };
 }
 
-export async function deleteGalleryImagesForSubjects(db: Database, userKey: string, subjectIds: number[]) {
-  const ids = normalizeGallerySubjectIds(subjectIds);
-  if (!ids.length) return [];
-  const grouped = await galleryImagesBySubjectIds(db, userKey, ids);
-  const rows = Array.from(grouped.values()).flat();
-  if (rows.length) {
-    await queryGalleryImageBatches(ids, async (batchIds) => {
-      await db.delete(userSubjectImages).where(and(
-        eq(userSubjectImages.userKey, userKey),
-        inArray(userSubjectImages.subjectId, batchIds),
-      ));
-      return [];
-    });
-  }
-  return rows.map((row) => row.thumbnail);
+/** Read cleanup candidates only. Foreign keys cascade when the parent DELETE commits. */
+export async function galleryDeletionCandidates(db: Database, userKey: string, subjectIds: number[]) {
+  const grouped = await galleryImagesBySubjectIds(db, userKey, subjectIds);
+  return Array.from(grouped.values()).flat().map(row => row.thumbnail);
 }
 
 export async function cleanupDeletedGalleryAssets(db: Database, userKey: string, urls: string[]) {
   await removeUnusedAssets(db, userKey, urls);
+}
+
+export function cleanupDeviceAssets(db: Database, user: string, old: { coverImage: string | null; receiptImage: string | null },
+  next?: { coverImage: string | null; receiptImage: string | null }) {
+  return removeUnusedAssets(db, user, [old.coverImage, old.receiptImage].filter((url): url is string =>
+    Boolean(url) && url !== next?.coverImage && url !== next?.receiptImage));
 }

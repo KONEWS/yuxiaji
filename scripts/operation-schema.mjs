@@ -73,10 +73,10 @@ export async function remoteSchema(sql, execute = run, pause = delay) {
   });
 }
 
-export async function verifyOperationHistory(beforeMigration = false) {
+export async function verifyOperationHistory(beforeMigration = false, read = remoteSchema) {
   checkJournal("drizzle");
-  const [fields, tables] = await remoteSchema("PRAGMA table_info(agent_operations); SELECT name FROM sqlite_master WHERE type='table' AND name='d1_migrations';");
-  const [ledger] = tables.length ? await remoteSchema("SELECT name FROM d1_migrations WHERE name LIKE '0026%';") : [[]];
+  const [fields, tables] = await read("PRAGMA table_info(agent_operations); SELECT name FROM sqlite_master WHERE type='table' AND name='d1_migrations';");
+  const [ledger] = tables.length ? await read("SELECT name FROM d1_migrations WHERE name LIKE '0026%';") : [[]];
   const names = ledger.map(row => row.name);
   checkOperations(fields, names, beforeMigration);
   if (names.includes(legacyName)) console.log("Recognized the extra historical 0026 entry. No replay or ledger rewrite required.");

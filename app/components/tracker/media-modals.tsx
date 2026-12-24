@@ -10,11 +10,12 @@ import { useEffect, useImperativeHandle, type Ref, useMemo, useRef, useState, ty
 import { checkTagAliasChange, ClientApiError, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, removeCustomAiring, removeMediaStorageLink, saveCustomAiring, saveMediaStorageLink, syncAiringSchedules, type MediaStorageLink } from "../../lib/client-api";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { week } from "../../lib/anime-airing-time";
+import { mediaTags } from "../../lib/organize-media";
 import { mediaMeta, mediaSettings, statusLabels, splitTags } from "../../lib/tracker-data";
 import { normalizeMediaMetadata, normalizeMediaSubtype, type SyncSettings, type SubtypeLabels, type SubtypeMedia } from "../../lib/constants";
 import { MAX_GALLERY_IMAGES, mediaImageUrl, normalizeMediaImages, type AddForm, type AiringSchedule, type Anime, type BangumiDetail, type CalendarDay, type CalendarEntry, type MediaImage, type MediaType, type SearchResult, type TagEntry, type TagPreferences } from "../../lib/tracker-types";
 import { GalleryImage } from "./gallery-image";
-import { CalendarPoster, CoverImage, CoverPositionEditor, Rating, RoundedSelect } from "./common";
+import { CalendarPoster, CollectionNumber, CoverImage, CoverPositionEditor, Rating, RoundedSelect } from "./common";
 import { defaultCoverFraming, type CoverFraming } from "../../lib/cover-framing";
 
 type CoverPositionChange = ComponentProps<typeof CoverPositionEditor>["onChange"];
@@ -110,6 +111,7 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
   onActivity?: (activity: FieldActivity) => void;
 }) {
   const [urlDraft, setUrlDraft] = useState("");
+  const [capacityError, setCapacityError] = useState("");
   const [batchUploading, setBatchUploading] = useState(false);
   const hasAddress = !!urlDraft.trim();
   useEffect(() => {
@@ -120,12 +122,12 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
   const busy = uploading || batchUploading;
   const pickerDisabled = busy || normalized.length >= MAX_GALLERY_IMAGES || (onActivity !== undefined && hasAddress);
   const commit = (next: MediaImage[]) => {
+    setCapacityError("");
     const ordered = normalizeMediaImages(next.map((image, index) => ({ ...image, sortOrder: index })));
     onChange(ordered);
   };
   const appendUrls = (urls: string[]) => {
-    const available = Math.max(0, MAX_GALLERY_IMAGES - normalized.length);
-    const next = [...normalized, ...urls.filter(Boolean).slice(0, available).map((url, index) => ({ url, thumbnail: url, sortOrder: normalized.length + index, isCover: normalized.length === 0 && index === 0 }))];
+    const next = [...normalized, ...urls.filter(Boolean).map((url, index) => ({ url, thumbnail: url, sortOrder: normalized.length + index, isCover: normalized.length === 0 && index === 0 }))];
     commit(next);
   };
   const addUrl = () => {
@@ -135,10 +137,15 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
     setUrlDraft("");
   };
   const uploadFiles = async (files: File[]) => {
+    if (files.length + normalized.length > MAX_GALLERY_IMAGES) {
+      setCapacityError(`最多保存 ${MAX_GALLERY_IMAGES} 张图片，还可添加 ${MAX_GALLERY_IMAGES - normalized.length} 张。本次未上传。`);
+      return;
+    }
+    setCapacityError("");
     setBatchUploading(true);
     const urls: string[] = [];
     try {
-      for (const file of files.slice(0, Math.max(0, MAX_GALLERY_IMAGES - normalized.length))) {
+      for (const file of files) {
         const url = await uploadImage(file, "gallery");
         if (url) urls.push(url);
       }
@@ -160,6 +167,7 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
     <div className="gallery-images-heading"><div><b id={`${inputId}-label`}>画廊图片</b><small>仅保存压缩缩略图，最多 {MAX_GALLERY_IMAGES} 张</small></div><span>{normalized.length} 张</span></div>
     <span className="file-picker gallery-file-picker"><input id={inputId} className="file-picker-input" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ""; void uploadFiles(files); }} disabled={pickerDisabled} /><ActionButton type="button" className="file-picker-button" onClick={() => document.getElementById(inputId)?.click()} disabled={pickerDisabled}>{busy ? "上传中…" : "选择多张图片"}</ActionButton><small>{normalized.length >= MAX_GALLERY_IMAGES ? "已达到图片数量上限" : normalized.length ? `已加入 ${normalized.length} 张，可继续添加` : "可一次选择多张 JPG、PNG 或 WebP"}</small></span>
     {normalized.length > 0 ? <div className="gallery-image-editor">{normalized.map((image, index) => { const src = mediaImageUrl(image); return <article className={image.isCover ? "cover" : ""} key={`${image.id || "new"}:${src}`}><div className="gallery-image-preview"><GalleryImage src={src} alt={`画廊图片 ${index + 1}`} loading="lazy" decoding="async" referrerPolicy="no-referrer" />{image.isCover && <span>封面</span>}</div><div className="gallery-image-controls"><button type="button" onClick={() => move(index, -1)} disabled={index === 0} aria-label={`将第 ${index + 1} 张前移`} title="前移">←</button><button type="button" onClick={() => move(index, 1)} disabled={index === normalized.length - 1} aria-label={`将第 ${index + 1} 张后移`} title="后移">→</button><button type="button" className="set-cover" onClick={() => setCover(index)} disabled={Boolean(image.isCover)}>{image.isCover ? "主图" : "设为主图"}</button><button type="button" className="remove" onClick={() => remove(index)} aria-label={`移除第 ${index + 1} 张图片`}>删除</button></div></article>; })}</div> : <p className="gallery-images-empty">还没有图片。上传多张图片后，第一张会作为条目封面。</p>}
+    {capacityError && <small role="alert">{capacityError}</small>}
     <div className="gallery-image-add-row"><input type="url" value={urlDraft} onChange={(event) => setUrlDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addUrl(); } }} placeholder="粘贴一张图片地址" aria-label="画廊图片地址" disabled={busy || normalized.length >= MAX_GALLERY_IMAGES} /><button type="button" onClick={addUrl} disabled={busy || !urlDraft.trim() || normalized.length >= MAX_GALLERY_IMAGES}>添加地址</button></div>
   </section>;
 }
@@ -445,6 +453,7 @@ function TagManagerModal({ entries, activeTags, setActiveTags, close, setPrefere
 }
 
 type DetailDrawerProps = {
+  onStorageChange: (id: number, links: MediaStorageLink[]) => void;
   item: Anime;
   collections: string[];
   close: () => void;
@@ -461,12 +470,14 @@ type DetailDrawerProps = {
   retryCheck?: () => void;
 };
 
-function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: DetailDrawerProps) {
+function DetailDrawer({ onStorageChange, viewerGuard, galleryCheck, retryCheck, embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: DetailDrawerProps) {
   const verifyBeforeWrite = embedded && galleryCheck?.status !== "ready";
   type ExternalDetail = BangumiDetail & { overview?: string; coverImage?: string; originalTitle?: string; genres?: string[]; source?: string };
   const [originalItem] = useState<Anime>(() => item);
   const [draft, setDraft] = useState<Anime>(() => item);
-  const [tagText, setTagText] = useState(() => splitTags([...item.tags, ...(item.characterTags || [])].join("，")).join("，"));
+  const originalTags = mediaTags(originalItem);
+  const initialTagText = originalTags.join("，");
+  const [tagText, setTagText] = useState(initialTagText);
   const [subjectIdTouched, setSubjectIdTouched] = useState(false);
   const [vndbIdTouched, setVndbIdTouched] = useState(false);
   const [sourceIdsTouched, setSourceIdsTouched] = useState<Partial<Record<DetailSourceProvider, boolean>>>({});
@@ -488,7 +499,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
     : imageActivity === "draft" ? "请先添加或清空管理图片中的地址。" : "";
   const blockWrite = busy || verifyBeforeWrite || !!unfinished;
   const dirty = !!unfinished || JSON.stringify({ ...draft, storageLinks: undefined }) !== JSON.stringify({ ...originalItem, storageLinks: undefined })
-    || tagText !== splitTags([...originalItem.tags, ...(originalItem.characterTags || [])].join("，")).join("，")
+    || tagText !== initialTagText
     || JSON.stringify(sourceIdDrafts) !== JSON.stringify(Object.fromEntries(Object.entries(originalItem.metadata?.sources || {}).filter(([provider]) => DETAIL_SOURCE_PROVIDERS.includes(provider as DetailSourceProvider))));
   const { dialogRef, requestClose, canClose } = useDialogBehavior({ close, dirty, busy });
   useImperativeHandle(viewerGuard, () => canClose, [canClose]);
@@ -534,7 +545,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
     ? draft.metadata?.overview || ""
     : draft.metadata?.overview || bangumi?.summary || "";
   const summaryPending = detailLoading && Boolean(detailSubjectId || detailVndbId || detailSupplementalId) && !summaryOverride && !draft.metadata?.overview;
-  const previewTags = splitTags(tagText);
+  const previewTags = tagText === initialTagText ? originalTags : splitTags(tagText);
   const setImageValue = (image: string) => setDraft((current) => ({
     ...current, image, metadata: normalizeMediaMetadata({ ...current.metadata, ...defaultCoverFraming }),
   }));
@@ -698,7 +709,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
       const finalSubjectId = nextDraft.subjectId;
       const { total, progress } = normalizeEditableProgress(finalMediaType, nextDraft.total, nextDraft.progress);
       const metadata = normalizeMediaMetadata({ ...nextDraft.metadata, sources: { ...(nextDraft.metadata?.sources || {}), ...sourceIdDrafts }, ...(finalIsVndb && detailVndbId ? { vndbId: detailVndbId, vndbUrl: `https://vndb.org/${detailVndbId}`, provider: "vndb" } : {}), videoSource: finalIsVideo ? nextDraft.metadata?.videoSource || nextDraft.source || "" : nextDraft.metadata?.videoSource });
-      await save({ ...nextDraft, image: finalIsVisual ? undefined : nextDraft.image, subjectId: finalIsVisual || finalIsFilm || finalIsVideo ? undefined : finalIsVndb ? (detailVndbId ? Number(detailVndbId.slice(1)) : undefined) : finalSubjectId, source: finalIsVideo ? "manual" : normalizeMediaSource(nextDraft.source, finalIsVisual || finalIsFilm ? "manual" : finalIsVndb ? "vndb" : finalSubjectId ? "bangumi" : "manual"), videoSubtype: finalIsVideo ? normalizeMediaSubtype(nextDraft.videoSubtype) : "other", metadata, tags: splitTags(tagText), characterTags: [], progress, status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status, total, updatedAt: Date.now() }, originalItem);
+      await save({ ...nextDraft, image: finalIsVisual ? undefined : nextDraft.image, subjectId: finalIsVisual || finalIsFilm || finalIsVideo ? undefined : finalIsVndb ? (detailVndbId ? Number(detailVndbId.slice(1)) : undefined) : finalSubjectId, source: finalIsVideo ? "manual" : normalizeMediaSource(nextDraft.source, finalIsVisual || finalIsFilm ? "manual" : finalIsVndb ? "vndb" : finalSubjectId ? "bangumi" : "manual"), videoSubtype: finalIsVideo ? normalizeMediaSubtype(nextDraft.videoSubtype) : "other", metadata, tags: previewTags, characterTags: [], progress, status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status, total, updatedAt: Date.now() }, originalItem);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "保存失败，草稿已保留，请重试");
     } finally {
@@ -713,7 +724,10 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
   // from the verified response before unlocking this field, keeping the work draft mounted.
   const storageField = <StorageLinksField key={verifyBeforeWrite ? "locked" : "active"} mediaId={draft.id}
     initialLinks={galleryCheck?.status === "ready" ? galleryCheck.latest.storageLinks : draft.storageLinks}
-    onActivity={embedded ? setStorageActivity : undefined} onChange={(storageLinks) => setDraft((current) => ({ ...current, storageLinks }))} />;
+    onActivity={setStorageActivity} onChange={(storageLinks) => {
+      setDraft((current) => ({ ...current, storageLinks }));
+      onStorageChange(draft.id, storageLinks);
+    }} />;
   const saveButton = <ActionButton variant="primary" onClick={() => { void submit(); }} disabled={blockWrite}
     title={galleryCheck?.status === "checking" ? "核对版本后即可保存" : undefined}>
     {imageUploading ? "上传中…" : saving ? "保存中…" : saveError ? "重试保存" : embedded ? "保存" : "保存修改"}
@@ -738,7 +752,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
       <section className="detail-hero">
         <div className={isVisual ? "detail-gallery-cover" : "detail-cover-frame"}>{isVisual && visualCover
           ? <GalleryImage className="detail-cover gallery-detail-cover" src={visualCover} alt={`${draft.title}封面`} style={{ objectFit: "contain" }} />
-          : <CoverImage key={cover} className="detail-cover" src={isVisual ? "" : cover} alt={`${draft.title}封面`} placeholder={draft.title.slice(0, 2)} framing={draft.metadata || {}} />}{isVisual && galleryImages.length > 1 && <span className="gallery-cover-count">共 {galleryImages.length} 张</span>}</div>
+          : <CoverImage key={cover} className="detail-cover" src={isVisual ? "" : cover} alt={`${draft.title}封面`} placeholder={draft.title.slice(0, 2)} framing={draft.metadata || {}} />}<CollectionNumber id={item.id} onCover />{isVisual && galleryImages.length > 1 && <span className="gallery-cover-count">共 {galleryImages.length} 张</span>}</div>
         <div>{!isMusic && !isVisual && !isVideo && <span className="detail-status">{statusLabels[draft.status]}</span>}<span className={`detail-media media-${mediaType}`}>{isVisual ? visualSubtypeLabels?.[draft.visualSubtype || "other"] || "画廊" : mediaMeta.find(([id]) => id === mediaType)?.[1]}</span><h3>{draft.title}</h3>{isVisual && draft.author && <p>{draft.author}</p>}{draft.jp && <p>{draft.jp}</p>}{draft.next && <div className="detail-next"><b>{draft.next}</b><small>更新提醒已开启</small></div>}</div>
       </section>
       {!isVisual && <section className="detail-personal-rating"><div><b>个人评分</b><span>你的收藏优先显示这一项</span></div><Rating score={draft.score} onRate={(score) => setDraft({ ...draft, score })} /></section>}

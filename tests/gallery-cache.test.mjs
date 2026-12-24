@@ -12,6 +12,12 @@ test("only gallery asset URLs and storable image responses are eligible", () => 
   for (const url of ["https://external.invalid" + display, "//external.invalid" + preview, display + "&extra=1", "/api/avatar?v=1"]) {
     assert.equal(galleryStore(url), undefined);
   }
+  assert.equal(galleryStore(display + "&ref=0"), "displays");
+  assert.equal(galleryStore(preview + "&ref=1"), "previews");
+  for (const url of [display + "&ref=", display + "&ref=-1", display + "&ref=0&ref=1", preview + "&preview=wall",
+    "/api/media-assets?ref=1", "/api/media-assets?v=bad", display + "#ref", display + "&unknown=123"]) {
+    assert.equal(galleryStore(url), undefined);
+  }
   const image = new Blob(["image"], { type: "image/webp" });
   assert.ok(reusableImage(new Response(image), image));
   assert.ok(!reusableImage(new Response(image, { headers: { "cache-control": "private, no-store" } }), image));
@@ -98,6 +104,11 @@ test("image cache shares requests, isolates sessions, clears selectively and rej
   await start();
   await load(display);
   assert.equal(calls.length, before + 1, "different sessions cannot reuse an image");
+  const shared = [0, 1].map(ref => display + "&ref=" + ref + "&preview=wall");
+  const downloaded = calls.length;
+  for (const src of [...shared, ...shared]) await load(src);
+  assert.deepEqual(calls.slice(downloaded), shared);
+  assert.equal((await measureGalleryCache())[0].count, 2);
   await clearLibrarySnapshots("all");
   assert.equal(records.snapshots.size, 0);
   assert.ok((await measureGalleryCache()).every(row => !row.bytes && !row.count));

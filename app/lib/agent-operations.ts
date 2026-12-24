@@ -92,6 +92,7 @@ export async function reserveAgentOperation(identity: OperationIdentity, input: 
     resource: input.resource, action: input.action, resourceId: input.resourceId ?? null,
     requestHash: hash, retrySafe: false, startedAt: new Date(), statusCode: 102,
     responseJson: JSON.stringify({ pending: true }), createdAt: new Date(),
+    redactAfter: input.action === "upload" ? null : new Date(Date.now() + 90 * 86400000),
   }).onConflictDoNothing({ target: [agentOperations.userKey, agentOperations.agent, agentOperations.idempotencyKey] }).returning({ id: agentOperations.id });
   if (reserved?.id) return { kind: "reserved", id: reserved.id, idempotencyKey };
 
@@ -102,6 +103,9 @@ export async function reserveAgentOperation(identity: OperationIdentity, input: 
     return { kind: "invalid", response: agentJson({ error: "幂等键已用于不同操作或内容，请为新操作使用新键", code: "idempotency_conflict" }, 409) };
   }
   if (existing.statusCode === 102) return pendingResponse(existing);
+  if (existing.responseJson === '{"code":"receipt_expired","retryable":false}') {
+    return { kind: "invalid", response: agentJson({ code: "receipt_expired", error: "回执已过保存期，请核对原记录，不会重复执行。" }, 409) };
+  }
   // Only explicit pre-write failures can be retried. Time passing is never proof
   // that a D1/R2 mutation did not commit. Legacy operations remain replay-only.
   if (existing.retrySafe && existing.requestHash === hash) {
@@ -148,7 +152,7 @@ export async function readAgentOperation(identity: AgentIdentity, key: string) {
     state: pending ? (stale ? "uncertain" : "pending") : operation.retrySafe ? "retryable" : operation.statusCode < 400 ? "succeeded" : operation.statusCode >= 500 ? "uncertain" : "failed",
     statusCode: operation.statusCode, retryable: operation.retrySafe, createdAt: operation.createdAt,
     ...(pending && !stale || operation.retrySafe ? { retryAfterSeconds: RETRY_AFTER_SECONDS } : {}),
-    nextAction: pending ? (stale ? "read_resource_before_retry" : "wait") : operation.retrySafe ? "retry_same_request_and_key" : operation.statusCode < 400 ? "replay_same_request" : "read_resource_before_retry",
+    nextAction: operation.responseJson === '{"code":"receipt_expired","retryable":false}' ? "read_resource_before_retry" : pending ? (stale ? "read_resource_before_retry" : "wait") : operation.retrySafe ? "retry_same_request_and_key" : operation.statusCode < 400 ? "replay_same_request" : "read_resource_before_retry",
   };
 }
 

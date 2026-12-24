@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
+
+const requiredColumns = {
+  agent_operations: ["deletion_snapshot", "redact_after"],
+  admin_account: ["last_totp_step"],
+  library_versions: ["id", "media", "devices", "preferences", "airing"],
+  user_state: ["background_transform_json"],
+  user_devices: ["cover_offset_x", "cover_offset_y"],
+  mcp_oauth_clients: ["client_id", "client_name", "redirect_uris_json", "created_at"],
+  mcp_oauth_grants: ["id", "user_key", "client_id", "resource", "scopes_json", "created_at", "last_used_at", "revoked_at"],
+  mcp_oauth_codes: ["code_hash", "grant_id", "client_id", "redirect_uri", "resource", "code_challenge", "scopes_json", "expires_at", "consumed_at"],
+  mcp_oauth_tokens: ["token_hash", "grant_id", "client_id", "resource", "token_type", "scopes_json", "created_at", "expires_at", "used_at"],
+};
+
+const definitions = {
+  "agent_operations.deletion_snapshot": "TEXT",
+  "agent_operations.redact_after": "INTEGER",
+  "admin_account.last_totp_step": "INTEGER",
+};
+
+function checkColumns(tables, results) {
+  for (const [index, table] of tables.entries()) {
+    const actual = new Map(results[index].map(row => [row.name, row]));
+    for (const column of requiredColumns[table]) {
+      const name = table + "." + column;
+      const field = actual.get(column);
+      assert.ok(field, name + " missing");
+      if (definitions[name]) {
+        assert.ok(field.type?.toUpperCase() === definitions[name] && field.notnull === 0 && field.dflt_value === null,
+          name + " must match its nullable migration definition");
+      }
+    }
+  }
+}
+
+export async function verifyOAuthSchema(read = remoteSchema) {
+  const tables = Object.keys(requiredColumns).filter(name => name.startsWith("mcp_oauth_"));
+  const fields = await read(tables.map(table => "PRAGMA table_info('" + table + "');").join(" "));
+  checkColumns(tables, fields);
+}
+
+export async function verifyProductionSchema(read = remoteSchema) {
+  await verifyOperationHistory(false, read);
+  const tables = Object.keys(requiredColumns);
+  const sql = tables.map(table => "PRAGMA table_info('" + table + "');").join(" ");
+  const results = await read(sql + " PRAGMA index_info('user_subjects_user_updated_idx');");
+  assert.equal(results.length, tables.length + 1);
+  checkColumns(tables, results);
+  assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "updated_at"]);
+  const [ledger, triggers] = await read(
+    "SELECT name FROM d1_migrations WHERE name LIKE '0031%' OR name LIKE '0032%'; " +
+    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%';",
+  );
+  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql"]) {
+    assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
+  }
+  for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
+    for (const op of ["insert", "update", "delete"]) {
+      assert.ok(triggers.some(row => row.name === "library_version_" + table + "_" + op), table + " missing " + op + " cache trigger");
+    }
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  await verifyProductionSchema();
+  console.log("Verified D1 recovery, operation retention, TOTP, OAuth, background, cover, cache columns, index and triggers before deployment.");
+}

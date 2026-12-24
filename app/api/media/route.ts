@@ -1,10 +1,11 @@
 import { and, desc, eq, like, or, type SQL } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../db/schema";
+import { mediaPatch, TagInputError, validateTagList } from "../../lib/media-write";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
 import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
-import { appendGalleryImage, presentGalleryImage, presentLegacyGalleryImage, deleteGalleryImagesForSubjects, cleanupDeletedGalleryAssets, syncGalleryImages, planGalleryImageSync, MAX_GALLERY_IMAGES, type GalleryImageRow } from "../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, GalleryInputError, galleryImageAddress, hasGalleryCoverInput, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planSubjectGalleryUpdate, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
 import { groupStorageLinkRows } from "../../lib/media-storage-link-batches";
 import { presentMediaStorageLink } from "../../lib/media-storage-links";
@@ -19,8 +20,8 @@ function parseText(value: unknown, max: number) {
 }
 
 export function parseTags(value: unknown) {
-  const normalize = (tag: unknown) => (typeof tag === "string" || typeof tag === "number") ? String(tag).trim().slice(0, 80) : "";
-  const unique = (items: unknown[]) => Array.from(new Set(items.map(normalize).filter(Boolean))).slice(0, 30);
+  const normalize = (tag: unknown) => (typeof tag === "string" || typeof tag === "number") ? String(tag).trim() : "";
+  const unique = (items: unknown[]) => Array.from(new Set(items.map(normalize).filter(Boolean)));
   if (Array.isArray(value)) return unique(value);
   if (typeof value !== "string") return [];
   try {
@@ -32,7 +33,7 @@ export function parseTags(value: unknown) {
 }
 
 // `character_tags` predates the unified personal-tag field. Keep the column
-// for backward compatibility, but expose and persist one canonical tag list.
+// for compatibility. Read the entire union before validating a replacement.
 export function mergeTags(...values: unknown[]) {
   return parseTags(values.flatMap((value) => parseTags(value)));
 }
@@ -53,7 +54,21 @@ function parseMetadataPatch(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export function sanitizeSubject(body: Record<string, unknown>) {
+function subjectThumbnail(type: string, body: Record<string, unknown>, patch: Record<string, unknown>) {
+  if (type !== "visual" && type !== "video") return "";
+  if (type === "video" || patch.images !== undefined) return parseText(body.thumbnail || body.image, 500);
+  // Keep an untouched historical value intact. Otherwise check the selected
+  // cover (including the empty-thumbnail fallback) before any truncation.
+  if (!hasGalleryCoverInput(patch)) {
+    return typeof body.thumbnail === "string" ? body.thumbnail : "";
+  }
+  const address = body.thumbnail === "" ? body.image : body.thumbnail ?? body.image;
+  return address == null || address === "" ? "" : galleryImageAddress(address);
+}
+
+export function sanitizeSubject(body: Record<string, unknown>, patch: Record<string, unknown> = body) {
+  const writeTags = patch.tags !== undefined || patch.characterTags !== undefined;
+  const tags = writeTags ? validateTagList(mergeTags(body.tags, body.characterTags)) : undefined;
   const type = normalizeMediaType(body.mediaType ?? body.type);
   const total = Number(body.total);
   const progress = Number(body.progress);
@@ -93,7 +108,7 @@ export function sanitizeSubject(body: Record<string, unknown>) {
     globalScore: type === "visual" ? undefined : Number.isFinite(globalScore) && globalScore >= 0 && globalScore <= 10 ? globalScore : null,
     source: ["visual", "movie", "tv", "video"].includes(type) ? (type === "visual" && body.source === "local" ? "local" : "manual") : normalizeMediaSource(body.source, subjectId ? "bangumi" : "manual"),
     collection: parseText(body.collection, 120),
-    tags: JSON.stringify(mergeTags(body.tags, body.characterTags)),
+    tags: tags && JSON.stringify(tags),
     musicAlbum: parseText(body.musicAlbum, 160),
     musicArtist: parseText(body.musicArtist, 160),
     lyricist: parseText(body.lyricist, 160),
@@ -101,12 +116,12 @@ export function sanitizeSubject(body: Record<string, unknown>) {
     animeSong: Boolean(body.animeSong),
     visualSubtype: normalizeMediaSubtype(body.visualSubtype),
     videoSubtype: normalizeMediaSubtype(body.videoSubtype),
-    thumbnail: ["visual", "video"].includes(type) ? parseText(body.thumbnail || body.image, 500) : "",
+    thumbnail: subjectThumbnail(type, body, patch),
     sourceUrl: parseText(body.sourceUrl, 1000),
     pixivPid: parseText(body.pixivPid, 80),
     author: parseText(body.author, 160),
     twitterSource: parseText(body.twitterSource, 500),
-    characterTags: JSON.stringify([]),
+    characterTags: tags && "[]",
     metadata: JSON.stringify(videoMetadata),
     updatedAt: new Date(),
   };
@@ -256,17 +271,17 @@ export async function POST(request: Request) {
     } catch {
       return Response.json({ error: "请求体必须是有效 JSON" }, { status: 400 });
     }
-    const next = sanitizeSubject(body);
     const requestedId = Number(body.id);
     const db = getDb();
     if (Number.isInteger(requestedId) && requestedId > 0) {
       const [existing] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key))).limit(1);
       if (!existing) return Response.json({ error: "媒体记录不存在或无权修改" }, { status: 404 });
       const expectedRevision = body.expectedRevision;
-      // Old browser tabs must never replace an image set without proving which
-      // set they edited. Agent and MCP writes use their own routes/contracts.
-      if (expectedRevision !== undefined && expectedRevision !== await mediaRevision(existing.snapshot)
-        || body.images !== undefined && typeof expectedRevision !== "string") throw new MediaConflictError();
+      // Older single-field edits remain compatible. Full form posts and image
+      // replacement must prove which snapshot was edited.
+      const fields = Object.keys(body).filter(name => !["id", "expectedRevision", "idempotencyKey"].includes(name));
+      if (expectedRevision !== undefined ? expectedRevision !== await mediaRevision(existing.snapshot)
+        : fields.length > 1 || ["images", "type", "mediaType"].some(name => Object.hasOwn(body, name))) throw new MediaConflictError();
       const existingImages = snapshotGalleryImages(existing.snapshot);
       const merged = { ...editableSubject(existing), ...body };
       if (body.metadata !== undefined) {
@@ -278,18 +293,13 @@ export async function POST(request: Request) {
       // is supplied in a partial payload.
       if (body.note === undefined && body.description !== undefined) merged.note = body.description;
       if (body.image === undefined && body.cover !== undefined) merged.image = body.cover;
-      const updated = sanitizeSubject(merged);
-      const writes: MediaWriteQuery[] = [db.update(userSubjects).set(updated).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))];
-      const unusedUrls: string[] = [];
+      const updated = sanitizeSubject(merged, body);
+      const writes: MediaWriteQuery[] = [db.update(userSubjects).set(mediaPatch(updated, existing.type, body)).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))];
+      const unusedUrls: string[] = existing.image && updated.image !== existing.image ? [existing.image] : [];
       if (updated.type === "visual") {
-        let images = body.images;
-        if (images === undefined && updated.thumbnail && updated.thumbnail !== existing.thumbnail) {
-          const found = existingImages.some((image) => image.thumbnail === updated.thumbnail);
-          if (!found && existingImages.length >= MAX_GALLERY_IMAGES) return Response.json({ error: `每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片` }, { status: 400 });
-          images = [...existingImages.map((image) => ({ ...image, isCover: image.thumbnail === updated.thumbnail })), ...(!found ? [{ thumbnail: updated.thumbnail, isCover: true }] : [])];
-        }
-        if (images !== undefined) {
-          const plan = planGalleryImageSync(db, key, requestedId, images, existingImages);
+        const plan = planSubjectGalleryUpdate(db, existing, existingImages, updated.thumbnail, body);
+        if (!plan && !existingImages.length && existing.thumbnail && !updated.thumbnail && expectedRevision === undefined) throw new MediaConflictError();
+        if (plan) {
           writes.push(...plan.writes);
           unusedUrls.push(...plan.removedUrls);
         }
@@ -305,6 +315,9 @@ export async function POST(request: Request) {
       const subject = await readSavedSubject(db, key, requestedId);
       return Response.json({ ok: true, subject }, { headers: { "cache-control": "no-store" } });
     }
+    if (body.expectedRevision !== undefined) throw new MediaConflictError();
+    const next = sanitizeSubject(body);
+    const images = initialGalleryImages({ ...next, userKey: key }, body.images);
     // A stable browser key makes a lost response safe to retry. Older clients
     // without a key remain compatible; a provided invalid key must fail closed.
     if (Object.prototype.hasOwnProperty.call(body, "idempotencyKey") || request.headers.has("idempotency-key") || request.headers.has("x-idempotency-key")) {
@@ -325,12 +338,7 @@ export async function POST(request: Request) {
       }
       createOperationId = reservation.id;
     }
-    const [created] = await db.insert(userSubjects).values({ ...next, userKey: key }).returning();
-    if (!created) return Response.json({ error: "写入失败" }, { status: 500 });
-    if (created.type === "visual") {
-      if (body.images !== undefined) await syncGalleryImages(db, key, created.id, body.images);
-      else if (created.thumbnail) await appendGalleryImage(db, key, created.id, { thumbnail: created.thumbnail, isCover: true });
-    }
+    const created = await createWithGallery(db, { ...next, userKey: key }, images);
     const payload = { ok: true, subject: await readSavedSubject(db, key, created.id) };
     if (createOperationId !== null) await finishAgentOperation(createOperationId, 201, payload);
     return Response.json(payload, { status: 201, headers: { "cache-control": "no-store" } });
@@ -341,6 +349,7 @@ export async function POST(request: Request) {
       // second create or overwrite a success receipt that may have committed.
       return Response.json({ error: "收藏创建结果暂时无法确认，请保留原请求重试并核对收藏，不要重复新建。", code: "operation_outcome_unknown", retryable: false }, { status: 503, headers: { "cache-control": "no-store" } });
     }
+    if (error instanceof GalleryInputError || error instanceof TagInputError) return Response.json({ error: error.message, code: "media_input_invalid" }, { status: 400 });
     if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409, headers: { "cache-control": "no-store" } });
     return Response.json({ error: error instanceof Error ? error.message : "保存媒体记录失败" }, { status: 500 });
   }
@@ -356,9 +365,10 @@ export async function DELETE(request: Request) {
     const db = getDb();
     const [existing] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key))).limit(1);
     if (!existing) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
-    const imageUrls = existing.type === "visual" ? await deleteGalleryImagesForSubjects(db, key, [id]) : [];
+    const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, key, [id]) : [];
     const deleted = await db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key))).returning({ id: userSubjects.id });
     if (!deleted.length) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
+    if (existing.image) imageUrls.push(existing.image);
     if (existing.thumbnail) imageUrls.push(existing.thumbnail);
     if (imageUrls.length) await cleanupDeletedGalleryAssets(db, key, imageUrls);
     return Response.json({ ok: true });

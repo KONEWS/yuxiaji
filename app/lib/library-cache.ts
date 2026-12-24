@@ -165,7 +165,8 @@ async function getVersions(signal: AbortSignal): Promise<Versions | null | "unau
 export class LibraryCache {
   private readonly generation = generation;
   private scope: string | undefined;
-  private versions: Promise<Versions | null | "unauthorized">;
+  private readonly versions: Promise<Versions | null | "unauthorized">;
+  private lastObserved?: Versions;
   private signal: AbortSignal;
 
   constructor(signal: AbortSignal) {
@@ -182,6 +183,27 @@ export class LibraryCache {
       if (versions) imageScope = this.scope = versions.scope;
       return versions;
     }).catch(() => null);
+  }
+
+  async changedSinceLoad() {
+    const baseline = await this.versions;
+    if (baseline === "unauthorized" || this.signal.aborted) return false;
+    const signal = typeof AbortSignal.any === "function" ? AbortSignal.any([this.signal, AbortSignal.timeout(6000)]) : this.signal;
+    const current = await getVersions(signal).catch(() => null);
+    if (!current || current === "unauthorized" || this.signal.aborted) return false;
+    const previous = this.lastObserved ?? baseline;
+    const scope = previous?.scope ?? this.scope;
+    if (scope && current.scope !== scope) {
+      window.location.reload();
+      return false;
+    }
+    // A focus check may prompt a refresh but cannot certify previously loaded data.
+    // Keep the complete time bucket on snapshot versions, not in data-change notices.
+    this.lastObserved = current;
+    if (!previous) return true;
+    return sections.some(key => key === "airing"
+      ? current.airing.replace(/-\d+$/, "") !== previous.airing.replace(/-\d+$/, "")
+      : current[key] !== previous[key]);
   }
 
   // Edits are display-only until a complete read gives the section a new version.

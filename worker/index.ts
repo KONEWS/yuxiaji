@@ -4,10 +4,11 @@ import handler from "vinext/server/app-router-entry";
 import { getDb } from "../db";
 import { libraryVersions } from "../db/schema";
 import { getCurrentUser } from "../app/lib/current-user";
-import { csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
+import { reserveAuthAttempt, throttled, csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
 import { handleMcpOAuth } from "../app/lib/mcp-oauth";
 import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
+import { expireReceipts } from "../app/lib/deletion-snapshot";
 import { runScheduledBackup } from "../app/lib/backup-archive";
 
 interface Env extends OpenListBackupEnv {
@@ -156,7 +157,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
             if (!row) throw new Error("Missing library versions");
             // Even with no D1 edits, the computed next broadcast changes over time.
             const airing = row.airing + "-" + Math.floor(Date.now() / 900_000);
-            return Response.json({ scope, media: row.media, devices: row.devices, preferences: row.preferences, airing },
+            // The old media snapshot clipped historical tags. Invalidate that
+            // section without evicting unrelated image or device caches.
+            return Response.json({ scope, media: "v2:" + row.media, devices: row.devices, preferences: row.preferences, airing },
               { headers: { "cache-control": "private, no-store" } });
           }
           pageScope = scope;
@@ -193,6 +196,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
 
     const page = await handler.fetch(request, env, ctx);
+    if (isAgentEndpoint && page.status === 401 && request.headers.has("cf-connecting-ip")) {
+      const allowed = await reserveAuthAttempt(request, "agent", request.headers.get("cf-connecting-ip")!).catch(() => true);
+      if (!allowed) return throttled();
+    }
     if (!pageScope) return page;
     // A full navigation has already been authenticated. Let IndexedDB
     // paint immediately while the compact version request is in flight.
@@ -204,7 +211,14 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
 const worker = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
-    await runScheduledBackup(env);
+    // A broken backup must not extend the retention of private snapshots.
+    // Wait for both tasks before failing the invocation. Backup details stay
+    // in the private backup status, never log database errors or asset URLs.
+    const [backup, receipts] = await Promise.allSettled([runScheduledBackup(env), expireReceipts(env.DB)]);
+    const failures = [];
+    if (backup.status === "rejected") failures.push("自动备份");
+    if (receipts.status === "rejected") failures.push("过期回执清理");
+    if (failures.length) throw new Error(failures.join("、") + "失败");
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return withSecurityHeaders(await handleRequest(request, env, ctx), request);
