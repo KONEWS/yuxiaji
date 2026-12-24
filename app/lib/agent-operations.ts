@@ -183,7 +183,7 @@ export async function finishAgentOperation(id: number, statusCode: number, paylo
   // One conditional receipt update is the usage record. No separate counter
   // to retry after a lost response, and no accounting data in replayed JSON.
   const upload = statusCode >= 200 && statusCode < 300 ? options.newUpload : undefined;
-  await getDb().update(agentOperations).set({ statusCode, responseJson, retrySafe: retrySafe && statusCode >= 500,
+  const update = getDb().update(agentOperations).set({ statusCode, responseJson, retrySafe: retrySafe && statusCode >= 500,
       ...(upload ? {
         uploadConfirmedAt: new Date(),
         uploadDisplayBytes: upload.displayBytes,
@@ -193,6 +193,13 @@ export async function finishAgentOperation(id: number, statusCode: number, paylo
       ...(retrySafe ? { startedAt: new Date() } : {}),
     })
     .where(and(eq(agentOperations.id, id), recoverable));
+  if (upload || options.omitGalleryImagesOnOverflow) {
+    // A stale reservation or ignored UPDATE is not a confirmed receipt.
+    const [saved] = await update.returning({ id: agentOperations.id });
+    if (!saved) throw new Error("未确认上传回执");
+  } else {
+    await update;
+  }
   return { status: statusCode, body: response };
 }
 

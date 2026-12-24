@@ -432,6 +432,9 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   db.exec("ROLLBACK TO invalid; RELEASE invalid");
   db.exec(migration(aliases));
   await blocked(/agent_operations_user_upload_idx/);
+  db.exec("SAVEPOINT invalid; CREATE INDEX agent_operations_user_upload_idx ON agent_operations(user_key,upload_confirmed_at) WHERE upload_confirmed_at IS NULL");
+  await blocked(/filter mismatch/);
+  db.exec("ROLLBACK TO invalid; RELEASE invalid");
   db.exec(uploadSql.shift());
   await simulate();
   assert.deepEqual(trace, steps);

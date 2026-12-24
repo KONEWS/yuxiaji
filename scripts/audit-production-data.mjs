@@ -123,6 +123,9 @@ const groups = [
     restoredCoverFields: `${blank("image")} OR ${invalidHash("source_hash")}`,
   }, { restoredCoverRows: null }),
   group("agent_operations", {
+    uploadReceiptFields: `(upload_confirmed_at IS NOT NULL OR upload_display_bytes IS NOT NULL OR upload_preview_bytes IS NOT NULL)
+      AND (action <> 'upload' OR resource NOT IN ('gallery_asset','music_cover') OR status_code NOT BETWEEN 200 AND 299
+        OR ${timestamp("upload_confirmed_at")} OR ${integer("upload_display_bytes", 1)} OR ${integer("upload_preview_bytes")})`,
     operationFields: `${integer("status_code", 100, 599)} OR ${integer("retry_safe", 0, 1)}`,
     operationReceiptJson: "typeof(response_json) <> 'text' OR NOT json_valid(response_json)",
     deletionSnapshotJson: `deletion_snapshot IS NOT NULL AND CASE WHEN resource='tags'

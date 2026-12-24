@@ -353,6 +353,14 @@ test("failed upload confirmation keeps the idempotency lock and a failed report 
     { status_code: 102, upload_confirmed_at: null, upload_display_bytes: null });
   assert.equal((await upload()).body.code, "operation_pending");
   assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 2);
+  await db.prepare("DROP TRIGGER reject_confirmation").run();
+  await db.prepare(`CREATE TRIGGER ignored_confirmation BEFORE UPDATE OF upload_confirmed_at
+    ON agent_operations BEGIN SELECT RAISE(IGNORE); END`).run();
+  const ignored = () => post(worker, nova, "ignored-confirmation", null, "a".repeat(64));
+  assert.equal((await ignored()).status, 500);
+  assert.equal((await ignored()).body.code, "operation_pending");
+  assert.deepEqual(await db.prepare("SELECT count(*) AS n, count(upload_confirmed_at) AS confirmed FROM agent_operations").first(),
+    { n: 2, confirmed: 0 });
   await db.prepare("DROP TABLE agent_operations").run();
   assert.deepEqual(await read("/api/upload-usage"), { status: 503, body: { error: "暂时无法读取上传统计" } });
 });

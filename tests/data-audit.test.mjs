@@ -88,6 +88,19 @@ test("empty, custom-owner and historical data are counted without exposing value
   });
 });
 
+test("upload statistics cover confirmed rows only and partial legacy rows are flagged", async t => {
+  const { db, audit } = fixture(t);
+  db.exec(`INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+    VALUES ('fixture','nova','test','gallery_asset','upload',201,'{}',1)`);
+  assert.equal((await audit()).review.uploadReceiptFields, 0);
+  db.exec("UPDATE agent_operations SET upload_confirmed_at=10");
+  assert.equal((await audit()).review.uploadReceiptFields, 1);
+  db.exec("UPDATE agent_operations SET upload_display_bytes=5, upload_preview_bytes=1");
+  assert.equal((await audit()).review.uploadReceiptFields, 0);
+  db.exec("UPDATE agent_operations SET status_code=409");
+  assert.equal((await audit()).review.uploadReceiptFields, 1);
+});
+
 test("orphaned children, cross-owner references and duplicate groups stay distinct at both capacity limits", async t => {
   const { db, audit } = fixture(t);
   db.exec(`

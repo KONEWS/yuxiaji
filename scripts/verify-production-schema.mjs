@@ -55,10 +55,14 @@ export async function verifyProductionSchema(read = remoteSchema) {
   checkColumns(tables, results);
   assert.deepEqual(results.at(-2).map(row => row.name), ["user_key", "updated_at"]);
   assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "upload_confirmed_at"], "agent_operations_user_upload_idx mismatch");
-  const [ledger, triggers] = await read(
+  const [ledger, triggers, uploadIndexes] = await read(
     "SELECT name FROM d1_migrations WHERE name LIKE '003%'; " +
-    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%';",
+    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%'; " +
+    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_user_upload_idx' " +
+    "AND replace(replace(replace(replace(replace(replace(lower(trim(sql)),char(34),''),char(96),'')," +
+    "'agent_operations.',''),' ',''),char(10),''),char(13),'') GLOB '*whereupload_confirmed_atisnotnull';",
   );
+  assert.equal(uploadIndexes.length, 1, "agent_operations_user_upload_idx filter mismatch");
   for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql", "0034_agent_upload_usage.sql"]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
