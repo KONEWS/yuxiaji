@@ -1084,3 +1084,40 @@ screens("a slow detail is dismissible immediately and a failed read can retry wi
   await page.locator("#detail-title").waitFor({ state: "hidden" });
   assert.deepEqual(writes, []);
 });
+
+screens("batch removal can preview and recover original numbers only after proof", async ({ db, page, requests, shot }) => {
+  const password = randomUUID(), salt = randomBytes(16);
+  const hash = pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url");
+  await db.prepare("UPDATE admin_account SET password_hash=? WHERE id=1")
+    .bind(["pbkdf2-sha256", 100000, salt.toString("base64url"), hash].join("$")).run();
+  const read = async () => (await db.prepare("SELECT id,title,note,score,tags FROM user_subjects ORDER BY id").all()).results;
+  const before = await read();
+  await openLibrary(page);
+  await selectAll(page);
+  await page.locator(".batch-delete-button:visible").first().click();
+  await page.getByText(/已删除 4 项收藏/).first().waitFor();
+  assert.deepEqual(await read(), []);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据备份", { exact: true }).first().click();
+  const recent = page.locator(".recent-deletions");
+  await recent.locator("summary").click();
+  await recent.getByText("模拟备注 1", { exact: true }).waitFor();
+  assert.equal(await recent.getByRole("checkbox").count(), 4);
+  assert.equal(requests.filter(r => r.path === "/api/deletions" && r.method === "POST").length, 0);
+  await action(recent, "全选本页").click();
+  const restore = action(recent, "恢复选中（4）");
+  await restore.scrollIntoViewIfNeeded();
+  await shot("recent-deletions");
+  await restore.click();
+  const prompt = page.locator(".sensitive-dialog");
+  await prompt.waitFor();
+  await page.keyboard.press("Escape");
+  await prompt.waitFor({ state: "hidden" });
+  assert.deepEqual(await read(), []);
+  await restore.click();
+  await prompt.getByLabel("当前密码").fill(password);
+  await Promise.all([page.waitForEvent("load"), action(prompt, "验证并继续").click()]);
+  await page.getByText("冬日来信", { exact: true }).first().waitFor();
+  assert.deepEqual(await read(), before);
+  assert.equal(requests.filter(r => r.path === "/api/deletions" && r.method === "POST").length, 1);
+});
