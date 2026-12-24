@@ -383,3 +383,86 @@ screens("restored pagination remains interactive and does not cross library boun
   await page.locator(".library-panel").waitFor();
   await atPage(1);
 }, 65);
+
+screens("time-only changes stay quiet and a failed version request recovers on focus", async ({ page, control, shot }) => {
+  let checks = 0;
+  let phase = "time";
+  control.after = async ({ path, data, route }) => {
+    if (path !== "/api/library-versions") return;
+    checks++;
+    if (phase === "failed") {
+      await route.abort("failed");
+    } else {
+      const body = JSON.parse(data);
+      body.airing = "schedule-" + checks;
+      if (phase === "changed") body.media = "changed";
+      await route.fulfill({ status: 200, json: body });
+    }
+    return true;
+  };
+  await openLibrary(page);
+  const banner = page.locator(".save-notices").filter({ hasText: "稍后" });
+  const focus = async () => {
+    const response = page.waitForResponse(r => r.url().endsWith("/api/library-versions"));
+    await page.evaluate(() => {
+      const future = Date.now() + 31000;
+      Date.now = () => future;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await (await response).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  };
+  await focus();
+  await focus();
+  assert.equal(await banner.isVisible(), false);
+  phase = "changed";
+  await focus();
+  await banner.waitFor();
+  await shot("cloud");
+  await action(banner, "稍后").click();
+  await focus();
+  assert.equal(await banner.isVisible(), false);
+  phase = "failed";
+  checks = 0;
+  await page.reload();
+  await page.getByText("冬日来信", { exact: true }).first().waitFor();
+  assert.equal(checks, 1);
+  phase = "recovered";
+  await focus();
+  await banner.waitFor();
+  await action(banner, "稍后").click();
+  await focus();
+  assert.equal(checks, 3);
+  assert.equal(await banner.isVisible(), false);
+});
+
+screens("restored shared photos download only wall previews and reuse the distinct refs", async ({ db, worker, page, control }) => {
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/000123";
+  await bucket.put(key, Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA=", "base64"),
+    { httpMetadata: { contentType: "image/webp" } });
+  await bucket.put(key + ".wall-v1.webp", Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQ1UZ0t/+BiOh/AAA=", "base64"));
+  for (const id of [1, 2]) {
+    const path = "/api/media-assets?v=000123&ref=" + (id - 1);
+    await db.prepare("UPDATE user_subjects SET type='visual',thumbnail=? WHERE id=?").bind(path, id).run();
+    await db.prepare("INSERT INTO user_subject_images(user_key,subject_id,thumbnail,created_at,updated_at) VALUES(?,?,?,1,1)")
+      .bind(owner, id, path).run();
+  }
+  const downloads = [];
+  control.before = async ({ path, url }) => {
+    if (path === "/api/media-assets") downloads.push([url.searchParams.get("ref"), url.searchParams.get("preview")]);
+  };
+  const loaded = async () => {
+    await page.waitForFunction(() => {
+      const images = [...document.querySelectorAll(".gallery-wall img")];
+      return images.length === 2 && images.every(img => img.complete && img.naturalWidth > 0);
+    });
+    assert.deepEqual(await page.locator(".gallery-wall img").evaluateAll(images => images.map(img => img.naturalWidth)), [4, 4]);
+  };
+  await page.goto("/?media=visual&status=all");
+  await loaded();
+  assert.deepEqual(downloads.sort(), [["0", "wall"], ["1", "wall"]]);
+  await page.reload();
+  await loaded();
+  assert.equal(downloads.length, 2);
+}, 2);

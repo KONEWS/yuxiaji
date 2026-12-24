@@ -1,3 +1,4 @@
+import { assetVersion } from "../../lib/asset-version.mjs";
 import { env } from "cloudflare:workers";
 import { getCurrentUser } from "../../lib/current-user";
 import { guardBrowserApi } from "../../lib/admin-auth";
@@ -24,12 +25,6 @@ function detectImageType(bytes: Uint8Array) {
 
 function keyFor(email: string, purpose: string, version: string) {
   return `device-assets/${encodeURIComponent(email)}/${purpose}/${version}`;
-}
-
-function assetVersion(value: string | null) {
-  const version = value?.trim() || "";
-  if (/^[0-9]{1,20}$/.test(version)) return Number(version) > 0 ? version : null;
-  return /^[A-Za-z0-9_-]{16,96}$/.test(version) ? version : null;
 }
 
 /** 读取设备图片（购买凭证截图 / 封面图） */

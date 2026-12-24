@@ -1,3 +1,4 @@
+import { assetVersion } from "./asset-version.mjs";
 import { backupCoverHashes, parseCoverHashes, type CoverHash } from "./backup-cover-hashes";
 import { crc32 as nativeCrc32 } from "node:zlib";
 import { exportSiteBackup, parseSiteBackup, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "./site-backup-data";
@@ -122,19 +123,18 @@ export async function listBackupArchives(bucket: R2Bucket, user: string): Promis
   } while (cursor);
   return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
-function validVersion(value: string) { return /^[0-9]{1,20}$/.test(value) ? Number(value) > 0 : /^[A-Za-z0-9_-]{16,96}$/.test(value); }
 function resolveSource(value: string, user: string, hash: string): AssetSource | null {
   if (!value.startsWith("/api/")) return null;
-  const url = new URL(value, "https://local.invalid"); const version = url.searchParams.get("v") || "";
-  if (url.pathname === "/api/media-assets" && validVersion(version)) return { kind: "media", urls: [value], key: "media-assets/" + hash + "/gallery/" + version };
-  if (url.pathname === "/api/device-assets" && validVersion(version)) {
+  const url = new URL(value, "https://local.invalid"); const version = assetVersion(url.searchParams.get("v"));
+  if (url.pathname === "/api/media-assets" && version) return { kind: "media", urls: [value], key: "media-assets/" + hash + "/gallery/" + version };
+  if (url.pathname === "/api/device-assets" && version) {
     const purpose = url.searchParams.get("purpose") || "receipt";
     if (purpose === "cover" || purpose === "receipt") return { kind: "device", purpose, urls: [value], key: "device-assets/" + encodeURIComponent(user) + "/" + purpose + "/" + version };
   }
   if (url.pathname === "/api/avatar" || url.pathname === "/api/background") {
     const kind = url.pathname === "/api/avatar" ? "avatar" : "background";
     const base = (kind === "avatar" ? "avatars/" : "backgrounds/") + hash;
-    return { kind, urls: [value], key: validVersion(version) ? base + "/" + version : base, ...(validVersion(version) && version.length <= 13 ? { fallbackKey: base } : {}) };
+    return { kind, urls: [value], key: version ? base + "/" + version : base, ...(version && version.length <= 13 ? { fallbackKey: base } : {}) };
   }
   return null;
 }

@@ -167,3 +167,37 @@ test("release summary picks the latest traffic split and rejects malformed deplo
   assert.throws(() => previousVersions([{ ...latest, versions: [one] }]));
   assert.throws(() => previousVersions([{ ...latest, versions: [{ ...one, version_id: "invalid" }, two] }]));
 });
+
+test("offline inventory follows real object versions, includes derivatives and withholds candidates on bad references", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { createHash } = await import("node:crypto");
+  let db;
+  t.after(() => db?.close());
+  const { directory, put } = sandbox(t);
+  const database = join(directory, "offline.sqlite");
+  const inventory = join(directory, "objects.json");
+  const user = "fixture";
+  const media = "media-assets/" + createHash("sha256").update(user).digest("hex") + "/gallery/";
+  db = new DatabaseSync(database);
+  db.exec(`
+    CREATE TABLE user_subjects(user_key TEXT, image TEXT, thumbnail TEXT, metadata TEXT);
+    CREATE TABLE user_subject_images(user_key TEXT, thumbnail TEXT);
+    CREATE TABLE user_devices(user_key TEXT, cover_image TEXT, receipt_image TEXT);
+    INSERT INTO user_subjects VALUES('fixture', '', '/api/media-assets?v=000123&ref=0', '{}');
+    INSERT INTO user_subject_images VALUES('fixture', '/api/media-assets?ref=1&v=000123');
+    INSERT INTO user_devices VALUES('fixture', '/api/device-assets?purpose=cover&v=000456', '');
+    INSERT INTO user_subject_images VALUES('other-user', '/api/media-assets?v=0');
+  `);
+  put("objects.json", JSON.stringify([media + "000123", media + "000123.wall-v1.webp",
+    "device-assets/fixture/cover/000456", "unrelated", media + "987654"]));
+  const run = () => {
+    const output = execFileSync(process.execPath, ["scripts/asset-inventory.mjs", database, inventory, user],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.doesNotMatch(output, /media-assets|000123|fixture|987654/);
+    return JSON.parse(output);
+  };
+  assert.deepEqual(run(), { references: 3, restored: 2, invalid: 0, objects: 4, candidates: 1, missing: 0 });
+  db.exec("INSERT INTO user_subject_images VALUES('fixture', '/api/media-assets?v=0000000000000000')");
+  assert.deepEqual(run(), { references: 3, restored: 2, invalid: 1, objects: 4, candidates: null, missing: 0 });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").get().n, 3);
+});

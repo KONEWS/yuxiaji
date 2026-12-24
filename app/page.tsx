@@ -1431,7 +1431,7 @@ export default function Home() {
       {((activeView === "acg" && anime.length > 0 && !stateLoaded) || (activeView === "devices" && devices.length > 0 && !devicesLoaded)
         || (!preferencesReady && !preferencesError && (anime.length > 0 || devices.length > 0))) &&
         <section className="save-notices" role="status">正在核对云端数据，请稍后再编辑。</section>}
-      {cloudChanged && <section className="save-notices"><div role="status"><span>云端版本已变化，刷新可查看最新内容。</span>
+      {cloudChanged && <section className="save-notices"><div role="status"><span>请刷新以核对云端最新内容。</span>
         <button disabled={!!modal || preferencesSaving || hasUnconfirmedChanges} onClick={() => window.location.reload()}>刷新</button>
         <button onClick={() => setCloudChanged(false)}>稍后</button>
       </div></section>}

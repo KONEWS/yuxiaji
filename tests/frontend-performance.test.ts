@@ -280,7 +280,7 @@ test("only first-party display URLs opt into wall previews", () => {
 
 test("gallery warms beyond two pages, keeps near pages decoded and pauses on restricted connections", async () => {
   const { wall } = galleryCollection(Array.from({ length: 303 }, (_, i) =>
-    entry(i, { thumbnail: "/api/media-assets?v=warm-" + i })), "cn");
+    entry(i, { thumbnail: "/api/media-assets?v=warm-test-gallery-" + i })), "cn");
   wall[300].src = "https://example.com/image";
   wall[301].src = wall[299].src;
   const starts = galleryPageStarts(wall);
@@ -548,4 +548,54 @@ test("pagination restores only within the matching library and validates detail 
   for (const state of [null, {}, { libraryDetail: "3" }, { libraryDetail: -1 }, { libraryDetail: 2.5 }]) {
     assert.equal(detailFromHistory(state), undefined);
   }
+});
+
+test("focus checks retry after an unavailable baseline and notify once per recovered data version", async t => {
+  const version = { scope: "s1", media: "m", devices: "d", preferences: "p", airing: "air-100" };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) throw new Error("offline");
+    if (calls === 2) return new Response(null, { status: 503 });
+    return Response.json(version);
+  });
+  const controller = new AbortController();
+  const cache = new LibraryCache(controller.signal);
+  assert.equal(await cache.changedSinceLoad(), false);
+  assert.equal(await cache.changedSinceLoad(), true, "unverified snapshot needs a one-time refresh prompt");
+  assert.equal(await cache.changedSinceLoad(), false);
+  version.airing = "air-101";
+  assert.equal(await cache.changedSinceLoad(), false);
+  version.devices = "new";
+  assert.equal(await cache.changedSinceLoad(), true);
+  assert.equal(await cache.changedSinceLoad(), false);
+  controller.abort();
+  assert.equal(await cache.changedSinceLoad(), false);
+  assert.equal(calls, 7);
+});
+
+test("airing time buckets expire cached schedules without repeating a cloud change alert", async t => {
+  const version = { scope: "s1", media: "m", devices: "d", preferences: "p", airing: "air-100" };
+  t.mock.method(globalThis, "fetch", async () => Response.json(version));
+  const cache = new LibraryCache(new AbortController().signal);
+  version.airing = "air-101";
+  assert.equal(await cache.changedSinceLoad(), false);
+  assert.equal(await cache.changedSinceLoad(), false);
+  for (const section of ["airing", "media", "devices", "preferences"] as const) {
+    version[section] = section + "-new-101";
+    assert.equal(await cache.changedSinceLoad(), true);
+    version.airing = "airing-new-102";
+    assert.equal(await cache.changedSinceLoad(), false);
+  }
+});
+
+test("restored shared gallery URLs retain the ref and opt into wall previews only for trusted shapes", () => {
+  const src = "/api/media-assets?v=000123&ref=0";
+  for (const url of [src, "/api/media-assets?ref=12&v=abcdefghijklmnop"]) {
+    assert.equal(previewUrl(url), url + "&preview=wall");
+    assert.equal(previewUrl(previewUrl(url)), previewUrl(url));
+  }
+  for (const url of [src + "&ref=1", src + "&v=1", src + "&extra=1", src + "#fragment",
+      src + "&preview=no", src + "x", src.replace("000123", "0"), src.replace("000123", "bad"),
+      "https://external.invalid" + src, "//external.invalid" + src]) assert.equal(previewUrl(url), url);
 });

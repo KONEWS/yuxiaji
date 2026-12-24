@@ -1,5 +1,5 @@
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
-import { acquireGalleryImage, discardBrokenImage, previewPrefetchPaused } from "./gallery-cache.ts";
+import { acquireGalleryImage, discardBrokenImage, galleryStore, previewPrefetchPaused } from "./gallery-cache.ts";
 // @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { galleryCleared } from "./library-cache.ts";
 import type { GalleryPhoto } from "./gallery-layout";
@@ -27,7 +27,7 @@ if (typeof window !== "undefined") window.addEventListener(galleryCleared, event
 });
 
 export function previewUrl(src: string) {
-  return /^\/api\/media-assets\?v=[\w-]+$/.test(src) ? src + "&preview=wall" : src;
+  return galleryStore(src) === "displays" ? src + "&preview=wall" : src;
 }
 
 export const distantPrefetchKey = "yuexiaji:gallery-prefetch-all";

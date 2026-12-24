@@ -350,11 +350,12 @@ async function browserApi({ db, worker }) {
     db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'admin','unused',1,1)"),
     db.prepare("INSERT INTO admin_sessions(session_token_hash,created_at,expires_at,last_used_at) VALUES(?,?,?,?)").bind(hash, now, now + 600000, now),
   ]);
-  return async (path, method = "GET", body) => {
+  return async (path, method = "GET", body, raw = false) => {
     const response = await worker.dispatchFetch("http://localhost" + path, {
       method, headers: { cookie: "__Host-yuexiaji_session=" + token, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (raw) return response;
     return { status: response.status, body: await response.json() };
   };
 }
@@ -714,4 +715,27 @@ test("device recovery compares persisted values and can shorten a long review af
   assert.equal(saved.subCategory.length, 30);
   assert.deepEqual(saved.tags, draft.tags);
   assert.equal(saved.rating, 8);
+});
+
+test("legacy leading zeros select the exact display and preview keys for restored references", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, owner } = fixture;
+  const api = await browserApi(fixture);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const media = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/000123";
+  await bucket.put(media, display);
+  await bucket.put(media + ".wall-v1.webp", preview);
+  await bucket.put("device-assets/" + encodeURIComponent(owner) + "/cover/000456", display);
+  for (const [path, expected] of [
+    ["/api/media-assets?v=000123&ref=0", display],
+    ["/api/media-assets?ref=1&v=000123&preview=wall", preview],
+    ["/api/device-assets?purpose=cover&v=000456", display],
+  ]) {
+    const response = await api(path, "GET", undefined, true);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+  }
+  for (const version of ["123", "0", "0000000000000000", "invalid"]) {
+    assert.equal((await api("/api/media-assets?v=" + version, "GET", undefined, true)).status, 404);
+  }
 });

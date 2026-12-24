@@ -1,4 +1,5 @@
 // Offline only. No credentials, network access, object names in output or deletion mode.
+import { assetVersion } from "../app/lib/asset-version.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,11 +19,11 @@ for (const query of queries) for (const row of db.prepare(query + " WHERE user_k
   for (const value of Object.values(row)) {
     if (typeof value !== "string" || !value.trim().startsWith("/api/")) continue;
     const url = new URL(value.trim(), "https://local.invalid");
-    const version = url.searchParams.get("v")?.trim();
+    const version = assetVersion(url.searchParams.get("v"));
     const purpose = url.searchParams.get("purpose") || "receipt";
     const prefix = url.pathname === "/api/media-assets" ? media :
       url.pathname === "/api/device-assets" && ["cover", "receipt"].includes(purpose) ? devices + purpose + "/" : null;
-    if (!prefix || !version || !/^(?:[1-9]\d{0,19}|[a-zA-Z0-9_-]{16,96})$/.test(version)) { counts.invalid++; continue; }
+    if (!prefix || !version) { counts.invalid++; continue; }
     live.add(prefix + version);
     counts.references++;
     if (url.searchParams.has("ref")) counts.restored++;
@@ -36,4 +37,6 @@ for (const key of keys) {
   if (!live.has(key.replace(/\.wall-v1\.webp$/, ""))) counts.candidates++;
 }
 for (const key of live) if (!keys.has(key)) counts.missing++;
+// Unknown live references make the candidate count unsafe to interpret.
+if (counts.invalid) counts.candidates = null;
 console.log(JSON.stringify(counts));

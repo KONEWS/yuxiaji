@@ -1,3 +1,4 @@
+import { assetVersion } from "./asset-version.mjs";
 import { env } from "cloudflare:workers";
 
 export function versionFromUrl(value: unknown) {
@@ -8,9 +9,7 @@ export function versionFromUrl(value: unknown) {
   try {
     const parsed = new URL(value, "https://local.invalid");
     if (parsed.pathname !== "/api/media-assets") return null;
-    const version = parsed.searchParams.get("v")?.trim() || "";
-    if (/^[0-9]{1,20}$/.test(version)) return Number(version) > 0 ? version : null;
-    return /^[A-Za-z0-9_-]{16,96}$/.test(version) ? version : null;
+    return assetVersion(parsed.searchParams.get("v"));
   } catch {
     return null;
   }
