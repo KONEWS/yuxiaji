@@ -94,3 +94,13 @@ ZIP 压缩包不能直接作为封面。批量回填应先解包并根据清单�
 生产发布先按项目既有顺序应用迁移、查询表名及部署 Worker，再运行 `npm run verify:content-connector`，验证四个 OAuth 表的实际字段和公开 discovery、Muse 回调与浏览器授权提示、匿名拒绝、连接管理登录边界。该检查不签发授权，不读取或修改用户收藏。
 
 实际账户中的 ChatGPT 工具扫描和第一次授权，仍需安装者在 ChatGPT 完成；本地协议和权限验收不能代替该账户安装检查。
+
+## 并发编辑
+
+| 更新工具 | 先读取 | 传入参数 |
+| --- | --- | --- |
+| `update_media` | `get_media` 的 `revision` | `expectedRevision` |
+| `update_device` | `get_device` 的 `updatedAtMs` | `expectedUpdatedAt` |
+| `update_storage_link` | `list_storage_links` 中目标关联的 `updatedAt` | `expectedUpdatedAt` |
+
+两个时间版本都用整数毫秒。修改单个字段也必须带版本。冲突时保留草稿，重新读取并核对差异。确认新操作后使用新幂等键。只有原请求的网络重试才复用同一键和同一版本。工具仍不允许媒体类型转换或整组替换画廊图片。

@@ -123,8 +123,8 @@ path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 
 
 受限 Agent 在通用媒体和画廊接口提交 images 时必须保留已有图片地址，可追加、调整顺序或选封面。删除或将画廊转出需 gallery:delete。仅改文字可省略 images。上传继续使用 prepared-v1。
 
-单条 Agent 媒体读取及 MCP get_media 返回 revision。更新可携带 expectedRevision，409 时先重读并人工核对差异，改变请求内容需新幂等键。浏览器完整表单必须提交版本，设备表单提交毫秒 expectedUpdatedAt。Agent 省略版本仍保留原有局部更新契约。
+修改已有条目时需要提交读取时的版本。网页单字段修改、Agent 媒体、视频、画廊及 MCP `update_media` 将单条详情的 `revision` 原样作为 `expectedRevision`。藏品的 Agent 和 MCP `update_device` 将 `get_device` 返回的 `updatedAtMs` 作为 `expectedUpdatedAt`，网页使用同一毫秒时间戳。存储关联和 MCP `update_storage_link` 将那条关联的数字 `updatedAt` 作为 `expectedUpdatedAt`。不能拿父媒体版本代替。MCP 缺少必填字段会在入参校验时被拒绝。接口版本缺失或过期返回 409，先重新读取并核对差异。改变内容或版本后用新幂等键，网络中断重试同一请求时沿用原键。旧版客户端须传入相应字段，禁止自动重读后强制覆盖。
 
-Agent 通过 `/api/agent/media` 或 `/api/agent/gallery` 提交 `images` 替换、重排、改旧图属性，清空历史单封面或转换已有画廊类型时，必须提交读取时的 `expectedRevision`。缺少或过期返回 409，受限身份仍不能删图或转换类型。兼容无版本的纯追加列表，要求所有旧图的地址、相对顺序及元数据保持原样，可将新图设为封面。上传仍用 `prepared-v1`。
+Agent 通过 `/api/agent/media` 或 `/api/agent/gallery` 提交 `images` 替换、重排、改旧图属性，清空历史单封面或转换已有画廊类型时，必须提交读取时的 `expectedRevision`。缺少或过期返回 409，受限身份仍不能删图或转换类型。兼容无版本的纯追加列表，要求所有旧图的地址、相对顺序及元数据保持原样，可将新图设为封面。纯追加不能夹带其他媒体字段。上传仍用 `prepared-v1`。
 
-`POST /api/agent/tags` 全量替换建议先读单条媒体的 `revision`，提交 `id`、`tags` 和 `expectedRevision`。版本过期返回 409。为兼容旧 Agent，省略版本时只核对服务端本次读取至事务提交期间的变更，无法识别更早的旧稿。显式标签列表最多 30 项、单项最多 80 字符，超限返回 400。删除标签时先从两列移除指定值，仍超过 30 项则保留分列。
+`POST /api/agent/tags` 全量替换须先读单条媒体的 `revision`，提交 `id`、`tags` 和 `expectedRevision`。缺少版本或版本过期返回 409。显式标签列表最多 30 项、单项最多 80 字符，超限返回 400。删除标签时先从两列移除指定值，仍超过 30 项则保留分列。

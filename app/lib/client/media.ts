@@ -137,7 +137,7 @@ export async function saveMediaStorageLink(mediaId: number, link: MediaStorageLi
   const response = await fetch("/api/media/storage", {
     method: link.id ? "PATCH" : "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ ...link, mediaId }),
+    body: JSON.stringify({ ...link, mediaId, expectedUpdatedAt: link.id ? link.updatedAt : undefined }),
   });
   return readJson<{
     ok: boolean;

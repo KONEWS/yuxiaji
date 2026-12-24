@@ -46,7 +46,7 @@ export async function POST(request: Request) {
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
-    if (body.expectedRevision !== undefined && body.expectedRevision !== await mediaRevision(existing.snapshot)) throw new MediaConflictError();
+    if (body.expectedRevision !== await mediaRevision(existing.snapshot)) throw new MediaConflictError();
     await writeMediaSnapshot(db, identity.userKey, id, existing.snapshot, [
       db.update(userSubjects).set({ characterTags: "[]", tags: JSON.stringify(tags), updatedAt: new Date() })
         .where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey))),

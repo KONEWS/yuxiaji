@@ -66,14 +66,14 @@ export async function POST(request: Request) {
       const [existing] = await db.select().from(userDevices).where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key))).limit(1);
       if (!existing) return Response.json({ error: "设备不存在或无权修改" }, { status: 404 });
       const conflict = () => Response.json({ error: "藏品已变更，请重新读取后保存", code: "device_conflict" }, { status: 409 });
-      if (body.expectedUpdatedAt !== undefined ? body.expectedUpdatedAt !== existing.updatedAt.getTime() :
-        Object.keys(body).some(key => ["review", "tags", "rating", "receiptImage"].includes(key))) return conflict();
+      if (body.expectedUpdatedAt !== existing.updatedAt.getTime()) return conflict();
       const patch = Object.fromEntries(Object.entries(next).filter(([name]) => Object.hasOwn(body, name)));
       [device] = await db.update(userDevices).set({ ...patch, updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) })
         .where(and(eq(userDevices.id, requestedId), eq(userDevices.userKey, key), eq(userDevices.updatedAt, existing.updatedAt))).returning();
       if (!device) return conflict();
       await cleanupDeviceAssets(db, key, existing, device);
     } else {
+      if (body.expectedUpdatedAt !== undefined) return Response.json({ error: "缺少原藏品编号", code: "device_conflict" }, { status: 409 });
       if (Object.prototype.hasOwnProperty.call(body, "idempotencyKey") || request.headers.has("idempotency-key") || request.headers.has("x-idempotency-key")) {
         const reservation = await reserveAgentOperation({ agent: "browser", source: "browser", userKey: key }, {
           request, body, resource: "devices", action: "create",

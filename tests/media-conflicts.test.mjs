@@ -138,7 +138,8 @@ test("browser cover adjustments persist on media and devices and survive an unre
   const created = await api("POST", { name: "Framed device", ...deviceFraming }, "/api/devices");
   assert.equal(created.status, 200);
   const id = created.body.device.id;
-  const edit = await api("POST", { id, name: "New device name" }, "/api/devices");
+  assert.equal((await api("POST", { id, name: "Missing version" }, "/api/devices")).status, 409);
+  const edit = await api("POST", { id, expectedUpdatedAt: Date.parse(created.body.device.updatedAt), name: "New device name" }, "/api/devices");
   assert.equal(edit.status, 200);
   const saved = (await api("GET", undefined, "/api/devices")).body.devices.find((device) => device.id === id);
   for (const [key, value] of Object.entries(deviceFraming)) assert.equal(saved[key], value, key);
@@ -181,10 +182,11 @@ test("an Agent image appended in the same millisecond survives stale title, scor
   assert.equal(await asset(imageB), true);
 });
 
-test("unversioned legacy image replacement is rejected while legacy partial edits preserve images", async () => {
+test("browser single-field writes also require a revision and preserve unrelated gallery images", async () => {
   const original = await create({ mediaType: "visual", title: "Legacy browser", images: [{ thumbnail: "/test/legacy-A.webp" }, { thumbnail: "/test/legacy-B.webp" }] });
   conflict(await api("POST", { id: original.id, title: "unsafe legacy", images: [original.images[0]] }));
-  const edited = await api("POST", { id: original.id, note: "compatible partial edit" });
+  conflict(await api("POST", { id: original.id, note: "missing revision" }));
+  const edited = await api("POST", { id: original.id, expectedRevision: original.revision, note: "compatible partial edit" });
   assert.equal(edited.status, 200, JSON.stringify(edited.body));
   assert.equal(edited.body.subject.title, "Legacy browser");
   assert.equal(edited.body.subject.note, "compatible partial edit");
@@ -286,7 +288,7 @@ test("browser and Agent gallery edits omit ratings and leave historical values u
   assert.equal(browser.body.subject.note, "Browser edit");
   assertUnrated(browser.body.subject);
   assert.deepEqual(await scores(), { score: 8, global_score: 7.5 });
-  const agent = await api("PATCH", { id: created.id, author: "Agent edit", score: null, globalScore: 6 }, "/api/agent/gallery", {
+  const agent = await api("PATCH", { id: created.id, expectedRevision: browser.body.subject.revision, author: "Agent edit", score: null, globalScore: 6 }, "/api/agent/gallery", {
     authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "gallery-without-ratings",
   });
   assert.equal(agent.status, 200, JSON.stringify(agent.body));
@@ -304,7 +306,7 @@ test("Agent gallery writes remain compatible with their independent authorizatio
     authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "agent-gallery-create",
   });
   assert.equal(result.status, 201, JSON.stringify(result.body));
-  const updated = await api("PATCH", { id: result.body.gallery.id, title: "Agent updated" }, "/api/agent/gallery", {
+  const updated = await api("PATCH", { id: result.body.gallery.id, expectedRevision: result.body.gallery.revision, title: "Agent updated" }, "/api/agent/gallery", {
     authorization: "Bearer media-conflicts-nova", "Idempotency-Key": "agent-gallery-update",
   });
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
@@ -432,7 +434,7 @@ test("device prices distinguish missing values from an explicit zero", async () 
     assert.equal(result.body.device.price, price === 0 || price === "0" ? 0 : price === 1.25 ? 1.25 : null);
   }
   const priced = await api("POST", { name: "Clear price", price: 128 }, "/api/devices");
-  const cleared = await api("POST", { id: priced.body.device.id, name: "Clear price", price: null }, "/api/devices");
+  const cleared = await api("POST", { id: priced.body.device.id, expectedUpdatedAt: Date.parse(priced.body.device.updatedAt), name: "Clear price", price: null }, "/api/devices");
   assert.equal(cleared.status, 200);
   assert.equal(cleared.body.device.price, null);
   for (const body of [null, [], "invalid"]) {

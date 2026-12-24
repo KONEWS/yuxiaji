@@ -88,16 +88,7 @@ export async function updateBrowserSubject(
     .where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))
     .limit(1);
   if (!existing) return undefined;
-  const expectedRevision = body.expectedRevision;
-  // Older single-field edits remain compatible. Full form posts and image
-  // replacement must prove which snapshot was edited.
-  const fields = Object.keys(body).filter((name) => !["id", "expectedRevision", "idempotencyKey"].includes(name));
-  if (
-    expectedRevision !== undefined
-      ? expectedRevision !== (await mediaRevision(existing.snapshot))
-      : fields.length > 1 || ["images", "type", "mediaType"].some((name) => Object.hasOwn(body, name))
-  )
-    throw new MediaConflictError();
+  if (body.expectedRevision !== await mediaRevision(existing.snapshot)) throw new MediaConflictError();
   const existingImages = snapshotGalleryImages(existing.snapshot);
   const updated = browserSubjectUpdate(existing, body);
   const writes: MediaWriteQuery[] = [
@@ -109,14 +100,6 @@ export async function updateBrowserSubject(
   const unusedUrls: string[] = existing.image && updated.image !== existing.image ? [existing.image] : [];
   if (updated.type === "visual") {
     const plan = planSubjectGalleryUpdate(db, existing, existingImages, updated.thumbnail, body);
-    if (
-      !plan &&
-      !existingImages.length &&
-      existing.thumbnail &&
-      !updated.thumbnail &&
-      expectedRevision === undefined
-    )
-      throw new MediaConflictError();
     if (plan) {
       writes.push(...plan.writes);
       unusedUrls.push(...plan.removedUrls);

@@ -101,7 +101,7 @@ function insertRows(table: BusinessTable, rows: Fields[], now: number) {
   const values = rows.map(row => fields.map(field => {
     const value = row[field];
     check(typeof value === "string" || typeof value === "number" || value === null);
-    return field === "updated_at" ? now : value;
+    return field === "updated_at" ? Math.max(now, Number(value) + 1) : value;
   }));
   return env.DB.prepare(`INSERT INTO ${getTableName(table)} (${fields.join(",")})
     SELECT ${fields.map((_, i) => "json_extract(value, '$[" + i + "]')").join(",")} FROM json_each(?)`).bind(JSON.stringify(values));
@@ -124,7 +124,7 @@ function restoreLinks(user: string, row: Fields, now: number) {
   // Never demote a primary link chosen after the deletion. Undo only the
   // automatic promotion recorded by the same deletion.
   if (row.is_primary && row.promotedId && row.promotedAt) {
-    statements.push(env.DB.prepare(`UPDATE media_storage_links SET is_primary=0, updated_at=?
+    statements.push(env.DB.prepare(`UPDATE media_storage_links SET is_primary=0, updated_at=max(updated_at+1, ?)
       WHERE user_key=? AND media_id=? AND id=? AND updated_at=? AND is_primary=1`)
       .bind(now, user, parent, row.promotedId, row.promotedAt));
   }

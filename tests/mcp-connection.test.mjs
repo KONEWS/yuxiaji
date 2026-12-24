@@ -197,7 +197,7 @@ test("renamed identical music files warn without replacing the cover, resetting 
   const media = successful(await call("create_media", { type: "music", title: "Duplicate cover", idempotencyKey: "duplicate-cover-create" })).media;
   const base = { id: media.id, expectedTitle: media.title, idempotencyKey: "duplicate-cover-first", file: { file_id: "file-duplicate-first", download_url: "https://files.oaiusercontent.com/fixture.webp", file_name: "first.webp" } };
   const first = successful(await call("upload_music_cover", base));
-  successful(await call("update_media", { id: media.id, metadata: { coverZoom: 500, coverOffsetX: -23.01 }, idempotencyKey: "duplicate-cover-crop" }));
+  successful(await call("update_media", { id: media.id, expectedRevision: successful(await call("get_media", { id: media.id })).media.revision, metadata: { coverZoom: 500, coverOffsetX: -23.01 }, idempotencyKey: "duplicate-cover-crop" }));
   const objectsBefore = await (await fetchLocal("/__test/assets")).json();
   const transformsBefore = (await (await fetchLocal("/__test/image-downloads")).json()).transforms;
   const repeat = { ...base, idempotencyKey: "duplicate-cover-renamed", file: { ...base.file, file_id: "file-renamed", file_name: "renamed.webp" } };
@@ -986,9 +986,10 @@ test("MCP rejects gallery ratings and still allows updates to gallery details", 
     type: "visual", title: "Unrated gallery", idempotencyKey: "unrated-gallery",
   }));
   await sql([`UPDATE user_subjects SET score=9, global_score=8.5 WHERE id=${media.id}`]);
-  toolDenied(await call("update_media", { id: media.id, globalScore: 6, idempotencyKey: "gallery-denied-external" }));
+  const expectedRevision = successful(await call("get_media", { id: media.id })).media.revision;
+  toolDenied(await call("update_media", { id: media.id, expectedRevision, globalScore: 6, idempotencyKey: "gallery-denied-external" }));
   const saved = successful(await call("update_media", {
-    id: media.id, note: "Updated without scores", idempotencyKey: "gallery-note-only",
+    id: media.id, expectedRevision, note: "Updated without scores", idempotencyKey: "gallery-note-only",
   })).media;
   assert.equal(saved.note, "Updated without scores");
   assert.equal("score" in saved, false);
@@ -1007,11 +1008,16 @@ test("real music creation, retrieval, and duration patch preserve unrelated fiel
   const id = created.media.id;
   const read = successful(await call("get_media", { id })).media;
   assert.equal(read.metadata.duration, "03:59");
-  const patched = successful(await call("update_media", { id, metadata: { duration: "04:01" }, idempotencyKey: "music-duration-patch" })).media;
+  const patched = successful(await call("update_media", { id, expectedRevision: read.revision, metadata: { duration: "04:01" }, idempotencyKey: "music-duration-patch" })).media;
   for (const key of ["title", "musicArtist", "musicAlbum", "note", "score"]) assert.equal(patched[key], read[key], key);
   assert.deepEqual(patched.tags, read.tags);
   assert.equal(patched.metadata.overview, "Original overview");
   assert.equal(patched.metadata.duration, "04:01");
+  for (const [i, revision] of [undefined, read.revision].entries()) {
+    const result = await call("update_media", { id, expectedRevision: revision, note: "Lost", idempotencyKey: "stale-media-" + i });
+    toolDenied(result);
+    if (revision) assert.match(JSON.stringify(result), /media_conflict/);
+  }
   const [stored] = await query("SELECT user_key,type,title,music_artist,music_album,metadata FROM user_subjects WHERE id=?", [id]);
   assert.equal(stored.user_key, "mcp-test-owner");
   assert.equal(stored.type, "music");
@@ -1085,9 +1091,9 @@ test("content reads and updates respect owner boundaries", async () => {
   const search = successful(await call("search_media", {}));
   assert.ok(!search.subjects.some((item) => item.id === 9100));
   toolDenied(await call("get_media", { id: 9100 }));
-  toolDenied(await call("update_media", { id: 9100, title: "Foreign overwrite", idempotencyKey: "foreign-media-edit" }));
+  toolDenied(await call("update_media", { id: 9100, expectedRevision: "a".repeat(64), title: "Foreign overwrite", idempotencyKey: "foreign-media-edit" }));
   toolDenied(await call("get_device", { id: 9100 }));
-  toolDenied(await call("update_device", { id: 9100, name: "Foreign overwrite", idempotencyKey: "foreign-device-edit" }));
+  toolDenied(await call("update_device", { id: 9100, expectedUpdatedAt: 1, name: "Foreign overwrite", idempotencyKey: "foreign-device-edit" }));
   assert.equal((await query("SELECT title FROM user_subjects WHERE id=9100"))[0].title, "Private foreign music");
   assert.equal((await query("SELECT name FROM user_devices WHERE id=9100"))[0].name, "Private foreign device");
 });
@@ -1098,11 +1104,18 @@ test("device partial updates preserve price, tags, category, review, and cover c
     purchaseDate: "2026-10-13", rating: 8, tags: ["wired", "desk"], review: "Keep this review",
     coverPositionX: 30, coverPositionY: 70, coverZoom: 500, coverOffsetX: 11.25, coverOffsetY: -50, idempotencyKey: "device-create",
   })).device;
-  const updated = successful(await call("update_device", { id: initial.id, name: "Renamed headphones", idempotencyKey: "device-name-patch" })).device;
+  const updated = successful(await call("update_device", { id: initial.id, expectedUpdatedAt: initial.updatedAtMs, name: "Renamed headphones", idempotencyKey: "device-name-patch" })).device;
+  assert.ok(updated.updatedAtMs > initial.updatedAtMs);
+  for (const [i, version] of [undefined, initial.updatedAtMs].entries()) {
+    const result = await call("update_device", { id: initial.id, name: "Lost", expectedUpdatedAt: version, idempotencyKey: "device-stale-" + i });
+    toolDenied(result);
+    if (version) assert.match(JSON.stringify(result), /device_conflict/);
+  }
   assert.equal(updated.name, "Renamed headphones");
   for (const key of ["category", "subCategory", "status", "price", "purchaseDate", "rating", "review", "coverPositionX", "coverPositionY", "coverZoom", "coverOffsetX", "coverOffsetY"]) assert.equal(updated[key], initial[key], key);
   assert.deepEqual(updated.tags, initial.tags);
   const reread = successful(await call("get_device", { id: initial.id })).device;
+  assert.equal(reread.name, "Renamed headphones");
   assert.equal(reread.price, initial.price);
   assert.equal(reread.review, initial.review);
   assert.equal(reread.coverZoom, 500);
@@ -1115,7 +1128,7 @@ test("editing a legacy device preserves tags longer than the connector's new-inp
   const device = successful(await call("create_device", { name: "Legacy headphones", idempotencyKey: "legacy-device-create" })).device;
   const legacyTag = "L".repeat(100);
   await sql([`UPDATE user_devices SET tags='${JSON.stringify([legacyTag])}' WHERE id=${device.id}`]);
-  successful(await call("update_device", { id: device.id, name: "Renamed legacy headphones", idempotencyKey: "legacy-device-rename" }));
+  successful(await call("update_device", { id: device.id, expectedUpdatedAt: device.updatedAtMs, name: "Renamed legacy headphones", idempotencyKey: "legacy-device-rename" }));
   const [stored] = await query("SELECT name,tags FROM user_devices WHERE id=?", [device.id]);
   assert.equal(stored.name, "Renamed legacy headphones");
   assert.deepEqual(JSON.parse(stored.tags), [legacyTag], "an unrelated edit does not truncate valid historical content");
@@ -1202,7 +1215,13 @@ test("saved storage links are verified, partial edits preserve data, and credent
   const args = { mediaId: media.id, provider: "mega", path: "/Fixture/music", note: "Archive note", idempotencyKey: "storage-link-create" };
   const first = successful(await call("add_storage_link", args));
   assert.equal(first.verified, true);
-  const edited = successful(await call("update_storage_link", { mediaId: media.id, id: first.storageLink.id, label: "Renamed archive", idempotencyKey: "storage-link-edit" }));
+  const edited = successful(await call("update_storage_link", { mediaId: media.id, id: first.storageLink.id, expectedUpdatedAt: first.storageLink.updatedAt, label: "Renamed archive", idempotencyKey: "storage-link-edit" }));
+  assert.ok(edited.storageLink.updatedAt > first.storageLink.updatedAt);
+  for (const [i, version] of [undefined, first.storageLink.updatedAt].entries()) {
+    const result = await call("update_storage_link", { mediaId: media.id, id: first.storageLink.id, expectedUpdatedAt: version, label: "Lost", idempotencyKey: "stale-link-" + i });
+    toolDenied(result);
+    if (version) assert.match(JSON.stringify(result), /storage_conflict/);
+  }
   assert.equal(edited.storageLink.path, "/Fixture/music");
   assert.equal(edited.storageLink.provider, "mega");
   assert.equal(edited.storageLink.note, "Archive note");

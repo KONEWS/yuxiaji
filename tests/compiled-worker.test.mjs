@@ -566,9 +566,9 @@ test("tag replacement checks supplied media revision, including concurrent write
     assert.equal(stale.body.code, "media_conflict");
   }
   assert.deepEqual((await api("media?id=" + id)).body.subject.tags, latest);
-  assert.equal((await api("tags", "POST", { id, tags: ["legacy"] })).status, 200);
+  assert.equal((await api("tags", "POST", { id, tags: ["legacy"] })).status, 409);
   assert.equal((await api("tags", "POST", { id, tags: Array.from({ length: 31 }, (_, i) => String(i)) })).status, 400);
-  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, ["legacy"]);
+  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, latest);
 });
 
 test("tag deletion filters both full columns before considering the 30 tag limit", async t => {
@@ -609,7 +609,9 @@ test("tag and provenance columns remain byte-identical during unrelated partial 
   const before = await inspect();
   await db.prepare("CREATE TRIGGER tags_untouched BEFORE UPDATE OF tags,character_tags ON user_subjects BEGIN SELECT RAISE(ABORT,'tag write'); END").run();
   for (const [id, route] of [[1,"media"],[2,"gallery"],[3,"video"]]) {
-    assert.equal((await api(route, "PATCH", { id, title: "edited" })).status, 200);
+    assert.equal((await api(route, "PATCH", { id, title: "without a version" })).status, 409);
+    const expectedRevision = (await api("media?id=" + id)).body.subject.revision;
+    assert.equal((await api(route, "PATCH", { id, expectedRevision, title: "edited" })).status, 200);
     const current = (await browser("/api/media?id=" + id)).body.subjects[0];
     assert.equal(current.tags.length, 31);
     assert.equal((await browser("/api/media", "POST", { id, collection: "New", expectedRevision: current.revision })).status, 200);
@@ -807,6 +809,7 @@ for (const path of ["media", "gallery"]) {
     assert.equal((await api(path, "PATCH", { id, images: urls, expectedRevision: current.revision })).status, 200);
     assert.deepEqual((await read()).images.map(item => item.imageHash), ["d".repeat(64), "c".repeat(64)]);
     const extra = ["/test/addition", ...urls];
+    assert.equal((await api(path, "PATCH", { id, images: extra, note: "hidden overwrite" })).status, 409);
     assert.equal((await api(path, "PATCH", { id, images: extra })).status, 200);
     const changed = [{ thumbnail: urls[0], sourceUrl: "/test/changed" }, urls[1]];
     assert.equal((await api(path, "PATCH", { id, images: ["/test/addition", ...changed, "/test/new"] })).status, 409);
@@ -867,7 +870,7 @@ test("a legacy gallery thumbnail is checked before clipping or reserving a creat
   const historical = valid + "legacy";
   await fixture.db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(99,?,'visual','Historical',?,1)")
     .bind(fixture.owner, historical).run();
-  assert.equal((await agentApi(fixture)("media", "PATCH", { id: 99, title: "Edited" })).status, 200);
+  assert.equal((await agentApi(fixture)("media", "PATCH", { id: 99, expectedRevision: (await browser("/api/media?id=99")).body.subjects[0].revision, title: "Edited" })).status, 200);
   assert.equal((await fixture.db.prepare("SELECT thumbnail FROM user_subjects WHERE id=99").first()).thumbnail, historical);
   assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM user_subject_images WHERE subject_id=99").first()).n, 0);
 });
@@ -1146,4 +1149,52 @@ test("restoring a primary storage link reverses only the automatic promotion", a
     assert.equal((await restore([link.id])).status, 200);
     assert.equal((await db.prepare("SELECT id FROM media_storage_links WHERE is_primary=1").first()).id, changed ? 22 : 21);
   }
+});
+
+test("single-field device and storage writes require current versions, including primary changes and replay", async t => {
+  const fixture = await isolatedWorker(t);
+  const web = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  const { device } = (await agent("devices", "POST", { name: "Original", review: "Local", category: "audio" })).body;
+  assert.equal(device.updatedAtMs, Date.parse(device.updatedAt));
+  const id = device.id, expectedUpdatedAt = device.updatedAtMs;
+  const writers = [
+    body => agent("devices", "PATCH", body),
+    body => web("/api/devices", "POST", body),
+  ];
+  for (const write of writers) assert.equal((await write({ id, name: "No version" })).status, 409);
+  const race = await Promise.all(writers.map((write, index) => write({ id, expectedUpdatedAt, name: "Edit-" + index })));
+  assert.deepEqual(race.map(result => result.status).sort(), [200, 409]);
+  for (const write of writers) assert.equal((await write({ id, expectedUpdatedAt, name: "Stale" })).status, 409);
+  const current = (await agent("devices?id=" + id)).body.device;
+  assert.ok(current.updatedAtMs > expectedUpdatedAt);
+  assert.equal(current.review, "Local");
+  assert.match(current.name, /^Edit-/);
+
+  const mediaId = (await agent("media", "POST", { title: "Links" })).body.subject.id;
+  const links = [];
+  for (const path of ["/primary", "/spare"]) {
+    links.push((await agent("storage", "POST", { mediaId, provider: "mega", path })).body.storageLink);
+  }
+  const [primary, spare] = links;
+  const modify = { id: spare.id, mediaId, isPrimary: true };
+  assert.equal((await web("/api/media/storage", "PATCH", modify)).status, 409);
+  assert.equal((await agent("storage", "PATCH", modify)).status, 409);
+  const raceLinks = await Promise.all(["A", "B"].map(label =>
+    agent("storage", "PATCH", { ...modify, label, expectedUpdatedAt: spare.updatedAt })));
+  assert.deepEqual(raceLinks.map(result => result.status).sort(), [200, 409]);
+  const stale = { mediaId, id: primary.id, isPrimary: true, expectedUpdatedAt: primary.updatedAt };
+  for (let n = 0; n < 2; n++) {
+    const rejected = await agent("storage", "PATCH", stale, "stale-primary");
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.body.code, "storage_conflict");
+  }
+  assert.equal((await web("/api/media/storage", "PATCH", stale)).status, 409);
+  const latest = (await agent("storage?mediaId=" + mediaId)).body.storageLinks;
+  assert.deepEqual(latest.map(row => [row.id, row.isPrimary]), [[spare.id, true], [primary.id, false]]);
+  assert.ok(latest[0].updatedAt > spare.updatedAt);
+  assert.ok(latest[1].updatedAt > primary.updatedAt);
+  const result = await web("/api/media/storage", "PATCH", { ...stale, expectedUpdatedAt: latest[1].updatedAt });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.storageLinks.map(row => row.isPrimary), [true, false]);
 });

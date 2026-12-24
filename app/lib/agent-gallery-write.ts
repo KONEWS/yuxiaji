@@ -37,6 +37,7 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
   const canRemove = hasAgentPermission(identity, "gallery:delete");
   const rows = snapshotGalleryImages(existing.snapshot);
   const writes: MediaWriteQuery[] = [db.update(userSubjects).set(mediaPatch(next, existing.type, body)).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, userKey)))];
+  let appendOnly = false;
   const unused: string[] = [];
   if (canRemove && existing.image && existing.image !== next.image) unused.push(existing.image);
   if (canRemove && existing.type !== "visual" && existing.thumbnail && existing.thumbnail !== next.thumbnail) unused.push(existing.thumbnail);
@@ -50,7 +51,11 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
     }
     if (plan) {
       if (!canRemove && (plan.removedUrls.length || (legacy && !plan.images.some(image => image.thumbnail === legacy)))) throw new GalleryPermissionError();
-      if (unversioned && body.images !== undefined && !isGalleryAppend(plan.original, plan.images)) throw new MediaConflictError();
+      // Compatibility is limited to image-only appends. Supplying a full
+      // retained list cannot authorize a versionless edit of any other field.
+      appendOnly = unversioned && Array.isArray(body.images) &&
+        Object.keys(body).every(key => ["id", "galleryId", "images", "idempotencyKey"].includes(key)) &&
+        isGalleryAppend(plan.original, plan.images);
       writes.push(...plan.writes);
       unused.push(...plan.removedUrls);
     }
@@ -60,6 +65,7 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
     writes.push(db.delete(userSubjectImages).where(and(eq(userSubjectImages.subjectId, id), eq(userSubjectImages.userKey, userKey))));
     unused.push(existing.thumbnail, ...rows.map(row => row.thumbnail));
   }
+  if (body.expectedRevision === undefined && !appendOnly) throw new MediaConflictError();
   await writeMediaSnapshot(db, userKey, id, existing.snapshot, writes);
   await cleanupDeletedGalleryAssets(db, userKey, unused);
 }

@@ -115,7 +115,7 @@ export const MCP_CONTENT_TOOLS = [
   })),
   defineTool("get_media", "读取媒体条目", "Read one media record by its internal Yuexiaji ID, including content metadata, gallery image references and storage links.", schema({ id: idField }, ["id"])),
   defineTool("create_media", "新增媒体收藏", "Create one of the nine supported collection types. Visual entries use gallery duplicate detection and do not support score or globalScore. Stores image/link references, with no file uploads. Writes require a stable idempotencyKey and are read back before success is reported.", schema({ type: enumeration(MEDIA_TYPES), ...mediaFields, idempotencyKey: keyField }, ["type", "title", "idempotencyKey"]), true),
-  defineTool("update_media", "编辑媒体内容", "Partially edit an existing record. Pass revision from get_media as expectedRevision to reject stale writes. Omitted fields are preserved and metadata is merged. Type changes and image-list replacement are unavailable. Omit score and globalScore for visual entries. A tags array replaces that record's tags. Requires a stable idempotencyKey; returns the verified saved record.", schema({ id: idField, expectedRevision: text(64), ...mediaFields, idempotencyKey: keyField }, ["id", "idempotencyKey"]), true, true),
+  defineTool("update_media", "编辑媒体内容", "Partially edit an existing record. Read get_media first. Its revision is required as expectedRevision. On conflict read again and reconcile edits. Omitted fields are preserved and metadata is merged. Type changes and image-list replacement are unavailable. Omit score and globalScore for visual entries. A tags array replaces that record's tags. Requires a stable idempotencyKey; returns the verified saved record.", schema({ id: idField, expectedRevision: text(64, 64), ...mediaFields, idempotencyKey: keyField }, ["id", "expectedRevision", "idempotencyKey"]), true, true),
   defineTool("delete_media", "删除媒体收藏", "Permanently delete exactly one media record, including its attached gallery images and linked storage metadata. FIRST read its ID and title, obtain the user\'s explicit confirmation to delete that exact record, then supply expectedTitle, confirm=true, and a stable idempotencyKey. Irreversible; never delete by search query or external ID.", schema({ id: idField, expectedTitle: text(160, 1), confirm: { type: "boolean" }, idempotencyKey: keyField }, ["id", "expectedTitle", "confirm", "idempotencyKey"]), true, true, true),
   defineTool("list_tags", "查看收藏标签", "List media tags with usage counts. Supports local text filtering and bounded pagination.", schema({ q: text(80), ...paginationFields })),
   defineTool("list_devices", "查看藏品库", "List device/collectible summaries. q filters names and tags locally. Use get_device for details.", schema({
@@ -123,11 +123,11 @@ export const MCP_CONTENT_TOOLS = [
   })),
   defineTool("get_device", "读取藏品详情", "Read one collectible by its internal Yuexiaji ID.", schema({ id: idField }, ["id"])),
   defineTool("create_device", "新增藏品", "Create a collectible with purchase, rating, tag and note fields. Existing image references may be recorded; file uploads are unavailable. Requires a stable idempotencyKey and returns the verified saved record.", schema({ ...deviceFields, idempotencyKey: keyField }, ["name", "idempotencyKey"]), true),
-  defineTool("update_device", "编辑藏品内容", "Partially edit a collectible. Only explicitly supplied fields are written. Requires a stable idempotencyKey and returns the verified saved record.", schema({ id: idField, ...deviceFields, idempotencyKey: keyField }, ["id", "idempotencyKey"]), true, true),
+  defineTool("update_device", "编辑藏品内容", "Partially edit a collectible. Use updatedAtMs from get_device as expectedUpdatedAt. Only supplied fields are written. Requires a stable idempotencyKey and returns the verified saved record.", schema({ id: idField, expectedUpdatedAt: integer(0), ...deviceFields, idempotencyKey: keyField }, ["id", "expectedUpdatedAt", "idempotencyKey"]), true, true),
   defineTool("delete_device", "删除藏品", "Permanently delete exactly one collectible record. FIRST read its ID and name, obtain explicit user confirmation, then supply expectedName, confirm=true, and a stable idempotencyKey. Do not delete by a partial name.", schema({ id: idField, expectedName: text(80, 1), confirm: { type: "boolean" }, idempotencyKey: keyField }, ["id", "expectedName", "confirm", "idempotencyKey"]), true, true, true),
   defineTool("list_storage_links", "查看媒体存储关联", "List the saved storage links for a media ID. Links are stored references; this tool does not access cloud drives or download files.", schema({ mediaId: idField }, ["mediaId"])),
   defineTool("add_storage_link", "添加媒体存储关联", "Add a stored link or remote archive path. Requires provider plus url or path, and a stable idempotencyKey. HTTP/HTTPS URLs only, without embedded credentials. Saves metadata only and reads it back.", schema({ mediaId: idField, ...storageFields, idempotencyKey: keyField }, ["mediaId", "provider", "idempotencyKey"]), true),
-  defineTool("update_storage_link", "编辑媒体存储关联", "Partially edit one stored link. Omitted fields are preserved. Requires the media ID, link ID and stable idempotencyKey. Does not access the destination or change archive verification results.", schema({ mediaId: idField, id: idField, ...storageFields, idempotencyKey: keyField }, ["mediaId", "id", "idempotencyKey"]), true, true),
+  defineTool("update_storage_link", "编辑媒体存储关联", "Partially edit a stored link. Pass its numeric updatedAt from list_storage_links as expectedUpdatedAt. Omitted fields are preserved. Requires the media ID, link ID and stable idempotencyKey. Does not access the destination or change archive verification results.", schema({ mediaId: idField, id: idField, expectedUpdatedAt: integer(0), ...storageFields, idempotencyKey: keyField }, ["mediaId", "id", "expectedUpdatedAt", "idempotencyKey"]), true, true),
   defineTool("delete_storage_link", "删除媒体存储关联", "Permanently remove exactly one saved storage-link reference, without deleting files from its external provider. FIRST list links for the media ID, obtain explicit user confirmation for the specific link, then supply its internal ID, expectedProvider, confirm=true, and a stable idempotencyKey.", schema({ mediaId: idField, id: idField, expectedProvider: text(64, 1), confirm: { type: "boolean" }, idempotencyKey: keyField }, ["mediaId", "id", "expectedProvider", "confirm", "idempotencyKey"]), true, true, true),
 ];
 
@@ -157,7 +157,7 @@ function projectFields(value: JsonObject, fields: Record<string, FieldSchema>): 
 function storageDetail(value: JsonObject): JsonObject {
   return projectFields(value, { id: idField, mediaId: idField, ...storageFields,
     state: text(20), objectCount: integer(0), totalBytes: integer(0), manifestSha256: text(64),
-    verifiedAt: integer(0), createdAt: text(40), updatedAt: text(40),
+    verifiedAt: integer(0), createdAt: integer(0), updatedAt: integer(0),
   });
 }
 function mediaDetail(value: JsonObject): JsonObject {
@@ -170,7 +170,7 @@ function mediaDetail(value: JsonObject): JsonObject {
   return result;
 }
 function deviceDetail(value: JsonObject): JsonObject {
-  return projectFields(value, { id: idField, ...deviceFields, createdAt: text(40), updatedAt: text(40) });
+  return projectFields(value, { id: idField, ...deviceFields, createdAt: text(40), updatedAt: text(40), updatedAtMs: integer(0) });
 }
 function mediaSummary(value: JsonObject): JsonObject {
   const summary = projectFields(value, {
@@ -350,7 +350,7 @@ export async function executeContentTool(
         deleted: { id, ...(name === "delete_storage_link" ? { mediaId: input.mediaId } : {}) } });
     }
 
-    if (name.startsWith("update_")) requireChanges(input, ["id", "mediaId", "idempotencyKey", "expectedRevision"]);
+    if (name.startsWith("update_")) requireChanges(input, ["id", "mediaId", "idempotencyKey", "expectedRevision", "expectedUpdatedAt"]);
     const body = withoutControlFields(input);
     body.idempotencyKey = await writeKey(context, name, input.idempotencyKey as string);
     if (name === "create_media" || name === "update_media") {
