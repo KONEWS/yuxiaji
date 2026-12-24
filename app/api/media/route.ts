@@ -7,9 +7,8 @@ import {
   createWithGallery,
   initialGalleryImages,
   GalleryInputError,
-  galleryDeletionCandidates,
-  cleanupDeletedGalleryAssets,
 } from "../../lib/gallery-images";
+import { captureDeletion } from "../../lib/deletion-snapshot";
 import { MediaConflictError } from "../../lib/media-revisions";
 import { finishAgentOperation, reserveAgentOperation } from "../../lib/agent-operations";
 import { guardBrowserApi } from "../../lib/admin-auth";
@@ -193,15 +192,11 @@ export async function DELETE(request: Request) {
       .where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key)))
       .limit(1);
     if (!existing) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
-    const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, key, [id]) : [];
-    const deleted = await db
-      .delete(userSubjects)
-      .where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key)))
-      .returning({ id: userSubjects.id });
+    const [, deleted] = await db.batch([
+      captureDeletion(db, undefined, key, id, "media"),
+      db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, key))).returning({ id: userSubjects.id }),
+    ] as const);
     if (!deleted.length) return Response.json({ error: "媒体记录不存在或无权删除" }, { status: 404 });
-    if (existing.image) imageUrls.push(existing.image);
-    if (existing.thumbnail) imageUrls.push(existing.thumbnail);
-    if (imageUrls.length) await cleanupDeletedGalleryAssets(db, key, imageUrls);
     return Response.json({ ok: true });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "删除媒体记录失败" }, { status: 500 });

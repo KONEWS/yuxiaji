@@ -7,7 +7,7 @@ import { userSubjects } from "../../db/schema";
 import { agentSubjectInput, parseMetadata, parseMetadataPatch, presentSubject, sanitizeSubject } from "./media-subject";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity, type AgentPermission } from "./agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "./agent-operations";
-import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "./gallery-images";
+import { createWithGallery, initialGalleryImages, galleryImagesBySubjectIds, type GalleryImageRow } from "./gallery-images";
 import { mediaStorageLinksByMediaIds } from "./media-storage-link-store";
 
 export type AgentAssetType = "visual" | "video";
@@ -305,7 +305,6 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
-    const imageUrls = type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
     const [, deleted] = await db.batch([
       captureDeletion(db, reservation.id, identity.userKey, id, "media"),
       db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).returning({ id: userSubjects.id }),
@@ -315,9 +314,6 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
-    if (existing.image) imageUrls.push(existing.image);
-    if (existing.thumbnail) imageUrls.push(existing.thumbnail);
-    if (imageUrls.length) await cleanupDeletedGalleryAssets(db, identity.userKey, imageUrls);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id, type } };
     await finishAgentOperation(reservation.id, 200, payload);
     return agentJson(payload);

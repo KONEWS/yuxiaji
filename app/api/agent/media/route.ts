@@ -7,7 +7,7 @@ import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
 import { agentSubjectInput, presentSubject, sanitizeSubject } from "../../../lib/media-subject";
-import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../../lib/media-storage-link-store";
 
 const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
@@ -219,7 +219,6 @@ export async function DELETE(request: Request) {
       if (finishError) return errorJson(finishError, "媒体操作记录失败");
       return agentJson(payload, 404);
     }
-    const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
     const [, deleted] = await db.batch([
       captureDeletion(db, reservation.id, identity.userKey, id, "media"),
       db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey))).returning({ id: userSubjects.id }),
@@ -230,9 +229,6 @@ export async function DELETE(request: Request) {
       if (finishError) return errorJson(finishError, "媒体操作记录失败");
       return agentJson(payload, 404);
     }
-    if (existing.image) imageUrls.push(existing.image);
-    if (existing.thumbnail) imageUrls.push(existing.thumbnail);
-    if (imageUrls.length) await cleanupDeletedGalleryAssets(db, identity.userKey, imageUrls);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id } };
     const finishError = await finishOperation(reservation.id, 200, payload);
     if (finishError) return errorJson(finishError, "媒体已删除，但操作记录失败");

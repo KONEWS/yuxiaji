@@ -1,3 +1,4 @@
+import { captureDeletion } from "../../lib/deletion-snapshot";
 import { cleanupDeviceAssets } from "../../lib/gallery-images";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "../../../db";
@@ -118,9 +119,12 @@ export async function DELETE(request: Request) {
     const url = new URL(request.url);
     const id = Number(url.searchParams.get("id"));
     if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "缺少设备 id" }, { status: 400 });
-    const result = await getDb().delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, key))).returning({ id: userDevices.id, coverImage: userDevices.coverImage, receiptImage: userDevices.receiptImage });
+    const db = getDb();
+    const [, result] = await db.batch([
+      captureDeletion(db, undefined, key, id, "device"),
+      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, key))).returning({ id: userDevices.id }),
+    ] as const);
     if (!result.length) return Response.json({ error: "设备不存在或无权删除" }, { status: 404 });
-    await cleanupDeviceAssets(getDb(), key, result[0]);
     return Response.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : "删除失败";

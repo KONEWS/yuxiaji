@@ -931,7 +931,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-panel .backup-details[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
 .backup-panel .backup-details > summary small { color: var(--muted); font-size: 10px; font-weight: 400; }
 .backup-panel .backup-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
-.backup-panel .backup-details-body { display: grid; gap: 12px; padding-top: 13px; }
+.backup-panel .backup-details-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding-top: 13px; }
+.backup-panel .deleted-list { max-height: 42vh; overflow-y: auto; overscroll-behavior: contain; }
+.backup-panel .deleted-list label { display: flex; gap: 10px; align-items: flex-start; padding: 12px 4px; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--ink); font-size: 12px; }
+.backup-panel .deleted-list input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
+.backup-panel .deleted-list label > span { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.backup-panel .deleted-list small { color: var(--muted); font-size: 11px; }
+.backup-panel .deleted-list span > span { white-space: pre-wrap; }
 .backup-panel .backup-provider { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 11px; }
 .backup-panel .backup-provider > span { color: var(--muted); font-size: 10px; }
 .backup-panel .backup-provider .yuehua-button { margin-inline-start: auto; }

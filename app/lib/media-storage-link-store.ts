@@ -249,12 +249,14 @@ export async function deleteMediaStorageLink(db: Database, userKey: string, medi
   if (!existing) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
   const replacement = links.find((row) => row.id !== id);
   const remove = db.delete(mediaStorageLinks).where(linkScope(userKey, mediaId, id)).returning({ id: mediaStorageLinks.id });
-  const promote = existing.isPrimary && replacement
-    ? [db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: new Date() }).where(linkScope(userKey, mediaId, replacement.id))]
+  const promoted = existing.isPrimary && replacement ? { id: replacement.id, at: new Date() } : undefined;
+  const promote = promoted
+    ? [db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: promoted.at }).where(linkScope(userKey, mediaId, promoted.id))]
     : [];
-  const deletedRows = operation
-    ? (await db.batch([captureDeletion(db, operation, userKey, id, "storage"), remove, ...promote]))[1]
-    : (await db.batch([remove, ...promote]))[0];
+  const [, deletedRows] = await db.batch([
+    captureDeletion(db, operation, userKey, id, "storage", mediaId, promoted),
+    remove, ...promote,
+  ] as const);
   if (!deletedRows.length) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
   return { id, mediaId };
 }
