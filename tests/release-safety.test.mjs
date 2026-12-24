@@ -343,3 +343,44 @@ test("production history reads ordered deployment statuses, never workflow succe
     { data: { repository: { deployments: { nodes: [null] } } } },
   ]) assert.throws(() => productionHistory("fixture/demo", () => JSON.stringify(partial)), /Incomplete/);
 });
+
+test("offline inventory withholds counts on unreadable backdrops and rejects incomplete key lists privately", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { createHash } = await import("node:crypto");
+  let db;
+  t.after(() => db?.close());
+  const { directory, put } = sandbox(t);
+  const database = join(directory, "offline.sqlite");
+  const inventory = join(directory, "objects.json");
+  const user = "fixture";
+  const key = "media-assets/" + createHash("sha256").update(user).digest("hex") + "/gallery/000123";
+  db = new DatabaseSync(database);
+  db.exec(`
+    CREATE TABLE user_subjects(user_key TEXT, image TEXT, thumbnail TEXT, metadata TEXT);
+    CREATE TABLE user_subject_images(user_key TEXT, thumbnail TEXT);
+    CREATE TABLE user_devices(user_key TEXT, cover_image TEXT, receipt_image TEXT);
+    INSERT INTO user_subjects VALUES('fixture','','','{}'), ('other','','','broken');
+  `);
+  put("objects.json", JSON.stringify([key, key + ".wall-v1.webp"]));
+  const run = () => JSON.parse(execFileSync(process.execPath, ["scripts/asset-inventory.mjs", database, inventory, user],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  const url = "/api/media-assets?v=000123&ref=0";
+  const metadata = JSON.stringify({ backdropImage: url });
+  const set = db.prepare("UPDATE user_subjects SET metadata=? WHERE user_key='fixture'");
+  set.run(metadata);
+  assert.deepEqual(run(), { references: 1, restored: 1, invalid: 0, objects: 2, candidates: 0, missing: 0 });
+  for (const damaged of [metadata.slice(0, -1), JSON.stringify({ backdropImage: [url] }), JSON.stringify([url])]) {
+    set.run(damaged);
+    assert.deepEqual(run(), { references: 0, restored: 0, invalid: 1, objects: 2, candidates: null, missing: 0 });
+    assert.equal(db.prepare("SELECT metadata FROM user_subjects WHERE user_key='fixture'").get().metadata, damaged);
+  }
+  for (const malformed of [JSON.stringify([key]).slice(0, -1), JSON.stringify(key), JSON.stringify([key, null])]) {
+    put("objects.json", malformed);
+    assert.throws(run, error => {
+      assert.equal(error.stdout, "");
+      assert.doesNotMatch(error.stderr, /media-assets|000123/);
+      assert.match(error.stderr, /离线对象清单/);
+      return true;
+    });
+  }
+});

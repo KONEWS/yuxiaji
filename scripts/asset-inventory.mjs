@@ -12,12 +12,23 @@ const devices = "device-assets/" + encodeURIComponent(user) + "/";
 const live = new Set();
 const counts = { references: 0, restored: 0, invalid: 0, objects: 0, candidates: 0, missing: 0 };
 const queries = [
-  "SELECT image,thumbnail,json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.backdropImage') FROM user_subjects",
+  "SELECT image,thumbnail,metadata FROM user_subjects",
   "SELECT thumbnail FROM user_subject_images", "SELECT cover_image,receipt_image FROM user_devices",
 ];
 for (const query of queries) for (const row of db.prepare(query + " WHERE user_key=?").iterate(user)) {
-  for (const value of Object.values(row)) {
-    if (typeof value !== "string" || !value.trim().startsWith("/api/")) continue;
+  for (const [field, raw] of Object.entries(row)) {
+    let value = raw;
+    if (field === "metadata") {
+      // A damaged document may still describe a live backdrop. Never treat a
+      // parse failure as evidence that the object has no references.
+      let metadata;
+      try { metadata = JSON.parse(raw); } catch { counts.invalid++; continue; }
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) { counts.invalid++; continue; }
+      value = metadata.backdropImage;
+    }
+    if (value == null) continue;
+    if (typeof value !== "string") { counts.invalid++; continue; }
+    if (!value.trim().startsWith("/api/")) continue;
     const url = new URL(value.trim(), "https://local.invalid");
     const version = assetVersion(url.searchParams.get("v"));
     const purpose = url.searchParams.get("purpose") || "receipt";
@@ -30,7 +41,16 @@ for (const query of queries) for (const row of db.prepare(query + " WHERE user_k
   }
 }
 db.close();
-const keys = new Set(JSON.parse(readFileSync(inventory, "utf8")));
+function inventoryKeys(path) {
+  let data;
+  try { data = JSON.parse(readFileSync(path, "utf8")); }
+  catch { throw new Error("无法读取离线对象清单，请核对 JSON 文件"); }
+  if (!Array.isArray(data) || data.some(key => typeof key !== "string" || !key.trim())) {
+    throw new Error("离线对象清单必须是对象键字符串数组");
+  }
+  return new Set(data);
+}
+const keys = inventoryKeys(inventory);
 for (const key of keys) {
   if (!key.startsWith(media) && !key.startsWith(devices)) continue;
   counts.objects++;
