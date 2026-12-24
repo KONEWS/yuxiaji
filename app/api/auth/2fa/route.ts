@@ -1,7 +1,7 @@
 import { and, eq, gt } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { adminSessions } from "../../../../db/schema";
-import { CHALLENGE_COOKIE, consumeBackupCode, createSession, csrfFailure, getPendingChallenge, loadAdminAccount, reserveTwoFactorAttempt, consumeTotp, reserveAuthAttempt, throttled, writeAuthLog } from "../../../lib/admin-auth";
+import { CHALLENGE_COOKIE, consumeBackupCode, createSession, csrfFailure, getPendingChallenge, loadAdminAccount, reserveTwoFactorAttempt, consumeTotp, reserveAuthAttempt, throttled, totpFailure, TotpUnavailable, writeAuthLog } from "../../../lib/admin-auth";
 
 const MAX_ATTEMPTS = 5;
 
@@ -51,7 +51,8 @@ export async function POST(request: Request) {
     headers.append("set-cookie", `${CHALLENGE_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`);
     return Response.json({ ok: true }, { headers });
   } catch (error) {
-    console.error(error);
+    if (error instanceof TotpUnavailable) return totpFailure();
+    console.error("2FA challenge failed");
     return Response.json({ error: "2FA 验证失败" }, { status: 500 });
   }
 }

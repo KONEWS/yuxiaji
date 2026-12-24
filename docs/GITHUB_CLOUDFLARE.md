@@ -16,6 +16,16 @@ GitHub Actions 需要独立的 Cloudflare 部署 Token 和 Account ID；本地 W
 
 已有管理员账户、Agent Token、外部 API key 与凭据加密密钥继续保存在 Cloudflare/D1。首次启用 OpenList 备份时，可在 production 环境设置 `YUEXIAJI_OPENLIST_BACKUP_TOKEN` Secret，工作流随同一次 Worker 发布配置此专用令牌。未提供时保留已有的 Worker Secret。其他应用密钥沿用 Cloudflare 配置。不要把 `.dev.vars`、`.env`、Wrangler OAuth 登录文件、数据库备份或网盘凭据提交到 GitHub，也不要把本地 OAuth Token 当作长期 CI 密钥。
 
+## 两步验证密钥
+
+生产环境使用专用的 `YUEXIAJI_TOTP_KEY_A` Secret。首次配置时用系统随机源生成 32 字节，以无填充 Base64URL 编码，通过受保护的标准输入传给 `gh secret set YUEXIAJI_TOTP_KEY_A --repo KONEWS/yuxiaji --env production`。已有值时不要重新生成覆盖。不要将值放在命令行参数、仓库、运行日志或普通变量里。
+
+Actions 只在 production 部署任务提供密钥。部署脚本在切换前用密钥标识做 D1 聚合检查，不取出验证码种子。检查失败、密钥缺失或当前密钥无法覆盖已有记录时停止。发布工具通过临时的 0600 文件将 `YUEXIAJI_TOTP_KEYS` 与代码一起交给 Wrangler，结束后移除该文件。Worker Secret 只在运行时读取，不进入构建产物。
+
+轮换采用两个独立的密钥槽。默认 A 用于新写入。先在空闲的 B 槽配置 `YUEXIAJI_TOTP_KEY_B`，以 A 为主发布并验证，再将 production 环境变量 `YUEXIAJI_TOTP_ACTIVE` 改为 `B`。下一次发布将 B 放在首位，保留 A 读取旧密文。不要直接替换或删除尚有记录、回退版本或恢复点依赖的密钥。回退时保留两个槽，切回兼容密文的版本。只有旧格式读取能力的历史版本不能直接接管已加密账户。
+
+自托管 Worker 的 `YUEXIAJI_TOTP_KEYS` 按“当前密钥,上一把密钥”的顺序填写，只有一把时不加逗号。使用本地发布入口时，未提供 A、B 槽将保留已有的 Worker Secret。每个环境单独配置，不复用外部服务令牌或其他凭据的加密密钥。
+
 ## 日常修改与自动部署
 
 建议在功能分支修改，通过 Pull Request 审阅后合并到 `master`。在具备仓库写入权限的 ChatGPT/Codex 环境中，后续 Agent 可按照同样的流程提交修改。

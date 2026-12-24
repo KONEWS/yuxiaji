@@ -371,6 +371,12 @@ npx wrangler deploy --config wrangler.jsonc
 
 新增藏品响应丢失后，沿用原请求和幂等键找回 ID 及时间戳。新修改仅发送差异与 expectedUpdatedAt。原样重试或后续修改结果不明时，回读同一 ID，核对完整记录。客户端和服务端共用 `device-fields.ts` 的字段长度、金额及封面参数规则，核对时仅规范化实际发出的差异。仅当新版本与上次尝试写入的全部字段相符时才按该版本计算后续差异。记录缺失、无法读取或发现其他修改时保留草稿并停止写入。
 
+## 两步验证的存储
+
+`app/lib/totp-vault.ts` 使用 Web Crypto AES-256-GCM，随机 12 字节 IV，认证附加数据绑定管理员编号、版本和密钥标识。新绑定只保存密文，启用时的验证码也会消耗对应时间步。旧版生成的 32 位 Base32 种子仍能验证。密文损坏或缺少密钥时禁止降级使用，密码通过后的登录仍可使用一次性恢复码。敏感操作保留密码和 TOTP 双重核对。
+
+`scripts/totp-release.mjs` 在发布前用聚合查询核对密钥标识与存储格式。[配置和轮换](GITHUB_CLOUDFLARE.md#两步验证密钥)只使用独立部署密钥。集成凭据、OpenList、Agent 和恢复码散列保持原样。
+
 ## 删除恢复
 
 [最近删除](RECENT_DELETIONS.md) 在备份面板提供 30 天只读预览和恢复。入口为 `/api/deletions`，快照、恢复和到期清理见 `deletion-snapshot.ts`、`deletion-recovery.ts`、`gallery-images.ts`。保留期内展示图仍受引用保护。

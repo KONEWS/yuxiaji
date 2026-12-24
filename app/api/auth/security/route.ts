@@ -1,7 +1,9 @@
-import { eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
+import { env } from "cloudflare:workers";
 import { getDb } from "../../../../db";
 import { adminAccount, adminSessions } from "../../../../db/schema";
-import { newSessionCredential, createBackupCodes, csrfFailure, generateTotpSecret, getAdminSession, hashPassword, listSessions, publicAccount, requireAdminSession, sessionDurations, totpUri, verifyTotp, writeAuthLog } from "../../../lib/admin-auth";
+import { newSessionCredential, createBackupCodes, csrfFailure, generateTotpSecret, getAdminSession, hashPassword, listSessions, publicAccount, requireAdminSession, sessionDurations, totpUri, matchingStep, totpFailure, writeAuthLog } from "../../../lib/admin-auth";
+import { isTotpSeed, sealTotp, totpKeys } from "../../../lib/totp-vault";
 import { sensitiveCheck } from "../../../lib/sensitive-check";
 
 const allowedDurations = new Set<number>(sessionDurations());
@@ -78,6 +80,7 @@ export async function POST(request: Request) {
       return Response.json({ ok: true }, { headers: { "set-cookie": (await import("../../../lib/admin-auth")).clearSessionCookie() } });
     }
     if (action === "2fa-start") {
+      if (!await totpKeys(env.YUEXIAJI_TOTP_KEYS).catch(() => null)) return totpFailure();
       const secret = generateTotpSecret();
       return Response.json({ ok: true, secret, otpauthUri: totpUri(secret, current.account.username) }, { headers: { "cache-control": "no-store" } });
     }
@@ -87,16 +90,28 @@ export async function POST(request: Request) {
       if (check) return check;
       const secret = typeof body.secret === "string" ? body.secret.trim().toUpperCase() : "";
       const code = typeof body.totpCode === "string" ? body.totpCode : "";
-      if (!secret || !await verifyTotp(secret, code)) return Response.json({ error: "请先输入有效的 TOTP 验证码" }, { status: 400 });
+      const step = isTotpSeed(secret) && await matchingStep(secret, code, Date.now());
+      if (step === false) return Response.json({ error: "请先输入有效的 TOTP 验证码" }, { status: 400 });
+      const encrypted = await totpKeys(env.YUEXIAJI_TOTP_KEYS)
+        .then(([active]) => sealTotp(current.account.id, secret, active)).catch(() => null);
+      if (!encrypted) return totpFailure();
       const backup = await createBackupCodes(10);
-      await getDb().update(adminAccount).set({ totpSecret: secret, twoFactorEnabled: true, backupCodes: JSON.stringify(backup.hashes), updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id));
+      const [changed] = await getDb().update(adminAccount).set({
+        totpSecret: encrypted, twoFactorEnabled: true, lastTotpStep: step,
+        backupCodes: JSON.stringify(backup.hashes), updatedAt: new Date(),
+      }).where(and(eq(adminAccount.id, current.account.id), eq(adminAccount.twoFactorEnabled, false),
+        eq(adminAccount.passwordHash, current.account.passwordHash))).returning({ id: adminAccount.id });
+      if (!changed) return Response.json({ error: "账户状态已变化，请重新核对" }, { status: 409 });
       await writeAuthLog(request, "two_factor_enabled", { username: current.account.username });
-      return Response.json({ ok: true, backupCodes: backup.plain });
+      return Response.json({ ok: true, backupCodes: backup.plain }, { headers: { "cache-control": "no-store" } });
     }
     if (action === "2fa-disable") {
       const check = await sensitiveCheck(request, current.account, body);
       if (check) return check;
-      await getDb().update(adminAccount).set({ lastTotpStep: null, totpSecret: "", twoFactorEnabled: false, backupCodes: "[]", updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id));
+      const [disabled] = await getDb().update(adminAccount).set({ lastTotpStep: null, totpSecret: "", twoFactorEnabled: false, backupCodes: "[]", updatedAt: new Date() })
+        .where(and(eq(adminAccount.id, current.account.id), eq(adminAccount.twoFactorEnabled, true),
+          eq(adminAccount.totpSecret, current.account.totpSecret))).returning({ id: adminAccount.id });
+      if (!disabled) return Response.json({ error: "两步验证状态已变化，请刷新后重试" }, { status: 409 });
       await writeAuthLog(request, "two_factor_disabled", { username: current.account.username });
       return Response.json({ ok: true });
     }
@@ -104,9 +119,12 @@ export async function POST(request: Request) {
       const check = await sensitiveCheck(request, current.account, body);
       if (check) return check;
       const backup = await createBackupCodes(10);
-      await getDb().update(adminAccount).set({ backupCodes: JSON.stringify(backup.hashes), updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id));
+      const [updated] = await getDb().update(adminAccount).set({ backupCodes: JSON.stringify(backup.hashes), updatedAt: new Date() })
+        .where(and(eq(adminAccount.id, current.account.id), eq(adminAccount.twoFactorEnabled, true),
+          eq(adminAccount.totpSecret, current.account.totpSecret))).returning({ id: adminAccount.id });
+      if (!updated) return Response.json({ error: "两步验证状态已变化，请刷新后重试" }, { status: 409 });
       await writeAuthLog(request, "recovery_codes_regenerated", { username: current.account.username });
-      return Response.json({ ok: true, backupCodes: backup.plain });
+      return Response.json({ ok: true, backupCodes: backup.plain }, { headers: { "cache-control": "no-store" } });
     }
     if (action === "password") {
       const nextPassword = typeof body.newPassword === "string" ? body.newPassword : "";
@@ -145,8 +163,8 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, username: updatedRows[0]?.username || username, updateRows: updatedRows.length });
     }
     return Response.json({ error: "未知安全操作" }, { status: 400 });
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error("Account security update failed");
     return Response.json({ error: "安全设置操作失败" }, { status: 500 });
   }
 }

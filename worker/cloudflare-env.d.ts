@@ -72,6 +72,7 @@ declare module "cloudflare:workers" {
     TMDB_API_KEY?: string;
     BANGUMI_TOKEN_ENCRYPTION_KEY?: string;
     YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY?: string;
+    YUEXIAJI_TOTP_KEYS?: string;
     ANIMESCHEDULE_TOKEN?: string;
   };
 }
