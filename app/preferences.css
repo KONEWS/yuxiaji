@@ -208,19 +208,31 @@
   .preferences-sidebar ~ .preferences-content .preferences-details { padding-block: 10px; }
 }
 
-.cache-settings { font-variant-numeric: tabular-nums; color: var(--ink); }
-.cache-settings p, .cache-summary > span {
+.cache-settings, .upload-usage { font-variant-numeric: tabular-nums; color: var(--ink); }
+.cache-settings p, .cache-summary > span, .upload-usage p, .upload-usage-summary > span {
   font-size: 13px; line-height: 1.7; color: var(--muted);
 }
 .cache-settings p { margin: 14px 0 18px; }
 .cache-settings .cache-prefetch { display: flex; align-items: center; gap: 10px; min-height: 38px; cursor: pointer; }
 .cache-settings .cache-prefetch input[type="checkbox"] { width: 19px; height: 19px; margin: 0; flex: none; accent-color: var(--primary); }
 .cache-settings .cache-prefetch-hint { margin: 4px 0 16px; text-wrap: pretty; }
-.cache-summary {
+.cache-summary, .upload-usage-summary {
   padding: clamp(16px, 3vw, 24px); border: 1px solid var(--glass-border);
   border-radius: 20px; background: var(--glass-inset);
 }
 .cache-summary strong { display: block; font-size: 30px; line-height: 1.4; margin: 2px 0 12px; }
+.upload-usage-summary strong { display: block; margin: 4px 0 10px; font-size: clamp(21px, 4.6vw, 28px); }
+.upload-usage-summary dl { margin: 0; }
+.upload-usage-summary dl div {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 10px; padding-block: 10px; border-top: 1px solid var(--line); font-size: 14px;
+}
+.upload-usage-summary dl div:last-child { padding-bottom: 0; }
+.upload-usage-summary dt { font-weight: 650; }
+.upload-usage-summary dd { margin: 0; }
+.upload-usage-summary .upload-breakdown { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+.upload-usage-summary dd[role=status] { color: var(--danger-ink); font-size: 13px; font-weight: 600; }
+.upload-usage p { margin: 12px 0; text-wrap: pretty; }
 .cache-summary [data-section=media] { --swatch: var(--primary); }
 .cache-summary [data-section=devices] { --swatch: var(--accent); }
 .cache-summary [data-section=preferences] { --swatch: #e4a463; }

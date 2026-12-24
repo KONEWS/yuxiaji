@@ -123,6 +123,24 @@ test("site export captures all business tables, historical tags and settings wit
   assert.equal(await fingerprint(backup), await fingerprint({ ...backup, exportedAt: "2026-11-24T12:00:00.000Z" }));
 });
 
+test("restoring a business backup neither imports nor rewinds upload accounting", async () => {
+  const backup = await snapshot();
+  await sql([{
+    sql: `INSERT INTO agent_operations(user_key,agent,idempotency_key,resource,action,status_code,
+      upload_confirmed_at,upload_display_bytes,upload_preview_bytes,created_at)
+      VALUES(?,'nova','usage-after-snapshot','gallery_asset','upload',201,10,456,123,1)`,
+    params: [owner],
+  }]);
+  const latest = await snapshot();
+  assert.deepEqual(businessContent(latest), businessContent(backup));
+  for (let i = 0; i < 2; i++) {
+    const restored = await api("/__test/site/restore", { backup, expectedCurrent: await snapshot() });
+    assert.equal(restored.status, 200);
+    const [usage] = await sql(["SELECT COUNT(upload_confirmed_at) AS n, SUM(upload_display_bytes) AS d, SUM(upload_preview_bytes) AS p FROM agent_operations"]);
+    assert.deepEqual(usage.results, [{ n: 1, d: 456, p: 123 }]);
+  }
+});
+
 test("restores background placement and accepts original v1 fingerprints without that field", async () => {
   const backup = await snapshot();
   const transform = JSON.stringify({ coverZoom: 150, coverOffsetX: -18, mirrorY: true });

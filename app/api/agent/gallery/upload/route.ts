@@ -37,6 +37,7 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
 
   // A matching external row is sufficient evidence. Never probe or repair its URL.
   const reuse = Boolean(prior && (!key || await env.BUCKET.head(key)));
+  const newUpload = prior ? undefined : { displayBytes: input.display.byteLength, previewBytes: input.preview.byteLength };
   if (key) {
     if (reuse) await fillMissingPreview(env.BUCKET, key, input);
     else await saveGalleryFiles(env.BUCKET, key, input, Boolean(prior));
@@ -67,6 +68,8 @@ async function persist(identity: AgentIdentity, input: GalleryUpload, operation:
   };
   return {
     status: skipped ? 200 : 201,
+    // A different writer may have won attachment and discarded this pair.
+    newUpload: skipped ? undefined : newUpload,
     body: {
       ok: true, source, agent, ...asset,
       asset: { ...asset, thumbnail: thumbnailUrl, contentType },
@@ -115,6 +118,11 @@ export async function POST(request: Request) {
     await finishAgentOperation(operation.id, problem.status, payload);
     return agentJson(payload, problem.status);
   }
-  await finishAgentOperation(operation.id, outcome.status, outcome.body);
+  try {
+    await finishAgentOperation(operation.id, outcome.status, outcome.body, { newUpload: outcome.newUpload });
+  } catch {
+    // Persistence may already have succeeded. Keep the original lock intact.
+    return agentJson({ error: "上传回执未确认，请先查询操作记录", retryable: false }, 500);
+  }
   return agentJson(outcome.body, outcome.status);
 }

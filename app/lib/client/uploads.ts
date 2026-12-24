@@ -1,5 +1,11 @@
 import type { MediaImage } from "../tracker-types";
+import type { UploadUsage } from "../upload-usage";
 import { readJson } from "./http";
+
+export async function loadUploadUsage(signal: AbortSignal) {
+  const response = await fetch("/api/upload-usage", { signal, cache: "no-store" });
+  return readJson<UploadUsage>(response);
+}
 
 async function browserWallPreview(display: HTMLCanvasElement) {
   const scale = Math.min(1, 512 / display.width, 640 / display.height);

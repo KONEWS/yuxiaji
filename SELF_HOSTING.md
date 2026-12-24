@@ -17,6 +17,7 @@
 - `GET /api/library-versions` 仅供浏览器会话读取。返回 scope、media、devices、preferences、airing 五个字符串，版本变更逻辑见迁移 `0030_library_versions.sql`。
 - `GET /api/state` 读取界面设置与用户偏好。响应顶层的 `tagAliasesRevision` 绑定本次登录会话。没有偏好行时 `state` 为 null。已有行的 `state.tagAliases` 是来源标签到显示名的映射，null 表示尚未保存，空对象表示主动清空。
 - `POST /api/state` 只更新提交的偏好字段。保存别名时发送完整 `tagAliases` 映射和读取时的 `expectedTagAliasesRevision`，清空时另传 `clearTagAliases: true`。最多 300 组，每个名称 1 至 80 字符。成功响应给出新的 `tagAliasesRevision`，版本或会话不符返回 409。初次导入须由用户确认。媒体记录及原始标签保持不变。
+- `GET /api/upload-usage` 只允许管理员网页会话读取本月上传汇总。沿用服务端确定的属主和身份，不接受用户或月份选择。迁移 `0034_agent_upload_usage.sql` 为操作回执增加确认时间及展示图、预览图字节数，旧行保持空值。迁移到其他平台时一并迁移操作表，保持成功回执与用量在同一条件更新中确认。收藏备份和恢复不写入这张表。统计范围见[月度上传说明](README.md#agent-上传统计)。
 - `GET /api/media`：读取当前用户的动画、电影、电视剧、游戏、书籍、漫画、音乐、画廊与视频记录，可按个人标签筛选。
 - `POST /api/media`：新增或更新一条媒体记录。
 - `DELETE /api/media?id=`：删除当前用户的媒体记录。

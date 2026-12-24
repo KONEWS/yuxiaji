@@ -151,8 +151,14 @@ export async function reserveAgentOperation(identity: OperationIdentity, input: 
   return { kind: "replayed", operationId: existing.id, idempotencyKey, response: replayResponse(existing) };
 }
 
+type FinishOptions = {
+  retrySafe?: boolean;
+  reconcileUncertain?: boolean;
+  newUpload?: { displayBytes: number; previewBytes: number };
+};
+
 /** Call retrySafe only when no persistent mutation has been attempted. */
-export async function finishAgentOperation(id: number, statusCode: number, payload: unknown, options: { retrySafe?: boolean; reconcileUncertain?: boolean } = {}) {
+export async function finishAgentOperation(id: number, statusCode: number, payload: unknown, options: FinishOptions = {}) {
   const retrySafe = options.retrySafe === true && statusCode >= 500;
   const response = retrySafe && payload && typeof payload === "object" ? { ...payload, retryable: true, retryAfterSeconds: RETRY_AFTER_SECONDS } : payload;
   let responseJson = JSON.stringify(response);
@@ -164,7 +170,15 @@ export async function finishAgentOperation(id: number, statusCode: number, paylo
   const pending = eq(agentOperations.statusCode, 102);
   const recoverable = options.reconcileUncertain && statusCode < 400
     ? or(pending, gte(agentOperations.statusCode, 500)) : pending;
+  // One conditional receipt update is the usage record. No separate counter
+  // to retry after a lost response, and no accounting data in replayed JSON.
+  const upload = statusCode >= 200 && statusCode < 300 ? options.newUpload : undefined;
   await getDb().update(agentOperations).set({ statusCode, responseJson, retrySafe: retrySafe && statusCode >= 500,
+      ...(upload ? {
+        uploadConfirmedAt: new Date(),
+        uploadDisplayBytes: upload.displayBytes,
+        uploadPreviewBytes: upload.previewBytes,
+      } : {}),
       // Start the backoff when failure is recorded, even after a slow request.
       ...(retrySafe ? { startedAt: new Date() } : {}),
     })

@@ -7,6 +7,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { after, before, test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import wrangler from "wrangler";
+import { seedUploadUsage } from "./fixtures/upload-usage.mjs";
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
 const origin = "http://localhost";
@@ -313,6 +314,58 @@ screens("autofilled search keeps its rounded shell and cache help has breathing 
   const summary = await page.locator(".cache-summary").boundingBox();
   assert.ok(summary.y - help.y - help.height >= 12);
   assert.deepEqual(writes, []);
+});
+
+screens("Agent upload usage loads on demand, warns per identity and retries unavailable data", async ({ page, control, db, requests, shot }) => {
+  if (page.viewportSize().width === 390) await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));
+  const { month } = await seedUploadUsage(db, owner);
+  await openLibrary(page);
+  const usageRequests = () => requests.filter(req => req.path === "/api/upload-usage");
+  await action(page, "打开偏好设置").click();
+  const entry = page.locator('[data-route="uploads"]');
+  await entry.waitFor();
+  assert.deepEqual(usageRequests(), []);
+  await entry.click();
+  const panel = page.getByRole("region", { name: "本月上传统计" });
+  const totals = panel.locator("strong");
+  await totals.waitFor();
+  assert.equal(await totals.innerText(), "1,312 张 · 1.51 GiB");
+  const [year, number] = month.split("-");
+  assert.ok((await panel.innerText()).includes(year + " 年 " + Number(number) + " 月新增 · 北京时间"));
+  const rows = panel.locator("dl > div");
+  assert.deepEqual(await rows.locator("dt").allInnerTexts(), ["Nova", "Hikari", "Codex", "MCP 音乐封面"]);
+  assert.equal(await rows.nth(0).getByRole("status").innerText(), "张数已达到提醒值");
+  assert.equal(await rows.nth(1).getByRole("status").innerText(), "用量已达到提醒值");
+  assert.equal(await rows.getByRole("status").count(), 2);
+  assert.match(await rows.nth(3).innerText(), /展示图 2 MiB · 预览图 0 B/);
+  assert.match(await panel.innerText(), /1,000 张或 1 GiB.*仍可上传/);
+  const fits = () => panel.evaluate(el => [el, el.closest(".preferences-content"), document.documentElement]
+    .every(node => node.scrollWidth <= node.clientWidth));
+  assert.ok(await fits());
+  await shot("agent-upload-usage");
+  if (page.viewportSize().width === 390) {
+    await page.setViewportSize({ width: 320, height: 760 });
+    assert.ok(await fits());
+  }
+  control.before = async ({ route, path }) => {
+    if (path !== "/api/upload-usage") return;
+    await route.fulfill({ status: 503, json: { error: "private database details" } });
+    return true;
+  };
+  await action(panel, "刷新统计").click();
+  await panel.getByRole("alert").waitFor();
+  assert.equal(await totals.count(), 0);
+  assert.ok(!(await panel.innerText()).includes("private database details"));
+  control.before = null;
+  await db.prepare("UPDATE agent_operations SET upload_confirmed_at=1").run();
+  await action(panel, "重试").click();
+  await totals.waitFor();
+  assert.equal(await totals.innerText(), "0 张 · 0 B");
+  assert.equal(await rows.getByRole("status").count(), 0);
+  assert.deepEqual(usageRequests().map(req => req.method), ["GET", "GET", "GET"]);
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  if (page.viewportSize().width === 320) await page.locator('[data-route="uploads"]:focus').waitFor();
 });
 
 test("summary and library tabs fit narrow screens and the calendar breakpoint", { timeout: 60000 }, async t => {
