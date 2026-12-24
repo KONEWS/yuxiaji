@@ -556,6 +556,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .toast::before { content: "✦"; position: absolute; left: 13px; top: 50%; color: var(--primary); transform: translateY(-50%); }
 .mobile-nav { display: none; }
 .mobile-view-tabs { display: none; }
+/* The two mobile tabs share the row equally. Size their highlight from the
+   current container, so a resize never interpolates from the previous width. */
+.theme-yuehua .mobile-view-tabs.yuehua-sliding::before {
+  width: calc(50% - 7px); /* 5px inset and half of the 4px gap */
+  transform: translate3d(5px, 5px, 0);
+  transition-property: transform, opacity;
+}
+.theme-yuehua .mobile-view-tabs.yuehua-sliding:has(> button:last-child.active)::before {
+  transform: translate3d(calc(100% + 9px), 5px, 0);
+}
 
 .device-library { min-width: 0; }
 .device-filter-bar { min-height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--line); }
@@ -777,7 +787,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  /* Any positive duration activates the default transition-property: all.
+     Keep grid order, widths and flex sizing synchronous across breakpoints. */
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+  }
 }
 
 @media (max-width: 680px) {

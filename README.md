@@ -156,7 +156,7 @@ npm run deploy:built
 
 ### 本地浏览器回归
 
-先执行 `npm test` 生成已测试的 Worker 与静态文件。在本机准备 Playwright 和对应 Chromium，将 `PLAYWRIGHT_PATH` 指向 Playwright 的 Node 包目录（已能直接加载 `playwright` 时可省略），再运行 `npm run test:browser`。本机已安装 Chrome 或 Edge 时，可以将 `REVIEW_BROWSER` 设为 `chrome` 或 `msedge`。省略时使用 Playwright 默认 Chromium。`REVIEW_SHOTS` 可指定测试截图目录。此组独立测试以 1440×980 和 390×844 视口为主，另检查 320 至 1440 像素之间的布局断点。测试仅访问本地构建和模拟数据。每例重新创建会话、D1、R2 和浏览器上下文，拦截出站请求，不需要生产凭据。常规 CI 无需安装浏览器。
+`npm ci` 安装锁定版本的 Playwright。先执行 `npm test` 生成已测试的 Worker 与静态文件，用 `npx playwright install --only-shell chromium` 准备浏览器，再运行 `npm run test:browser`。Linux 可在安装浏览器时加 `--with-deps`。本机已安装 Chrome 或 Edge 时，可以将 `REVIEW_BROWSER` 设为 `chrome` 或 `msedge`。省略时使用 Playwright 默认 Chromium。`REVIEW_SHOTS` 可指定测试截图目录。此组独立测试以 1440×980 和 390×844 视口为主，另检查 320 至 1440 像素之间的布局断点。测试仅访问本地构建和模拟数据。每例重新创建会话、D1、R2 和浏览器上下文，拦截出站请求，不需要生产凭据。PR 和 master 检查都在同一份构建上运行浏览器回归，失败时阻止发布。
 
 ### 部署配置
 

@@ -1,4 +1,4 @@
-// Local only. Give each test a new browser profile, D1, R2 and simulated session.
+// Local and CI. Give each test a new browser profile, D1, R2 and simulated session.
 import assert from "node:assert/strict";
 import { createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -100,7 +100,7 @@ async function fixture(t, width, count) {
     const output = process.env.REVIEW_SHOTS;
     if (!output) return;
     mkdirSync(output, { recursive: true });
-    await page.screenshot({ path: join(output, name + "-" + width + ".png"), animations: "disabled" });
+    await page.screenshot({ path: join(output, name + "-" + page.viewportSize().width + ".png"), animations: "disabled" });
   };
   return { db, worker, page, writes, requests, control, shot };
 }
@@ -153,22 +153,43 @@ screens("autofilled search keeps its rounded shell and cache help has breathing 
 });
 
 test("summary and library tabs fit narrow screens and the calendar breakpoint", { timeout: 60000 }, async t => {
-  const { page } = await fixture(t, 1440, 4);
+  const { page, shot } = await fixture(t, 1440, 4);
   await openLibrary(page);
-  for (const width of [320, 390, 680, 681, 900, 901, 1024, 1440]) {
+  // Exercise both directions without pausing for unrelated animations.
+  const check = async width => {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const fits = await page.locator(".unified-library-tabs").evaluate(tabs => {
       const summary = document.querySelector(".collection-summary");
       const box = tabs.getBoundingClientRect();
       const buttons = Array.from(tabs.querySelectorAll("button"));
-      return document.documentElement.scrollWidth <= innerWidth && parseFloat(getComputedStyle(summary).paddingTop) >= 12
+      const nav = document.querySelector(".mobile-view-tabs");
+      return document.documentElement.scrollWidth <= innerWidth && nav.scrollWidth <= nav.clientWidth
+        && parseFloat(getComputedStyle(summary).paddingTop) >= 12
         && buttons.length === 6 && buttons.every(button => {
           const r = button.getBoundingClientRect();
           return r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom && r.top >= box.top;
         });
     });
     assert.ok(fits, "Overflow or clipped shortcuts at " + width + "px");
+    if (width === 901) {
+      assert.ok(await page.evaluate(() =>
+        document.querySelector(".library-panel").getBoundingClientRect().right <=
+        document.querySelector(".schedule-panel").getBoundingClientRect().left
+      ), "calendar must occupy the right column at 901px");
+    }
+  };
+  for (const width of [320, 390, 680, 681, 900, 901, 1024, 1440]) await check(width);
+  for (const reducedMotion of ["reduce", "no-preference"]) {
+    await page.emulateMedia({ reducedMotion });
+    for (let round = 0; round < 4; round++) {
+      for (const width of [1440, 320, 900, 901, 900, 320]) await check(width);
+    }
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const width of [320, 901]) {
+    await check(width);
+    await shot("resize");
   }
 });
 

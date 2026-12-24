@@ -198,7 +198,7 @@ npm run test:browser
 
 `npm test` 自带构建，依次运行 `package.json` 列出的所有测试。默认构建超时 180 秒，产物位于 `dist/client` 与 `dist/server`，成功后生成 `dist/verified-release.json`。
 
-`npm run test:browser` 需要本地 Playwright 和对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。浏览器回归通过 Chromium 的 `:autofill` 伪类复现搜索框的自动填充底色，不保存登录凭据。另检查缓存预取说明与统计卡片间距、首页统计卡片内边距、选中合集后的画廊分页间距与翻页操作，以及 320 至 1440 像素下的收藏筛选按钮。首页概览使用 `.collection-summary`，选中合集的统计使用 `.collection-stats`，保持两者布局独立。
+`npm run test:browser` 已进入 PR 与 master 验证，使用锁定的 Playwright 和 Chromium。本地执行 `npx playwright install --only-shell chromium` 安装对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。浏览器回归通过 Chromium 的 `:autofill` 伪类复现搜索框的自动填充底色，不保存登录凭据。另检查缓存预取说明与统计卡片间距、首页统计卡片内边距、选中合集后的画廊分页间距与翻页操作，以及 320 至 1440 像素下的收藏筛选按钮。首页概览使用 `.collection-summary`，选中合集的统计使用 `.collection-stats`，保持两者布局独立。
 
 `npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 
