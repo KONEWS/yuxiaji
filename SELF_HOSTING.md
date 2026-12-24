@@ -80,6 +80,8 @@ path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 
 
 网站的首次响应和幂等重放均省略 `objectKey` 与 `asset.objectKey`。使用 `thumbnailUrl` 访问展示图，不拼接 R2 路径。独立上传的 `assetId` 为正整数。关联已有画廊时，复用外链、复用或原位修复备份图及浏览器 UUID 图可能返回 `assetId: null`。此时按 [Skill 回执核验规则](README.md#画廊上传与网盘归档) 逐项回读 `galleryImage`，保留原有图片编号。历史回执损坏时返回 409 和 `invalid_upload_receipt`，不得自动重传。
 
+附图回执的完整 JSON 超过 20 万字符时，首次响应和同键重放都省略可回读的 `images` 列表，保留本张图片的 `galleryImage`、上传结果及重复提示。需要整组图片时，用 `GET /api/agent/gallery?id=…` 读取 `gallery.images`。
+
 请求超时先查询 `GET /api/agent/operations?idempotencyKey=…`。重试要复用同一幂等键、业务字段和两张图的确切字节。原图摘要、展示图、预览图任一改变都会影响请求摘要。遇到 409 时核对操作状态与目标条目，不换键盲重试。新上传的展示图带 R2 自定义元数据 `wallPreview=provided`，复制或迁移对象时应保留此标记，以便预览缺失时直接回退展示图。
 
 ### 其他 Agent 接口

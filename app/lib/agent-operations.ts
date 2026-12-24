@@ -26,6 +26,7 @@ type OperationResponse = {
 export type AgentOperationReservation = ReservedOperation | OperationResponse;
 const STALE_AFTER_MS = 10 * 60 * 1000;
 const RETRY_AFTER_SECONDS = 5;
+const MAX_RECEIPT_LENGTH = 200_000;
 
 function responseHeaders(replayed = false) {
   const headers = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -155,16 +156,25 @@ type FinishOptions = {
   retrySafe?: boolean;
   reconcileUncertain?: boolean;
   newUpload?: { displayBytes: number; previewBytes: number };
+  omitGalleryImagesOnOverflow?: boolean;
 };
 
 /** Call retrySafe only when no persistent mutation has been attempted. */
 export async function finishAgentOperation(id: number, statusCode: number, payload: unknown, options: FinishOptions = {}) {
   const retrySafe = options.retrySafe === true && statusCode >= 500;
-  const response = retrySafe && payload && typeof payload === "object" ? { ...payload, retryable: true, retryAfterSeconds: RETRY_AFTER_SECONDS } : payload;
+  let response = retrySafe && payload && typeof payload === "object" ? { ...payload, retryable: true, retryAfterSeconds: RETRY_AFTER_SECONDS } : payload;
   let responseJson = JSON.stringify(response);
-  if (responseJson.length > 200000) {
+  if (responseJson.length > MAX_RECEIPT_LENGTH && options.omitGalleryImagesOnOverflow &&
+      response && typeof response === "object" && "images" in response) {
+    // Legacy addresses can make the full list exceed the receipt limit.
+    // Keep galleryImage and the original upload outcome for replay and usage.
+    response = { ...response, images: undefined };
+    responseJson = JSON.stringify(response);
+  }
+  if (responseJson.length > MAX_RECEIPT_LENGTH) {
     // Truncation creates invalid JSON and may make a committed write look retryable.
-    responseJson = JSON.stringify({ error: "操作回执过大，请读取目标资源核对结果", code: "operation_receipt_too_large", retryable: false });
+    response = { error: "操作回执过大，请读取目标资源核对结果", code: "operation_receipt_too_large", retryable: false };
+    responseJson = JSON.stringify(response);
     statusCode = 409;
   }
   const pending = eq(agentOperations.statusCode, 102);
@@ -183,6 +193,7 @@ export async function finishAgentOperation(id: number, statusCode: number, paylo
       ...(retrySafe ? { startedAt: new Date() } : {}),
     })
     .where(and(eq(agentOperations.id, id), recoverable));
+  return { status: statusCode, body: response };
 }
 
 /** Read-only, scoped to this user AND agent; never exposes stored request bodies. */

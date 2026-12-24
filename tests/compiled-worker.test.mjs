@@ -230,6 +230,66 @@ test("compiled Worker accepts both agents' prepared uploads without Images and k
   assert.deepEqual(usage, { n: 4, d: 4 * display.length, p: 4 * preview.length });
 });
 
+test("oversized gallery receipts omit only the image list, replay identically and count the new pair once", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, worker, owner, nova } = fixture;
+  const read = await browserApi(fixture);
+  const legacy = "https://example.invalid/" + "a".repeat(3500);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(92,?,'visual','Long URLs',?,1)")
+    .bind(owner, legacy + "1").run();
+  await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<59)
+    INSERT INTO user_subject_images(user_key,subject_id,thumbnail,sort_order,is_cover,created_at,updated_at)
+    SELECT ?,92,? || i,i-1,i=1,1,1 FROM n`).bind(owner, legacy).run();
+  const hash = "b".repeat(64);
+  const upload = key => post(worker, nova, key, 92, hash);
+  const first = await upload("large-gallery");
+  assert.equal(first.status, 201);
+  const replay = await upload("large-gallery");
+  assert.equal(replay.status, first.status);
+  assert.equal(replay.replay, "true");
+  assert.deepEqual(replay.body, first.body);
+  assert.equal(Object.hasOwn(first.body, "images"), false);
+  assert.equal(first.body.ok, true);
+  assert.equal(first.body.agent, "nova");
+  assert.equal(first.body.source, "openclaw");
+  assert.equal(first.body.uploadMode, "prepared-v1");
+  assert.equal(first.body.galleryId, 92);
+  assert.equal(first.body.imageHash, hash);
+  assert.equal(first.body.asset.imageHash, hash);
+  assert.equal(first.body.galleryImage.subjectId, 92);
+  assert.equal(first.body.galleryImage.imageHash, hash);
+  assert.equal(first.body.galleryImage.thumbnail, first.body.thumbnailUrl);
+  const key = uploadedPairKey(owner, first.body);
+  const receipt = await db.prepare("SELECT status_code,response_json,upload_display_bytes,upload_preview_bytes FROM agent_operations").first();
+  assert.equal(receipt.status_code, 201);
+  assert.deepEqual(JSON.parse(receipt.response_json), first.body);
+  assert.ok(!receipt.response_json.includes(key));
+  assert.equal(receipt.upload_display_bytes, display.length);
+  assert.equal(receipt.upload_preview_bytes, preview.length);
+
+  const duplicate = await upload("same-original");
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.body.skipped, true);
+  assert.equal(duplicate.body.warnings[0].code, "duplicate_file");
+  assert.equal(Object.hasOwn(duplicate.body, "images"), false);
+  assert.deepEqual(duplicate.body.galleryImage, first.body.galleryImage);
+  assert.deepEqual(await upload("same-original"), { ...duplicate, replay: "true" });
+  const detail = await worker.dispatchFetch("http://localhost/api/agent/gallery?id=92", {
+    headers: { authorization: "Bearer " + nova },
+  });
+  assert.equal(detail.status, 200);
+  const { gallery } = await detail.json();
+  assert.equal(gallery.images.length, 60);
+  assert.ok(JSON.stringify(gallery.images).length > 200_000);
+  assert.ok(gallery.images.slice(0, 59).every((image, i) => image.thumbnail === legacy + (i + 1) && image.isCover === (i === 0)));
+  assert.deepEqual(gallery.images[59], first.body.galleryImage);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  assert.equal((await bucket.list()).objects.length, 2);
+  assert.deepEqual(Buffer.from(await (await bucket.get(key)).arrayBuffer()), display);
+  assert.deepEqual(Buffer.from(await (await bucket.get(key + ".wall-v1.webp")).arrayBuffer()), preview);
+  assert.deepEqual((await read("/api/upload-usage")).body.total, { count: 1, bytes: display.length + preview.length });
+});
+
 test("monthly upload usage is admin-only, owner-scoped, private and never blocks a threshold crossing", async t => {
   const codex = randomUUID();
   const fixture = await isolatedWorker(t, { YUEXIAJI_CODEX_TOKEN: codex });

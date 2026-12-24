@@ -119,10 +119,12 @@ export async function POST(request: Request) {
     return agentJson(payload, problem.status);
   }
   try {
-    await finishAgentOperation(operation.id, outcome.status, outcome.body, { newUpload: outcome.newUpload });
+    const receipt = await finishAgentOperation(operation.id, outcome.status, outcome.body, {
+      newUpload: outcome.newUpload, omitGalleryImagesOnOverflow: true,
+    });
+    return agentJson(receipt.body, receipt.status);
   } catch {
     // Persistence may already have succeeded. Keep the original lock intact.
     return agentJson({ error: "上传回执未确认，请先查询操作记录", retryable: false }, 500);
   }
-  return agentJson(outcome.body, outcome.status);
 }
