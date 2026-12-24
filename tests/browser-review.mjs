@@ -1011,3 +1011,35 @@ screens("integration credentials stay in their own form and account requests", a
   assert.equal(requests.some(r => r.path === "/api/bangumi/account/sync"), false);
   assert.equal(writes.length, 0);
 });
+
+screens("calendar and collection dialogs trap Tab, handle Escape and return focus", async ({ page, shot, writes }) => {
+  await openLibrary(page);
+  const mobile = page.viewportSize().width <= 680;
+  for (const [trigger, selector] of [
+    [mobile ? page.locator(".mobile-nav button").filter({ hasText: "日历" }) : page.locator(".schedule-title button"), ".calendar-modal"],
+    [page.locator(".new-collection:visible").first(), ".collection-modal"],
+    [page.locator(".collection-menu-button:visible").first(), ".collection-manager-modal"],
+    [page.locator(".tag-manage-trigger:visible").first(), ".tag-manager-modal"],
+  ]) {
+    await trigger.focus();
+    await trigger.press("Enter");
+    const dialog = page.locator(selector);
+    await dialog.waitFor();
+    await page.waitForFunction(css => document.activeElement === document.querySelector(css), selector);
+    const edge = () => dialog.evaluate(el => {
+      const items = [...el.querySelectorAll("button,input,textarea,select,a[href],[tabindex]")]
+        .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length > 0
+          && !node.closest("[inert],[hidden]") && getComputedStyle(node).visibility !== "hidden");
+      return { first: items[0] === document.activeElement, last: items.at(-1) === document.activeElement };
+    });
+    await page.keyboard.press("Shift+Tab");
+    assert.ok((await edge()).last, selector);
+    await page.keyboard.press("Tab");
+    assert.ok((await edge()).first, selector);
+    if (selector === ".calendar-modal") await shot("calendar-keyboard");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(el => document.activeElement === el, await trigger.elementHandle());
+  }
+  assert.deepEqual(writes, []);
+});

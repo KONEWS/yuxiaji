@@ -1,5 +1,7 @@
 "use client";
 
+import { useDialogBehavior } from "../use-dialog-behavior";
+
 import { ActionButton, DialogActions, DialogHeading } from "../ui";
 import { useRef, useState } from "react";
 import type { SubtypeLabels, SubtypeMedia } from "../../../lib/constants";
@@ -22,6 +24,9 @@ export function SubtypeModal({
   const [draft, setDraft] = useState(labels);
   const [newName, setNewName] = useState("");
   const dragIndex = useRef<number | null>(null);
+  const { dialogRef, requestClose } = useDialogBehavior({
+    close, dirty: Boolean(newName.trim()) || JSON.stringify(labels) !== JSON.stringify(draft),
+  });
   const ids = Object.keys(draft);
   const move = (targetIndex: number) => {
     const from = dragIndex.current;
@@ -53,11 +58,11 @@ export function SubtypeModal({
     <div
       className="overlay"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
-      <section className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <DialogHeading eyebrow={name} title={"管理" + name + category} id={titleId} onClose={close} />
+      <section ref={dialogRef} tabIndex={-1} className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <DialogHeading eyebrow={name} title={"管理" + name + category} id={titleId} onClose={requestClose} />
         <p className="manager-hint">
           拖动排序、修改名称或删除{isGallery ? "子类型" : "视频子分类"}；“其他”作为默认兜底分类保留。
         </p>
@@ -110,7 +115,7 @@ export function SubtypeModal({
           </button>
         </div>
         <DialogActions>
-          <ActionButton onClick={close}>取消</ActionButton>
+          <ActionButton onClick={requestClose}>取消</ActionButton>
           <ActionButton variant="primary" onClick={() => save(draft)}>
             保存修改
           </ActionButton>
@@ -131,14 +136,17 @@ export function CollectionModal({
   close: () => void;
   submit: () => void;
 }) {
+  const { dialogRef, requestClose } = useDialogBehavior({ close });
   return (
     <div
       className="overlay"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card collection-modal"
         role="dialog"
         aria-modal="true"
@@ -148,13 +156,12 @@ export function CollectionModal({
           eyebrow="自由整理收藏"
           title="新建合集"
           id="collection-title"
-          onClose={close}
+          onClose={requestClose}
           closeLabel="关闭"
         />
         <label>
           合集名称
           <input
-            autoFocus
             value={name}
             onChange={(event) => setName(event.target.value)}
             onKeyDown={(event) => {
@@ -165,7 +172,7 @@ export function CollectionModal({
         </label>
         <p>合集可以混合动画、游戏、书与音乐，之后可在收藏库里单独筛选。</p>
         <DialogActions>
-          <ActionButton onClick={close}>取消</ActionButton>
+          <ActionButton onClick={requestClose}>取消</ActionButton>
           <ActionButton variant="primary" onClick={submit}>
             创建合集
           </ActionButton>
@@ -185,6 +192,7 @@ export function CollectionManagerModal({
   save: (collections: string[]) => void;
 }) {
   const [draft, setDraft] = useState(() => [...collections]);
+  const { dialogRef, requestClose } = useDialogBehavior({ close, dirty: JSON.stringify(collections) !== JSON.stringify(draft) });
   const dragIndex = useRef<number | null>(null);
   const move = (targetIndex: number) => {
     const from = dragIndex.current;
@@ -201,10 +209,12 @@ export function CollectionManagerModal({
     <div
       className="overlay"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card subcategory-modal collection-manager-modal"
         role="dialog"
         aria-modal="true"
@@ -214,7 +224,7 @@ export function CollectionManagerModal({
           eyebrow="收藏库"
           title="管理合集"
           id="collection-manager-title"
-          onClose={close}
+          onClose={requestClose}
           closeLabel="关闭"
         />
         <p className="manager-hint">拖动调整合集顺序，使用删除按钮移除合集。合集中的作品会回到全部媒体。</p>
@@ -252,7 +262,7 @@ export function CollectionManagerModal({
           )}
         </div>
         <DialogActions>
-          <ActionButton onClick={close}>取消</ActionButton>
+          <ActionButton onClick={requestClose}>取消</ActionButton>
           <ActionButton variant="primary" onClick={() => save(draft)}>
             保存修改
           </ActionButton>

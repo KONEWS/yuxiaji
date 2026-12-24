@@ -1,5 +1,7 @@
 "use client";
 
+import { useDialogBehavior } from "../use-dialog-behavior";
+
 import { DialogHeading, SegmentedControl } from "../ui";
 import { calendarEntries } from "../../../lib/calendar-tracking";
 import { useMemo, useState } from "react";
@@ -115,6 +117,7 @@ export function CalendarModal({
   const [syncProgress, setSyncProgress] = useState(0);
   const [customOpen, setCustomOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState<CustomAiringDraft>(emptyCustomAiring);
+  const { dialogRef, requestClose } = useDialogBehavior({ close, busy: sourceBusy === "custom" });
   const activeSchedules = source === "all" ? airingSchedules : sourceSchedules;
   async function loadSource(nextSource: string) {
     if (nextSource === "all") return;
@@ -265,16 +268,16 @@ export function CalendarModal({
     <div
       className="overlay calendar-overlay"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
-      <section className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-title">
+      <section ref={dialogRef} tabIndex={-1} className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-title">
         <DialogHeading
           className="calendar-header"
           eyebrow={`${year} · ${seasonNames[season] || season}`}
           title="本季放送日历"
           id="calendar-title"
-          onClose={close}
+          onClose={requestClose}
         />
         <div className="calendar-toolbar">
           <SegmentedControl<CalendarDay>
