@@ -6,7 +6,9 @@ import { ActionButton, DialogActions, DialogHeading } from "../ui";
 import { useEffect, useRef, useState } from "react";
 import { checkTagAliasChange } from "../../../lib/client/media";
 import { ClientApiError } from "../../../lib/client/http";
+import { changeTagAliases, MAX_TAG_ALIASES } from "../../../lib/tag-aliases";
 import type { TagEntry, TagPreferences } from "../../../lib/tracker-types";
+import type { MediaLibraryProps } from "../library/library-props";
 
 export function TagManagerModal({
   entries,
@@ -14,12 +16,14 @@ export function TagManagerModal({
   setActiveTags,
   close,
   setPreferences,
+  aliases,
 }: {
   entries: TagEntry[];
   activeTags: string[];
   setActiveTags: React.Dispatch<React.SetStateAction<string[]>>;
   close: () => void;
   setPreferences: React.Dispatch<React.SetStateAction<TagPreferences>>;
+  aliases: MediaLibraryProps["aliasControls"];
 }) {
   const [query, setQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
@@ -51,24 +55,14 @@ export function TagManagerModal({
       if (key === "hidden" && !enabled) next.pinned = next.pinned.filter((tag) => !entry.rawTags.includes(tag));
       return next;
     });
-  async function checkChange(source: TagEntry, label: string, revision?: string) {
-    if (!label || source.label === label || tagRequest.current) return;
+  async function runAliasRequest(run: (signal: AbortSignal, save: NonNullable<typeof aliases.save>) => Promise<void>) {
+    if (!aliases.save || tagRequest.current) return;
     const controller = new AbortController();
     tagRequest.current = controller;
     setChecking(true);
     setTagError("");
     try {
-      const result = await checkTagAliasChange({ rawTags: source.rawTags, label, revision }, controller.signal);
-      if (controller.signal.aborted) return;
-      if (!revision) {
-        setPreview({ source, label, ...result });
-        return;
-      }
-      applyAlias(source, label);
-      setPreview(null);
-      setEditing(null);
-      setDraftName("");
-      setMergeSource(null);
+      await run(controller.signal, aliases.save);
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof ClientApiError && error.status === 409) setPreview(null);
@@ -78,17 +72,26 @@ export function TagManagerModal({
       if (!controller.signal.aborted) setChecking(false);
     }
   }
-  const applyAlias = (entry: TagEntry, label: string) => {
-    setPreferences((current) => {
-      const aliases = { ...current.aliases };
-      entry.rawTags.forEach((tag) => {
-        if (tag === label) delete aliases[tag];
-        else aliases[tag] = label;
-      });
-      return { ...current, aliases };
+  function checkChange(source: TagEntry, label: string, revision?: string) {
+    if (!label || source.label === label) return;
+    return runAliasRequest(async (signal, save) => {
+      const next = changeTagAliases(aliases.values, source.rawTags, label);
+      if (Object.keys(next).length > MAX_TAG_ALIASES) throw new Error(`最多保存 ${MAX_TAG_ALIASES} 个标签别名，请先移除部分别名。`);
+      const result = await checkTagAliasChange({ rawTags: source.rawTags, label, revision }, signal);
+      if (signal.aborted) return;
+      if (!revision) {
+        setPreview({ source, label, ...result });
+        return;
+      }
+      await save(next, signal);
+      if (signal.aborted) return;
+      setActiveTags((current) => [...new Set(current.map((tag) => (tag === source.label ? label : tag)))]);
+      setPreview(null);
+      setEditing(null);
+      setDraftName("");
+      setMergeSource(null);
     });
-    setActiveTags((current) => [...new Set(current.map((tag) => (tag === entry.label ? label : tag)))]);
-  };
+  }
   const mergeInto = (entry: TagEntry) => {
     if (!mergeSource || mergeSource === entry.label) {
       setMergeSource(mergeSource === entry.label ? null : entry.label);
@@ -156,7 +159,19 @@ export function TagManagerModal({
             </button>
           </div>
         </div>
-        <p className="manager-hint">重命名和合并会更新此浏览器的标签显示。置顶和隐藏会自动保存。</p>
+        <p className="manager-hint">重命名和合并只改显示名称，别名随账号同步和备份。置顶和隐藏仅保存在本机。</p>
+        {aliases.invalidLocal ? (
+          <p className="manager-hint" role="alert">本机别名格式有误或超过 {MAX_TAG_ALIASES} 个，原记录已保留，暂不能同步。</p>
+        ) : !aliases.save ? (
+          <p className="manager-hint">收藏和偏好核对完成后才能保存别名。</p>
+        ) : aliases.localOnly && (
+          <div className="tag-alias-preview">
+            <span>本机有 {Object.keys(aliases.values).length} 个旧别名。保存后，其他设备也会显示这些名称。</span>
+            <ActionButton disabled={checking || Boolean(preview)} onClick={() => void runAliasRequest((signal, save) => save(aliases.values, signal))}>
+              保存到账号
+            </ActionButton>
+          </div>
+        )}
         {mergeSource && !preview && (
           <div className="tag-merge-banner">
             已选择「{mergeSource}」作为合并来源，请选择目标标签。
@@ -172,20 +187,21 @@ export function TagManagerModal({
         )}
         {checking && (
           <p className="manager-hint" role="status">
-            正在核对收藏…
+            正在核对标签…
           </p>
         )}
         {preview && (
           <div className="tag-alias-preview">
             <span>
               「{preview.source.label}」→「{preview.label}」，影响 {preview.count} 条收藏。
+              {aliases.localOnly && "确认时会一并保存本机的其他旧别名。"}
             </span>
             <ActionButton disabled={checking} onClick={() => setPreview(null)}>
               取消
             </ActionButton>
             <ActionButton
               variant="primary"
-              disabled={checking}
+              disabled={checking || !aliases.save}
               onClick={() => void checkChange(preview.source, preview.label, preview.revision)}
             >
               确认更新
@@ -247,7 +263,7 @@ export function TagManagerModal({
                         />
                         <button
                           type="button"
-                          disabled={!draftName.trim() || draftName.trim() === entry.label}
+                          disabled={!aliases.save || !draftName.trim() || draftName.trim() === entry.label}
                           onClick={() => void checkChange(entry, draftName.trim())}
                         >
                           预览
@@ -267,6 +283,7 @@ export function TagManagerModal({
                         </button>
                         <button
                           type="button"
+                          disabled={!aliases.save}
                           onClick={() => {
                             setEditing(entry.label);
                             setDraftName(entry.label);
@@ -274,7 +291,7 @@ export function TagManagerModal({
                         >
                           重命名
                         </button>
-                        <button type="button" onClick={() => mergeInto(entry)}>
+                        <button type="button" disabled={!aliases.save} onClick={() => mergeInto(entry)}>
                           {mergeSource && mergeSource !== entry.label ? "合并到此处" : "合并"}
                         </button>
                       </>

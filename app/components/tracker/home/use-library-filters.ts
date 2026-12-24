@@ -10,7 +10,7 @@ export type LibraryFilters = ReturnType<typeof useLibraryFilters>;
 export function useLibraryFilters({ anime, devices, preferences }: LibraryData) {
   const navigation = useLibraryNavigation();
   const { search, activeView, setListQuery } = navigation;
-  const mediaResults = useMediaFilters(anime, navigation);
+  const mediaResults = useMediaFilters(anime, navigation, preferences);
   const deviceResults = useDeviceFilters(devices, preferences, navigation);
   const byNumber = activeView === "acg" ? mediaResults.byNumber : deviceResults.byNumber;
   const matchedNumber = byNumber && search.id !== undefined ? collectionNumber(search.id, activeView) : "";

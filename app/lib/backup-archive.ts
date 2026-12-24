@@ -10,7 +10,7 @@ export { type ArchiveKind, type ArchiveSummary, type BackupSettings, type Backup
 export { parseArchiveManifest, startArchiveUpload, readLimitedBody, uploadArchiveAsset, finishArchiveUpload } from "./backup/archive-assets";
 export { prepareNetdiskZip, readNetdiskZipBlock, downloadBackupArchive } from "./backup/archive-downloads";
 
-type RestoreProgress = { _etag?: string; archiveId: string; preRestoreBackupId: string; fingerprint: string; processed: number; urls: Record<string, string>; backgroundVersion?: number; status: "preparing" | "committing" | "complete" };
+type RestoreProgress = { _etag?: string; archiveId: string; preRestoreBackupId: string; fingerprint: string; processed: number; urls: Record<string, string>; backgroundVersion?: number; restored?: SiteBackup["counts"]; status: "preparing" | "committing" | "complete" };
 
 export async function createBackupArchive(env: BackupEnv, user: string, kind: ArchiveKind = "manual", id?: string): Promise<ArchiveSummary> {
   const archiveId = id ?? Date.now() + "-" + crypto.randomUUID();
@@ -71,7 +71,7 @@ export async function previewArchiveRestore(env: BackupEnv, user: string, id: st
   const current = await exportSiteBackup(env.DB, user);
   return { preview: { current: current.counts, incoming: record.manifest.data.counts }, expectedFingerprint: await siteBackupFingerprint(current) };
 }
-export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string, string>, backgroundVersion?: number): SiteBackup {
+export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string, string>, backgroundVersion?: number, previous?: SiteBackup): SiteBackup {
   function visit(value: unknown): unknown {
     if (typeof value === "string") {
       if (Object.hasOwn(urls, value)) return urls[value];
@@ -84,12 +84,13 @@ export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string,
       }).join("");
     }
     if (Array.isArray(value)) return value.map(visit);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item)]));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+      [key, value === data.tables.user_state[0] && key === "tag_aliases_json" ? item : visit(item)]));
     return value;
   }
   const restored = visit(data) as SiteBackup;
   if (backgroundVersion !== undefined) for (const row of restored.tables.user_state) row.background_version = backgroundVersion;
-  return parseSiteBackup(restored, true);
+  return parseSiteBackup(restored, true, previous);
 }
 async function saveRestoreProgress(env: BackupEnv, key: string, progress: RestoreProgress) {
   await env.assertBackupLease?.();
@@ -116,11 +117,12 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
   const progressKey = await root(user) + "restores/" + preRestoreBackupId + ".json";
   let progress = await readJson<RestoreProgress>(env.BUCKET, progressKey);
   if (progress && (progress.archiveId !== id || progress.fingerprint !== fingerprint)) throw new SiteBackupError("恢复任务不匹配");
-  if (progress?.status === "complete") return { preRestoreBackupId, restored: record.manifest.data.counts };
+  if (progress?.status === "complete") return { preRestoreBackupId, restored: progress.restored ?? record.manifest.data.counts };
   if (progress?.status === "committing") {
-    const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
+    const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion, safety.manifest.data);
     applied.sequences = restoredSequences(applied, safety.manifest.data);
     if (await siteBackupFingerprint(applied) === currentHash) {
+      progress.restored = applied.counts;
       progress.status = "complete"; await saveRestoreProgress(env, progressKey, progress).catch(() => null);
       return { preRestoreBackupId, restored: applied.counts };
     }
@@ -162,7 +164,7 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
   }
   await saveRestoreProgress(env, progressKey, progress);
   if (progress.processed < assets.length) return { needsMore: true, preRestoreBackupId, processedAssets: progress.processed, totalAssets: assets.length };
-  const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
+  const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion, safety.manifest.data);
   const originalHashes = record.manifest.coverHashes ?? await backupCoverHashes(env.DB, user, record.manifest.data);
   const restoredHashes = originalHashes.flatMap(({ image, sourceHash }) => progress.urls[image] ? [{ image: progress.urls[image], sourceHash }] : []);
   progress.status = "committing"; await saveRestoreProgress(env, progressKey, progress);
@@ -171,6 +173,9 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
     if (error instanceof SiteBackupError && error.rolledBack) { progress.status = "preparing"; await saveRestoreProgress(env, progressKey, progress).catch(() => null); }
     throw error;
   }
+  // Restoring an old archive without settings may still create one row to
+  // preserve account aliases. Replays must report the same applied counts.
+  progress.restored = applied.counts;
   progress.status = "complete";
   // A lost R2 acknowledgement must not turn an already committed restore into a reported rollback.
   await saveRestoreProgress(env, progressKey, progress).catch(() => null);

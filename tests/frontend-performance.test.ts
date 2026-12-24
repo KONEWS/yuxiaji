@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CacheWriteQueue } from "../app/lib/client-cache.ts";
+import { CacheWriteQueue, discardClientCache, flushClientCache, queueClientCache } from "../app/lib/client-cache.ts";
+import { changeTagAliases } from "../app/lib/tag-aliases.ts";
+import { normalizeTagPreferences, tagDisplayName } from "../app/lib/constants.ts";
 import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 import { collectionNumber, collectionQuery, collectionResults } from "../app/lib/collection-number.ts";
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
@@ -61,6 +63,36 @@ test("a cache serialization error leaves later snapshots usable", () => {
   queue.enqueue("valid", 42);
   queue.flush();
   assert.deepEqual(writes, ["42"]);
+});
+
+test("prototype-like tag labels are plain strings throughout normalization, merging and removal", () => {
+  const raw = ["__proto__", "prototype", "constructor", "toString", "hasOwnProperty"];
+  const original = normalizeTagPreferences({ pinned: raw, hidden: raw });
+  for (const tag of raw) assert.equal(tagDisplayName(tag, original), tag);
+  const aliases = changeTagAliases(original.aliases, raw, "合并");
+  const saved = normalizeTagPreferences(JSON.parse(JSON.stringify({ ...original, aliases })));
+  assert.deepEqual(saved, { pinned: raw, hidden: raw, aliases });
+  assert.equal(Object.getPrototypeOf(aliases), Object.prototype);
+  assert.equal(Object.keys(original.aliases).length, 0);
+  assert.deepEqual(countTags([entry(1, { tags: raw })], saved), [
+    { label: "合并", count: 1, pinned: true, hidden: true, rawTags: raw },
+  ]);
+  const removed = changeTagAliases(aliases, ["__proto__"], "__proto__");
+  assert.equal(Object.hasOwn(removed, "__proto__"), false);
+  assert.equal(tagDisplayName("__proto__", { ...saved, aliases: removed }), "__proto__");
+});
+
+test("logging out discards pending local tag settings before pagehide flushes", t => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const writes: string[] = [];
+  globals.window = { localStorage: { setItem: (key: string) => writes.push(key) } };
+  t.after(() => { discardClientCache(); delete globals.window; });
+  queueClientCache("old-session", {});
+  discardClientCache();
+  flushClientCache();
+  queueClientCache("new-session", {});
+  flushClientCache();
+  assert.deepEqual(writes, ["new-session"]);
 });
 
 test("collection pages cover every result once and never mount more than 60", () => {
@@ -639,6 +671,19 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
   });
 
   service.mock.mockImplementation(async () => Response.json(versions));
+  await t.test("preferences without valid alias metadata require a fresh read even if the cache version matches", async () => {
+    const valid = { tagAliases: {}, tagAliasesRevision: "d".repeat(64) };
+    let reads = 0;
+    for (const data of [{}, { ...valid, tagAliases: [] }, { ...valid, tagAliasesRevision: "" }, valid]) {
+      records.set("preferences", { scope: versions.scope, version: versions.preferences, data });
+      const cache = new LibraryCache(new AbortController().signal);
+      const received: unknown[] = [];
+      await cache.load("preferences", async () => { reads++; return valid; }, snapshot => received.push(snapshot));
+      assert.deepEqual(received, [valid]);
+    }
+    assert.equal(reads, 3);
+    records.delete("preferences");
+  });
   await t.test("a prepared read is shared once, never saved before display and discarded on cancellation", async () => {
     const controller = new AbortController();
     const cache = new LibraryCache(controller.signal);

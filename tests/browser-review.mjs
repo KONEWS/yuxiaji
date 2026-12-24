@@ -156,6 +156,133 @@ screens("login accepts recovery codes with letters, digits and punctuation", asy
   assert.equal(await page.getByLabel("密码", { exact: true }).inputValue(), "");
 });
 
+screens("tag aliases migrate only on confirmation, sync without local settings and reject stale edits", async ({ page, db, writes, requests, shot }) => {
+  const key = "yuexiaji:tag-preferences:v1";
+  const legacy = { aliases: { "Project Sekai": "初音企划" }, pinned: ["Project Sekai"], hidden: ["其他"] };
+  await page.addInitScript(([name, settings]) => {
+    if (!sessionStorage.getItem("initialized")) {
+      localStorage.setItem(name, JSON.stringify(settings));
+      sessionStorage.setItem("initialized", "1");
+    }
+  }, [key, legacy]);
+  const aliasWrites = () => requests.filter(req => req.method === "POST" && req.path === "/api/state").length;
+  const stored = async () => (await db.prepare("SELECT tag_aliases_json FROM user_state WHERE user_key=?").bind(owner).first())?.tag_aliases_json;
+  const original = () => db.prepare("SELECT id,score,note,tags,character_tags FROM user_subjects ORDER BY id").all().then(r => r.results);
+  const before = await original();
+  const modal = page.locator(".tag-manager-modal");
+  const row = label => modal.locator(".tag-manager-row").filter({ has: page.getByText(label, { exact: true }) });
+  const openTags = async () => {
+    await page.locator(".tag-manage-trigger:visible").first().click();
+    await action(modal, "管理列表显示").click();
+  };
+  const preview = async (from, to) => {
+    await action(row(from), "重命名").click();
+    await modal.getByLabel("重命名" + from, { exact: true }).fill(to);
+    await action(modal, "预览").click();
+    await modal.getByText(/影响 4 条收藏/).waitFor();
+  };
+  await openLibrary(page);
+  await openTags();
+  const migrate = action(modal, "保存到账号");
+  await migrate.waitFor();
+  await action(row("初音企划"), "已置顶").waitFor();
+  await action(row("北,南"), "置顶").click();
+  await page.waitForFunction(name => JSON.parse(localStorage.getItem(name)).pinned.includes("北,南"), key);
+  assert.equal(aliasWrites(), 0);
+  assert.equal(await stored(), undefined);
+  await shot("tag-alias-import");
+  await migrate.click();
+  await migrate.waitFor({ state: "hidden" });
+  assert.deepEqual(JSON.parse(await stored()), Object.entries(legacy.aliases));
+  await preview("初音企划", "世界计划");
+  await shot("tag-alias-preview");
+  assert.equal(aliasWrites(), 1);
+  await action(modal, "确认更新").click();
+  await row("世界计划").waitFor();
+  assert.deepEqual(JSON.parse(await stored()), [["Project Sekai", "世界计划"]]);
+  const savedLocal = await page.evaluate(name => JSON.parse(localStorage.getItem(name)), key);
+  assert.deepEqual(savedLocal.pinned, ["Project Sekai", "北,南"]);
+  assert.deepEqual(savedLocal.hidden, ["其他"]);
+  assert.deepEqual(savedLocal.aliases, legacy.aliases);
+  await page.evaluate(name => localStorage.removeItem(name), key);
+  await page.reload();
+  await openTags();
+  await action(row("世界计划"), "置顶").waitFor();
+  await action(row("北,南"), "合并").click();
+  await action(row("世界计划"), "合并到此处").click();
+  await action(modal, "确认更新").click();
+  await modal.getByText("合并 2 个来源标签").waitFor();
+  assert.deepEqual(Object.fromEntries(JSON.parse(await stored())), { "Project Sekai": "世界计划", "北,南": "世界计划" });
+  await preview("世界计划", "未提交的草稿");
+  const changed = JSON.stringify([["Project Sekai", "另一设备"]]);
+  await db.prepare("UPDATE user_state SET tag_aliases_json=? WHERE user_key=?").bind(changed, owner).run();
+  await action(modal, "确认更新").click();
+  await modal.getByRole("alert").filter({ hasText: "请刷新后重新核对" }).waitFor();
+  assert.equal(await modal.getByLabel("重命名世界计划", { exact: true }).inputValue(), "未提交的草稿");
+  assert.equal(await stored(), changed);
+  await shot("tag-alias-conflict");
+  await page.evaluate(([name, settings]) => localStorage.setItem(name, JSON.stringify(settings)), [key, legacy]);
+  await page.reload();
+  await openTags();
+  await preview("另一设备", "Project Sekai");
+  await action(modal, "确认更新").click();
+  await row("Project Sekai").waitFor();
+  assert.equal(await stored(), "[]");
+  await page.reload();
+  await openTags();
+  await action(row("Project Sekai"), "已置顶").waitFor();
+  assert.equal(await migrate.count(), 0);
+  assert.equal(aliasWrites(), 5);
+  assert.deepEqual(await original(), before);
+  assert.deepEqual(writes, []);
+});
+
+test("unconfirmed local aliases stay private and a failed alias save keeps the preview for retry", { timeout: 60000 }, async t => {
+  const { page, db, control, requests } = await fixture(t, 390, 4);
+  await page.addInitScript(() => localStorage.setItem("yuexiaji:tag-preferences:v1",
+    JSON.stringify({ aliases: { "Project Sekai": "待确认别名", "北,南": "另一个别名" } })));
+  const failOnce = methodToBlock => async ({ path, method, route }) => {
+    if (path !== "/api/state" || method !== methodToBlock) return;
+    control.before = undefined;
+    await route.fulfill({ status: 503, json: { error: "暂时无法连接" } });
+    return true;
+  };
+  control.before = failOnce("GET");
+  await openLibrary(page);
+  const retry = action(page, "重新读取设置");
+  await retry.waitFor();
+  const modal = page.locator(".tag-manager-modal");
+  const openTags = async () => {
+    await page.locator(".tag-manage-trigger:visible").first().click();
+    await action(modal, "管理列表显示").click();
+  };
+  await openTags();
+  await modal.getByText("Project Sekai", { exact: true }).waitFor();
+  assert.equal(await modal.getByText("待确认别名", { exact: true }).count(), 0);
+  assert.equal(await action(modal, "保存到账号").count(), 0);
+  assert.ok(await action(modal, "重命名").isDisabled());
+  await action(modal, "完成").click();
+  await retry.click();
+  await retry.waitFor({ state: "hidden" });
+  await openTags();
+  const legacy = modal.locator(".tag-manager-row").filter({ hasText: "待确认别名" });
+  await action(legacy, "重命名").click();
+  const name = modal.getByLabel("重命名待确认别名", { exact: true });
+  await name.fill("新别名");
+  await action(modal, "预览").click();
+  await modal.getByText(/一并保存本机/).waitFor();
+  assert.equal(requests.filter(req => req.method === "POST" && req.path === "/api/state").length, 0);
+  control.before = failOnce("POST");
+  await action(modal, "确认更新").click();
+  await modal.getByRole("alert").filter({ hasText: "暂时无法连接" }).waitFor();
+  assert.equal(await name.inputValue(), "新别名");
+  const stored = () => db.prepare("SELECT tag_aliases_json FROM user_state WHERE user_key=?").bind(owner).first();
+  assert.equal(await stored(), null);
+  await action(modal, "确认更新").click();
+  await modal.getByText("新别名", { exact: true }).waitFor();
+  assert.deepEqual(Object.fromEntries(JSON.parse((await stored()).tag_aliases_json)), { "Project Sekai": "新别名", "北,南": "另一个别名" });
+});
+
 screens("autofilled search keeps its rounded shell and cache help has breathing room", async ({ page, writes }) => {
   await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));
   await openLibrary(page);

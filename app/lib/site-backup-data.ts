@@ -1,3 +1,7 @@
+import { getTableColumns } from "drizzle-orm";
+import { userState } from "../../db/schema.ts";
+import { parseTagAliasPairs } from "./tag-aliases.ts";
+
 export function splitLegacyTags(value: string): string[] {
   return value.split(/[,，、]/).map(tag => tag.trim()).filter(Boolean);
 }
@@ -16,6 +20,7 @@ type Column = {
   max?: number;
   json?: "array" | "object";
   legacyTags?: boolean;
+  tagAliases?: boolean;
   url?: "absolute" | "asset" | "reference" | "sources";
   values?: readonly Cell[];
 };
@@ -63,6 +68,7 @@ const TABLE_COLUMNS = {
     collections_json: json("array"), bangumi_sync_types_json: json("array"), sync_settings_json: json("object"),
     media_order_json: json("array"), device_subcategories_json: json("object"), device_category_labels_json: json("object"),
     visual_subtype_labels_json: json("object"), video_subtype_labels_json: json("object"), avatar_image: url(), font: text(),
+    tag_aliases_json: nullable({ ...json("array"), tagAliases: true }),
     softness: number(0, 100), background_version: number(), background_transform_json: { ...json("object"), max: 512 }, primary_color: text(64), accent_color: text(64), title_mode: text(), updated_at: timestamp,
   },
   anime_airing_schedule: {
@@ -164,6 +170,7 @@ function readCell(value: unknown, spec: Column, context: string, normalizeTags: 
         return normalizeTags ? JSON.stringify(tags) : value;
       }
       if (spec.json === "array" ? !Array.isArray(parsed) : !record(parsed)) throw new SiteBackupError(`${context} JSON 类型不正确`);
+      if (spec.tagAliases && !parseTagAliasPairs(parsed)) throw new SiteBackupError("标签别名格式无效");
       checkJson(parsed, context);
     }
   } else if (typeof value !== "number" || !Number.isFinite(value) || (spec.kind === "integer" && !Number.isSafeInteger(value)) || value < (spec.min ?? 0) || value > (spec.max ?? Number.MAX_SAFE_INTEGER)) {
@@ -241,7 +248,7 @@ export function restoredSequences(backup: SiteBackup, current?: SiteBackup): Bac
 }
 
 /** Reject unknown tables/columns and malformed relationships before any write. */
-export function parseSiteBackup(value: unknown, forRestore = false): SiteBackup {
+export function parseSiteBackup(value: unknown, forRestore = false, previous?: SiteBackup): SiteBackup {
   if (!record(value)) throw new SiteBackupError("全站备份必须是 JSON 对象");
   const hasSequences = Object.hasOwn(value, "sequences");
   exactKeys(value, ["format", "version", "exportedAt", "tables", "counts", ...(hasSequences ? ["sequences"] : [])], "全站备份");
@@ -264,13 +271,13 @@ export function parseSiteBackup(value: unknown, forRestore = false): SiteBackup 
       if (!record(item)) throw new SiteBackupError(`${context} 格式无效`);
       // Old v1 archives must keep their original field order and fingerprint.
       // Supply the new default only when preparing the actual restore.
-      const legacyBackground = table === "user_state" && !Object.hasOwn(item, "background_transform_json");
-      const presentKeys = legacyBackground ? keys.filter(key => key !== "background_transform_json") : keys;
+      const presentKeys = table !== "user_state" ? keys : keys.filter(key =>
+        (key !== "background_transform_json" && key !== "tag_aliases_json") || Object.hasOwn(item, key));
       exactKeys(item, presentKeys, context);
       const row: SiteBackupRow = {};
       for (const key of keys) {
-        if (legacyBackground && key === "background_transform_json") {
-          if (forRestore) row[key] = "{}";
+        if (!Object.hasOwn(item, key)) {
+          if (forRestore) row[key] = key === "background_transform_json" ? "{}" : null;
         } else row[key] = readCell(item[key], specs[key], `${context}.${key}`, forRestore);
       }
       if (Object.hasOwn(row, "id")) {
@@ -288,7 +295,25 @@ export function parseSiteBackup(value: unknown, forRestore = false): SiteBackup 
   const backup: SiteBackup = { format: SITE_BACKUP_FORMAT, version: SITE_BACKUP_VERSION, exportedAt: value.exportedAt, tables, counts };
   // Keep the original v1 fingerprint until the manifest checksum has been verified.
   if (hasSequences) backup.sequences = parseSequences(value.sequences);
-  if (forRestore) backup.sequences = restoredSequences(backup);
+  if (forRestore) {
+    backup.sequences = restoredSequences(backup);
+    const previousState = previous?.tables.user_state[0];
+    // Missing and NULL both mean "never saved". Only an explicit empty list
+    // clears an existing alias set. Do this after checking the original counts.
+    if (previousState && typeof previousState.tag_aliases_json === "string") {
+      if (!tables.user_state.length) {
+        // A v1 backup may predate the entire preferences row. Restore defaults
+        // for everything else, without reviving the old avatar or background.
+        const defaults: SiteBackupRow = { updated_at: previousState.updated_at };
+        for (const field of Object.values(getTableColumns(userState))) {
+          if (Object.hasOwn(TABLE_COLUMNS.user_state, field.name) && field.hasDefault) defaults[field.name] = field.default as Cell;
+        }
+        tables.user_state.push(defaults);
+        counts.settings = 1;
+      }
+      tables.user_state[0].tag_aliases_json ??= previousState.tag_aliases_json;
+    }
+  }
   if (new TextEncoder().encode(JSON.stringify(backup)).byteLength > SITE_BACKUP_MAX_BYTES) throw new SiteBackupError("备份业务数据超过 32 MiB");
   return backup;
 }
@@ -390,8 +415,8 @@ export function siteBackupWriteError(error: unknown): SiteBackupError {
 
 /** Exact replacement, including deletions, in one all-or-nothing D1 batch. */
 export async function restoreSiteBackup(db: D1Database, userKey: string, value: SiteBackup, expectedCurrent?: SiteBackup, coverHashes?: Array<{ image: string; sourceHash: string }>): Promise<void> {
-  const backup = parseSiteBackup(value, true);
   const current = expectedCurrent ? parseSiteBackup(expectedCurrent) : await exportSiteBackup(db, userKey);
+  const backup = parseSiteBackup(value, true, current);
   const statements = siteBackupGuardStatements(db, userKey, current);
   // Refuse malformed cross-owner foreign keys instead of cascading into them.
   for (const [table, foreign] of [["user_subject_images", "subject_id"], ["media_storage_links", "media_id"]]) {

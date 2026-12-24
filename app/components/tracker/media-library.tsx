@@ -314,6 +314,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
             setActiveTags={props.setActiveTags}
             close={() => setTagManagerOpen(false)}
             setPreferences={props.setTagPreferences}
+            aliases={{ ...props.aliasControls, save: props.ready ? props.aliasControls.save : undefined }}
           />
         </LazyPanel>
       )}

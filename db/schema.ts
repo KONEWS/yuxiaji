@@ -32,6 +32,8 @@ export const userState = sqliteTable("user_state", {
   deviceCategoryLabelsJson: text("device_category_labels_json").notNull().default("{}"),
   visualSubtypeLabelsJson: text("visual_subtype_labels_json").notNull().default("{}"),
   videoSubtypeLabelsJson: text("video_subtype_labels_json").notNull().default("{}"),
+  // NULL distinguishes an installation with no cloud aliases from an intentional reset.
+  tagAliasesJson: text("tag_aliases_json"),
   avatarImage: text("avatar_image").notNull().default(""),
   openClawUrl: text("openclaw_url").notNull().default(""),
   openClawAgent: text("openclaw_agent").notNull().default("hikari"),

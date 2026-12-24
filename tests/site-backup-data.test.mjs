@@ -138,6 +138,64 @@ test("restores background placement and accepts original v1 fingerprints without
   assert.equal((await snapshot()).tables.user_state[0].background_transform_json, "{}");
 });
 
+test("alias restore preserves v1 fingerprints and existing aliases with old, uninitialized or absent settings", async () => {
+  const original = await snapshot();
+  const aliases = JSON.stringify([["普通标签", "主题"], ["__proto__", "原型"], ["token", "口令"]]);
+  await sql([{ sql: "UPDATE user_state SET tag_aliases_json=?,font='round' WHERE user_key=?", params: [aliases, owner] }]);
+  const updated = await snapshot();
+  assert.notEqual(await fingerprint(original), await fingerprint(updated));
+  assert.equal(updated.tables.user_state[0].tag_aliases_json, aliases);
+  assert.equal(JSON.stringify(await collection()).includes("tag_aliases_json"), false);
+  const restore = async backup => api("/__test/site/restore", { backup, expectedCurrent: await snapshot() });
+  for (const variant of ["uninitialized", "old", "oldest", "no-row"]) {
+    const legacy = structuredClone(original);
+    const { format, version, tables, counts } = legacy;
+    if (variant !== "uninitialized") delete tables.user_state[0].tag_aliases_json;
+    if (variant === "oldest") {
+      delete tables.user_state[0].background_transform_json;
+      delete legacy.sequences;
+    }
+    if (variant === "no-row") {
+      tables.user_state = [];
+      counts.settings = 0;
+    }
+    const oldHash = createHash("sha256").update(JSON.stringify({ format, version, tables, counts, sequences: legacy.sequences })).digest("hex");
+    assert.equal(await fingerprint(legacy), oldHash);
+    const response = await restore(legacy);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const after = await snapshot();
+    assert.equal(after.tables.user_state[0].tag_aliases_json, aliases);
+    assert.equal(after.tables.user_state[0].font, "modern");
+    if (variant === "no-row") assert.equal(after.tables.user_state[0].avatar_image, "");
+    for (const table of ["user_subjects", "media_storage_links", "user_subject_images"]) {
+      assert.deepEqual(after.tables[table], original.tables[table]);
+    }
+  }
+  const cleared = structuredClone(updated);
+  cleared.tables.user_state[0].tag_aliases_json = "[]";
+  assert.equal((await restore(cleared)).status, 200);
+  assert.equal((await snapshot()).tables.user_state[0].tag_aliases_json, "[]");
+  assert.equal((await restore(updated)).status, 200);
+  assert.deepEqual(businessContent(await snapshot()), businessContent(updated));
+});
+
+test("malformed alias entries and alias-only edits after preview stop a restore before replacing data", async () => {
+  const original = await snapshot();
+  for (const aliases of ["bad", "{}", "[1]", '[["x","x"]]', '[["x","a"],["x","b"]]', '[["x",{}]]',
+    '[["x",""]]', '[["x","y",1]]', JSON.stringify([["x".repeat(81), "y"]]),
+    JSON.stringify(Array.from({ length: 301 }, (_, i) => [String(i), "label"]))]) {
+    const backup = structuredClone(original);
+    backup.tables.user_state[0].tag_aliases_json = aliases;
+    backup.tables.user_subjects[0].note = "must not apply";
+    assert.equal((await api("/__test/site/restore", { backup, expectedCurrent: original })).status, 400);
+  }
+  assert.deepEqual(businessContent(await snapshot()), businessContent(original));
+  await sql([{ sql: "UPDATE user_state SET tag_aliases_json='[]' WHERE user_key=?", params: [owner] }]);
+  const result = await api("/__test/site/restore", { backup: original, expectedCurrent: original });
+  assert.equal(result.status, 409);
+  assert.equal((await snapshot()).tables.user_state[0].tag_aliases_json, "[]");
+});
+
 test("backup preserves supported legacy X handles and fractional preferences", async () => {
   await sql([
     { sql: "UPDATE user_subjects SET twitter_source='@example_artist' WHERE id=20 AND user_key=?", params: [owner] },

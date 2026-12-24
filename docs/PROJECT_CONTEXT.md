@@ -151,7 +151,9 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 已校验的 Agent 归档登记可按媒体、provider 和 `operationKey` 对账。重试时仅根据匹配的现有链接及清单恢复成功回执，具体协议见 [存储关联](../SELF_HOSTING.md#稳定接口)。
 
-网页的标签重命名和合并保存在浏览器。确认前通过 `POST /api/media/tag-aliases` 预览并复查使用所选来源标签的收藏。复查发现条目归属变化时要求重新预览。原始标签由媒体记录管理。
+网页通过 `POST /api/media/tag-aliases` 预览并复查重命名或合并影响的收藏。确认后再向 `POST /api/state` 单独提交别名和与登录会话绑定的版本。复查发现条目归属变化时须重新预览，保存时若别名或登录会话已变则返回 409。原始标签仍由媒体记录管理。
+
+`0033_tag_aliases.sql` 向 `user_state` 增加可空的 `tag_aliases_json`。NULL 表示从未保存，空数组表示已明确清空。原名和显示名以字符串对数组保存，`app/lib/tag-aliases.ts` 共用校验规则。偏好缓存版本加 `v2:` 前缀。初始化、缓存预览及普通偏好保存不会上传旧别名。云端尚未初始化时可在标签管理中确认导入本机旧别名。置顶和隐藏仍在本机，退出登录会丢弃待写缓存。完整备份及旧包恢复规则见 [备份说明](BACKUPS.md)。
 
 ### 幂等
 
@@ -206,7 +208,7 @@ npm run test:browser
 
 本地 Worker 配置放在忽略的 `.dev.vars`，不得提交。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、三个独立 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
 
-更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 和 0032 的迁移记录与列定义须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
+更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0033 的迁移记录与列定义须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
 
 用户在本轮指定的网站更新顺序（先完成构建/检查）：
 

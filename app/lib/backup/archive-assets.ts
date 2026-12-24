@@ -31,7 +31,10 @@ export async function collectSources(data: SiteBackup, user: string) {
       for (const line of value.split(/\r\n|\r|\n/)) if (line.trim().startsWith("/api/")) urls.add(line.trim());
       if (/^\s*[[{]/.test(value)) { try { visit(JSON.parse(value), depth + 1); } catch { /* Ordinary text. */ } }
     } else if (Array.isArray(value)) value.forEach((v) => visit(v, depth + 1));
-    else if (value && typeof value === "object") Object.values(value).forEach((v) => visit(v, depth + 1));
+    else if (value && typeof value === "object") Object.entries(value).forEach(([key, v]) => {
+      // An alias that looks like a site URL is still just display text.
+      if (value !== data.tables.user_state[0] || key !== "tag_aliases_json") visit(v, depth + 1);
+    });
   }
   // Export and import must enforce the same image slots. Notes mentioning
   // unrelated API paths remain ordinary text, including in old v1 archives.

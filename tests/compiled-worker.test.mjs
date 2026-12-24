@@ -245,6 +245,7 @@ test("library versions are private, bound to a session and track related edits e
   };
   const first = await read();
   assert.match(first.scope, /^[a-f0-9]{64}$/);
+  assert.match(first.preferences, /^v2:/);
   assert.notEqual(first.scope, hash);
   const page = await worker.dispatchFetch("http://localhost/", { headers: { cookie, accept: "text/html" } });
   assert.equal(page.status, 200);
@@ -273,6 +274,17 @@ test("library versions are private, bound to a session and track related edits e
   assert.equal(device.media, deleted.media);
   assert.notEqual(device.devices, deleted.devices);
   assert.equal(device.scope, first.scope);
+  const state = "http://localhost/api/state";
+  const { tagAliasesRevision } = await (await worker.dispatchFetch(state, { headers: { cookie } })).json();
+  const payload = { tagAliases: { 测试: "别名" }, expectedTagAliasesRevision: tagAliasesRevision };
+  const save = headers => worker.dispatchFetch(state, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(payload) });
+  assert.equal((await save({ authorization: "Bearer " + nova })).status, 401);
+  assert.equal((await save({ cookie, origin: "http://other" })).status, 403);
+  assert.equal((await save({ cookie })).status, 200);
+  const changed = await read();
+  assert.notEqual(changed.preferences, device.preferences);
+  assert.equal(changed.media, device.media);
+  assert.equal(changed.devices, device.devices);
   const logout = await worker.dispatchFetch("http://localhost/api/auth/logout", { method: "POST", headers: { cookie } });
   assert.equal(logout.status, 200);
   assert.match(logout.headers.get("clear-site-data"), /"storage"/);

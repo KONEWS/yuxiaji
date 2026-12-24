@@ -42,11 +42,71 @@ test("empty and unknown-only preference requests do not create a default row", a
   assert.equal((await api("/api/state")).body.state, null);
 });
 
+test("only confirmed alias writes initialize their column and stale or foreign sessions cannot replace it", async () => {
+  const path = "/api/state";
+  const read = async () => (await api(path)).body;
+  const owner = "preferences-sync-test-owner";
+  const { tagAliasesRevision } = await read();
+  assert.match(tagAliasesRevision, /^[a-f0-9]{64}$/);
+  const save = (tagAliases, expectedTagAliasesRevision = tagAliasesRevision, extra = {}) =>
+    api(path, "POST", { tagAliases, expectedTagAliasesRevision, ...extra });
+  for (const invalid of [null, [], {}, { "": "x" }, { x: " x" }, { x: "x" }, { x: 1 }, { x: [] },
+    { x: "y".repeat(81) }, JSON.parse('{"__proto__":{"polluted":true}}'),
+    Object.fromEntries(Array.from({ length: 301 }, (_, i) => [String(i), "label"]))]) {
+    assert.equal((await save(invalid)).status, 400);
+  }
+  assert.equal((await api(path, "POST", { tagAliases: { x: "y" } })).status, 409);
+  assert.equal((await read()).state, null);
+  const aliases = JSON.parse('{"__proto__":"原型","constructor":"构造","token":"标签","角色":"人物"}');
+  const initial = await save(aliases);
+  assert.equal(initial.status, 200, JSON.stringify(initial.body));
+  const revision = initial.body.tagAliasesRevision;
+  assert.notEqual(revision, tagAliasesRevision);
+  assert.deepEqual((await read()).state.tagAliases, aliases);
+  await setup(path, { font: "serif", hidden: ["角色"], pinned: ["人物"] });
+  assert.equal((await read()).tagAliasesRevision, revision);
+  assert.deepEqual((await read()).state.tagAliases, aliases);
+  assert.equal((await save({ stale: "older" }, tagAliasesRevision, { font: "round" })).status, 409);
+  assert.equal((await read()).state.font, "serif");
+  const { createHash, randomUUID } = await import("node:crypto");
+  const value = randomUUID();
+  const hash = createHash("sha256").update(value).digest("hex");
+  const now = Date.now();
+  await sql([`INSERT INTO admin_sessions(session_token_hash,created_at,last_used_at,expires_at) VALUES('${hash}',${now},${now},${now + 60000})`]);
+  const firstCookie = cookie;
+  try {
+    cookie = "__Host-yuexiaji_session=" + value;
+    const other = await read();
+    assert.notEqual(other.tagAliasesRevision, revision);
+    assert.deepEqual(other.state.tagAliases, aliases);
+    assert.equal((await save({ x: "new" }, revision)).status, 409);
+  } finally {
+    cookie = firstCookie;
+    await sql([`DELETE FROM admin_sessions WHERE session_token_hash='${hash}'`]);
+  }
+  const results = await Promise.all(["A", "B"].map(label => save({ x: label }, revision)));
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  const winner = await read();
+  assert.deepEqual(winner.state.tagAliases, { x: results[0].status === 200 ? "A" : "B" });
+  assert.equal((await save({}, winner.tagAliasesRevision)).status, 400);
+  assert.equal((await save({}, winner.tagAliasesRevision, { clearTagAliases: true })).status, 200);
+  const cleared = await read();
+  assert.deepEqual(cleared.state.tagAliases, {});
+  assert.notEqual(cleared.tagAliasesRevision, tagAliasesRevision);
+  assert.equal((await save(aliases)).status, 409);
+  await sql(["UPDATE user_state SET tag_aliases_json='invalid' WHERE user_key='" + owner + "'"]);
+  assert.equal((await api(path)).status, 500);
+  await sql(["DELETE FROM user_state WHERE user_key='" + owner + "'"]);
+  assert.equal((await save(aliases, cleared.tagAliasesRevision)).status, 409);
+  assert.equal((await read()).state, null);
+});
+
 test("first partial preference write initializes defaults and rejects invalid bodies", async () => {
   for (const body of [null, [], "invalid"]) assert.equal((await api("/api/state", "POST", body)).status, 400);
   await setup("/api/state", { font: "serif" });
   const { state } = (await api("/api/state")).body;
   assert.equal(state.font, "serif");
+  assert.equal(state.tagAliases, null);
   assert.equal(state.primaryColor, "#66CCFF");
   assert.deepEqual(state.collections, []);
 });

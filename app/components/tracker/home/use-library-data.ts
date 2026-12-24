@@ -22,7 +22,7 @@ function beginLibraryRead() {
     unsubscribe,
     media: cache.prepare("media", async () => (await loadMedia({}, signal)).subjects.map(normalizeLoadedAnime)),
     devices: cache.prepare("devices", async () => (await loadDevices({}, signal)).devices.map(normalizeDevice)),
-    preferences: cache.prepare("preferences", async () => (await loadTrackerState<CachedTrackerState>(signal)) ?? {}),
+    preferences: cache.prepare("preferences", () => loadTrackerState<CachedTrackerState>(signal)),
     airing: cache.prepare("airing", async () => (await loadAiringSchedules({}, signal)).schedules),
   };
 }

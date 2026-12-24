@@ -232,6 +232,13 @@
       "when": 1797932670873,
       "tag": "0032_totp_step",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1798128340149,
+      "tag": "0033_tag_aliases",
+      "breakpoints": true
     }
   ]
 }

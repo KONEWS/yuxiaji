@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import wrangler from "wrangler";
+import { auditProductionData } from "../scripts/audit-production-data.mjs";
+
+const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).sort()
+  .map(name => readFileSync(join("drizzle", name), "utf8"));
+
+function fixture(t) {
+  const file = resolve(".audit-" + randomUUID() + ".sqlite");
+  const db = new DatabaseSync(file);
+  t.after(() => { db.close(); unlinkSync(file); });
+  for (const migration of migrations) db.exec(migration);
+  async function audit() {
+    const before = readFileSync(file);
+    const changes = () => db.prepare("SELECT total_changes() AS n").get().n;
+    const writes = changes();
+    db.exec("PRAGMA query_only=ON");
+    let command;
+    const report = await auditProductionData(async (node, args, options) => {
+      command = { node, args, options };
+      const results = db.prepare(args[args.indexOf("--command") + 1]).all();
+      return { stdout: JSON.stringify([{ success: true, results }]) };
+    });
+    db.exec("PRAGMA query_only=OFF");
+    assert.equal(changes(), writes);
+    assert.ok(readFileSync(file).equals(before), "all SQLite bytes must be unchanged");
+    assert.equal(command.node, process.execPath);
+    assert.equal(command.options.windowsHide, true);
+    const [bin, ...args] = command.args;
+    const sql = args[7];
+    assert.equal(bin, resolve("node_modules/wrangler/bin/wrangler.js"));
+    assert.deepEqual(args, ["d1", "execute", "yuexiaji-db", "--remote", "--config", "wrangler.jsonc", "--command", sql, "--json"]);
+    assert.ok(Buffer.byteLength(sql) < 30000);
+    assert.match(sql, /^SELECT /);
+    assert.doesNotMatch(sql, /;|\b(?:UPDATE|INSERT|REPLACE|ALTER|CREATE|DROP|DELETE|PRAGMA|ATTACH|VACUUM)\b|admin_|mcp_oauth_|bangumi_account|external_service_credentials|anime_json|SELECT \*/i);
+    assert.notEqual(report.status, "incomplete");
+    assert.doesNotMatch(JSON.stringify(report), /private-fixture|735014|other-domain|\.invalid|secret/i);
+    return report;
+  }
+  return { db, audit };
+}
+
+test("empty, custom-owner and historical data are counted without exposing values or changing the database", async t => {
+  const { db, audit } = fixture(t);
+  const empty = await audit();
+  assert.equal(empty.status, "ok");
+  assert.ok(Object.values(empty.baseline).every(n => n === 0));
+  db.exec(`
+    INSERT INTO user_subjects (id,user_key,type,title,tags,character_tags,updated_at,progress,total,score,global_score,thumbnail) VALUES
+      (735014,'private-fixture','visual','private-fixture','plain，tag','[]',1,0,1,9,8.2,'/old-cover'),
+      (2,'private-fixture','visual','private-fixture','[]','[]',1,0,1,NULL,NULL,''),
+      (3,'private-fixture','visual','private-fixture','[]','[]',1,0,1,NULL,NULL,''),
+      (4,'private-fixture','book','private-fixture','[]','old tag',1,13,12,0,0,'');
+    INSERT INTO user_subject_images (user_key,subject_id,thumbnail,image_hash,created_at,updated_at) VALUES
+      ('private-fixture',2,'https://private-fixture.invalid/a','legacy',1,1),
+      ('private-fixture',3,'https://private-fixture.invalid/a','legacy',1,1);
+    INSERT INTO media_storage_links (user_key,media_id,provider,path,operation_key,state,created_at,updated_at) VALUES
+      ('private-fixture',2,'p','private-fixture','same','verified',1,1),
+      ('private-fixture',2,'p2','private-fixture','same','linked',1,1),
+      ('private-fixture',3,'p','private-fixture','same','uncertain',1,1),
+      ('private-fixture',3,'p','private-fixture','same','failed',1,1);
+    INSERT INTO user_devices (user_key,name,category,price,rating,tags,cover_offset_x,updated_at)
+      VALUES ('private-fixture','private-fixture','my_category',1.25,0,'tag、tag',-49.5,1);
+    INSERT INTO anime_airing_schedule (subject_id,title,weekday,season,year,source,last_checked,created_at,updated_at)
+      VALUES (999,'private-fixture',7,'summer',2026,'custom',1,1,1);
+    INSERT INTO restored_cover_hashes VALUES ('private-fixture','/unused','${"a".repeat(64)}');
+    INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,resource_id,status_code,response_json,deletion_snapshot,created_at) VALUES
+      ('private-fixture','nova','secret-key','media','delete',999,200,'{"code":"receipt_expired"}',NULL,1),
+      ('private-fixture','nova','secret-key-2','media','update',999,102,'{"pending":true}',NULL,1),
+      ('private-fixture','nova','secret-key-3','tags','remove',NULL,200,'{}','[{"id":999}]',1);
+  `);
+  assert.equal((await audit()).status, "ok", "user_state need not exist");
+  db.exec("INSERT INTO user_state(user_key,anime_json,softness,updated_at) VALUES ('private-fixture','unused legacy value',44.5,1)");
+  const report = await audit();
+  assert.equal(report.status, "ok");
+  assert.ok(Object.values(report.review).every(n => n === 0));
+  assert.deepEqual(report.baseline, {
+    ownerDomains: 1, mediaRows: 4, mediaLegacyTags: 2, mediaLegacyTypes: 1, mediaProgressAboveTotal: 1,
+    imageRows: 2, noCoverGroups: 2, storageRows: 4, noPrimaryGroups: 2, repeatedStorageLocations: 1, repeatedUnverifiedKeys: 1,
+    deviceRows: 1, deviceLegacyTags: 1, preferenceRows: 1, scheduleRows: 1, restoredCoverRows: 1, operationRows: 3,
+  });
+});
+
+test("orphaned children, cross-owner references and duplicate groups stay distinct at both capacity limits", async t => {
+  const { db, audit } = fixture(t);
+  db.exec(`
+    INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (1,'private-fixture','visual','a',1),(2,'private-fixture','anime','b',1);
+    WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<60)
+    INSERT INTO user_subject_images(user_key,subject_id,thumbnail,is_cover,created_at,updated_at)
+      SELECT 'private-fixture',1,'/'||n,n=1,1,1 FROM seq;
+    WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<12)
+    INSERT INTO media_storage_links(user_key,media_id,provider,path,is_primary,operation_key,created_at,updated_at)
+      SELECT 'private-fixture',1,'p','/'||n,n=1,'op'||n,1,1 FROM seq;
+  `);
+  assert.equal((await audit()).status, "ok");
+  // Simulate an older or damaged database outside the read-only audit.
+  db.exec(`
+    PRAGMA foreign_keys=OFF;
+    DROP INDEX user_subject_images_subject_thumbnail_idx;
+    DROP INDEX media_storage_links_primary_idx;
+    DROP TRIGGER media_storage_links_limit_insert;
+    INSERT INTO user_subject_images(user_key,subject_id,thumbnail,is_cover,created_at,updated_at) VALUES
+      ('private-fixture',1,'/1',1,1,1),('private-fixture',2,'/2',1,1,1),
+      ('other-domain',1,'/3',1,1,1),('private-fixture',999,'/4',1,1,1);
+    INSERT INTO media_storage_links(user_key,media_id,provider,path,is_primary,operation_key,created_at,updated_at) VALUES
+      ('private-fixture',1,'p','/13',1,'op1',1,1),('private-fixture',999,'p','/1',1,'op1',1,1),
+      ('other-domain',1,'p','/1',1,'op1',1,1);
+    UPDATE media_storage_links SET state='verified',manifest_sha256='${"a".repeat(64)}' WHERE path='/13';
+    PRAGMA foreign_keys=ON;
+  `);
+  const report = await audit();
+  assert.equal(report.status, "review");
+  assert.equal(report.baseline.ownerDomains, 2);
+  assert.equal(report.baseline.repeatedStorageLocations, 0);
+  assert.deepEqual(Object.fromEntries(Object.entries(report.review).filter(([, n]) => n)), {
+    orphanImages: 1, crossOwnerImages: 1, nonGalleryImages: 1, duplicateImageGroups: 1, multipleCoverGroups: 1,
+    overLimitImageGroups: 1, orphanLinks: 1, crossOwnerLinks: 1, multiplePrimaryGroups: 1, overLimitStorageGroups: 1,
+    repeatedArchiveKeys: 1,
+  });
+});
+
+test("malformed JSON, wrong shapes and out-of-range fields are counted even in unnormalized SQLite rows", async t => {
+  const { db, audit } = fixture(t);
+  db.exec(`
+    INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (1,'private-fixture','visual','a',1);
+    INSERT INTO user_subjects(user_key,type,title,status,score,progress,tags,character_tags,metadata,anime_song,updated_at) VALUES
+      ('private-fixture','bad','','bad',11,-1,'  [','{','not-json',2,'oops'),
+      ('private-fixture','game','b','dropped',7,1.5,'[]','{}','[]',0,1);
+    INSERT INTO user_subject_images(user_key,subject_id,thumbnail,width,is_cover,created_at,updated_at)
+      VALUES('private-fixture',1,'',-1,3,1,-1);
+    INSERT INTO media_storage_links(user_key,media_id,provider,state,manifest_sha256,object_count,verified_at,created_at,updated_at)
+      VALUES('private-fixture',1,'p','bad','${"x".repeat(64)}',-1,-1,1,1);
+    INSERT INTO user_devices(user_key,name,status,category,tags,price,rating,cover_zoom,updated_at)
+      VALUES('private-fixture','','oops','custom','"broken',-1,11,501,-1);
+    INSERT INTO user_state(user_key,anime_json,collections_json,background_transform_json,tag_aliases_json,softness,updated_at)
+      VALUES('  ','[]','{}','{','{}',101,1);
+    INSERT INTO anime_airing_schedule(subject_id,title,weekday,season,year,source,last_checked,metadata,created_at,updated_at)
+      VALUES(42,'test',8,'summer',2026,'custom',-1,'null',1,1);
+    INSERT INTO restored_cover_hashes VALUES('private-fixture','/unused','abc');
+    INSERT INTO agent_operations(user_key,agent,idempotency_key,resource,action,status_code,response_json,deletion_snapshot,created_at)
+      VALUES('private-fixture','nova','secret-key','tags','remove',999,'{','{}',1);
+  `);
+  const { status, baseline, review } = await audit();
+  assert.equal(status, "review");
+  assert.equal(baseline.mediaLegacyTags, 0);
+  assert.equal(baseline.deviceLegacyTags, 0);
+  assert.deepEqual(Object.fromEntries(Object.entries(review).filter(([, n]) => n)), {
+    invalidOwnerKeys: 1, mediaIdentity: 1, mediaType: 1, mediaStatus: 1, mediaProgress: 2, mediaRating: 1,
+    mediaFlags: 1, mediaTagsJson: 2, mediaMetadataJson: 2, mediaUpdatedAt: 1,
+    imageFields: 1, imageDimensions: 1, imageDates: 1,
+    storageLocation: 1, storageState: 1, storageFields: 1, storageManifest: 1, storageDates: 1,
+    deviceIdentity: 1, deviceStatus: 1, deviceAmount: 1, deviceRating: 1, deviceFraming: 1, deviceTagsJson: 1, deviceUpdatedAt: 1,
+    preferenceArrays: 1, preferenceObjects: 1, preferenceFields: 1, tagAliasesJson: 1, scheduleFields: 1, scheduleMetadataJson: 1, scheduleDates: 1,
+    restoredCoverFields: 1, operationFields: 1, operationReceiptJson: 1, deletionSnapshotJson: 1,
+  });
+});
+
+test("Wrangler split and D1 execution accept the single aggregate SELECT on real local migrations", async t => {
+  const worker = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default {}", d1Databases: ["DB"] }));
+  t.after(() => worker.dispose());
+  const db = await worker.getD1Database("DB");
+  const run = sql => db.batch(wrangler.unstable_splitSqlQuery(sql).map(query => db.prepare(query)));
+  for (const sql of migrations) await run(sql);
+  await run("INSERT INTO user_subjects(user_key,type,title,metadata,updated_at) VALUES ('private-fixture','video','x','{',1)");
+  await run("INSERT INTO user_devices(user_key,category,name,updated_at) VALUES ('other-domain','custom','x',1)");
+  let response;
+  const report = await auditProductionData(async (_, args) => {
+    response = await run(args[args.indexOf("--command") + 1]);
+    return { stdout: JSON.stringify(response) };
+  });
+  assert.equal(response.length, 1);
+  assert.equal(response[0].meta.rows_written, 0);
+  assert.equal(response[0].results.length, 1);
+  assert.ok(Object.keys(response[0].results[0]).length <= 100);
+  assert.equal(report.status, "review");
+  assert.equal(report.baseline.ownerDomains, 2);
+  assert.equal(report.review.mediaMetadataJson, 1);
+});
+
+test("incomplete results never produce zero counts, report success or echo private Wrangler output", async t => {
+  const { audit } = fixture(t);
+  const { baseline, review } = await audit();
+  const row = { ...baseline, ...review };
+  const good = { success: true, results: [row] };
+  const secret = "private-fixture";
+  for (const result of [
+    null, [], [good, good], [{ ...good, success: false }], [{ ...good, success: "true" }],
+    [{ ...good, error: secret }], [{ ...good, errors: [secret] }], [{ ...good, meta: { rows_written: 1 } }],
+    [{ ...good, meta: { changed_db: true } }],
+    [{ ...good, results: [] }], [{ ...good, results: [row, row] }], [{ ...good, results: [null] }],
+    [{ ...good, results: [{ ...row, extra: secret }] }],
+    ...[undefined, null, -1, 0.1, Number.MAX_SAFE_INTEGER + 1, "0", secret]
+      .map(mediaRows => [{ ...good, results: [{ ...row, mediaRows }] }]),
+  ]) {
+    const report = await auditProductionData(async () => ({ stdout: JSON.stringify(result), stderr: secret }));
+    assert.deepEqual(report, { status: "incomplete", reason: "result" });
+  }
+  assert.deepEqual(await auditProductionData(async () => ({ stdout: secret })), { status: "incomplete", reason: "result" });
+  assert.deepEqual(await auditProductionData(async () => { throw Object.assign(new Error(secret), { stderr: secret }); }),
+    { status: "incomplete", reason: "wrangler" });
+  const cli = spawnSync(process.execPath, ["scripts/audit-production-data.mjs", "--command", secret],
+    { encoding: "utf8", windowsHide: true });
+  assert.equal(cli.status, 1);
+  assert.deepEqual(JSON.parse(cli.stdout), { status: "incomplete", reason: "arguments" });
+  assert.equal(cli.stderr, "");
+});
