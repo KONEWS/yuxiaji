@@ -103,8 +103,8 @@ export function useDetailEditor({
   const { dialogRef, requestClose, canClose } = useDialogBehavior({ close, dirty, busy });
   useImperativeHandle(viewerGuard, () => canClose, [canClose]);
   useEffect(() => {
-    if (embedded && (dirty || busy)) return protectUnsavedChanges();
-  }, [embedded, dirty, busy]);
+    if (dirty || busy) return protectUnsavedChanges();
+  }, [dirty, busy]);
   useEffect(() => {
     let active = true;
     if (["movie", "tv", "visual", "video"].includes(item.mediaType || ""))
@@ -406,6 +406,7 @@ export function useDetailEditor({
     setImageActivity,
     setStorageActivity,
     busy,
+    dirty,
     unfinished,
     blockWrite,
     dialogRef,

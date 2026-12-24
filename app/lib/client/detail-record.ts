@@ -14,6 +14,17 @@ export const DETAIL_SOURCE_LABELS: Record<DetailSourceProvider, string> = {
   open_library: "Open Library",
 };
 
+export function supplementalSourceUrl(provider: DetailSourceProvider, id: string, mediaType: Anime["mediaType"]) {
+  const value = encodeURIComponent(id);
+  switch (provider) {
+    case "anilist": return `https://anilist.co/${mediaType === "anime" ? "anime" : "manga"}/${value}`;
+    case "mangadex": return `https://mangadex.org/title/${value}`;
+    case "google_books": return `https://books.google.com/books?id=${value}`;
+    case "open_library": return `https://openlibrary.org/works/${value}`;
+    case "ndl": return `https://ndlsearch.ndl.go.jp/books/${value}`;
+  }
+}
+
 export function primarySupplementalProvider(
   item: Pick<Anime, "source" | "subjectId" | "metadata">,
 ): DetailSourceProvider | undefined {

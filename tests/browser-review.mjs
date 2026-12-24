@@ -60,8 +60,8 @@ async function fixture(t, width, count) {
   const page = await context.newPage();
   page.setDefaultTimeout(12000);
   page.on("pageerror", error => errors.push(error.message));
-  page.on("dialog", dialog => dialog.accept());
   const control = {};
+  page.on("dialog", dialog => control.dialog ? control.dialog(dialog) : dialog.accept());
   const writes = [];
   const requests = [];
   await context.route("**/*", async route => {
@@ -477,11 +477,20 @@ screens("archive review reflects provider IDs and saved links without exporting 
   const toggle = page.locator(".detail-storage-links .detail-source-links-toggle");
   const link = page.locator(".detail-storage-links article");
   await row.click();
+  await action(page.locator(".detail-drawer"), "编辑").click();
   await toggle.click();
   await page.locator(".detail-storage-add").click();
   await page.getByLabel("网盘路径").fill("/fixtures/archive");
   await action(page.locator(".detail-storage-editor"), "保存").click();
   await link.waitFor();
+  await action(link, "编辑").click();
+  await page.getByLabel("网盘路径").fill("/fixtures/archive-check");
+  const [update] = await Promise.all([
+    page.waitForRequest(req => req.method() === "PATCH" && new URL(req.url()).pathname === "/api/media/storage"),
+    action(page.locator(".detail-storage-editor"), "保存").click(),
+  ]);
+  assert.ok(update.postDataJSON().expectedUpdatedAt > 0);
+  await link.getByText(/archive-check/).waitFor();
   await page.getByLabel("关闭详情").click();
   await page.locator("#detail-title").waitFor({ state: "hidden" });
   assert.match(await noLinks.innerText(), /3$/);
@@ -493,6 +502,7 @@ screens("archive review reflects provider IDs and saved links without exporting 
   assert.ok(exported.find(item => item.id === 4).flags.includes("仅关联或未验证"));
   assert.ok(!JSON.stringify(exported).includes("/fixtures"));
   await row.click();
+  await action(page.locator(".detail-drawer"), "编辑").click();
   await toggle.click();
   await link.getByText("删除", { exact: true }).click();
   await link.waitFor({ state: "hidden" });
@@ -543,6 +553,7 @@ screens("changing a rating on the second page keeps that page after reordering",
   await pager.getByText(/第 2\/2 页/).waitFor();
   await page.locator(".anime-card").first().getByRole("button", { name: /详情/ }).first().click();
   const detail = page.getByRole("dialog").filter({ has: page.locator("#detail-title") });
+  await action(detail, "编辑").click();
   await detail.locator('.rating-stars button[aria-label^="10分"]').click();
   await action(detail, "保存修改").click();
   await detail.waitFor({ state: "hidden" });
@@ -761,6 +772,9 @@ for (const failure of ["unknown write", "lost receipt"]) {
 screens("the gallery editor repairs an overlong legacy cover without changing private fields", async ({ page, db, worker, writes, shot }) => {
   const old = "https://fixture.invalid/" + "x".repeat(512);
   await db.prepare("UPDATE user_subjects SET type='visual',thumbnail=? WHERE id=1").bind(old).run();
+  await db.prepare(
+    "INSERT INTO media_storage_links(user_key,media_id,provider,path,is_primary,created_at,updated_at) VALUES(?,1,'baidu','/fixtures/art',1,1,1)"
+  ).bind(owner).run();
   const fresh = "/api/media-assets?v=000123";
   await seedGalleryPair(worker);
   const read = () => db.prepare("SELECT id,note,score,global_score,tags,thumbnail FROM user_subjects WHERE id=1").first();
@@ -774,6 +788,10 @@ screens("the gallery editor repairs an overlong legacy cover without changing pr
   await details.waitFor();
   await shot("broken-cover");
   await details.click();
+  const info = page.locator(".photo-details");
+  await info.getByText("百度网盘 · 已关联").click();
+  await info.getByText("/fixtures/art").waitFor();
+  assert.equal(await info.locator("input,textarea,[role=radio]").count(), 0);
   await action(page, "编辑作品").click();
   const edit = page.locator(".photo-edit-dialog");
   await edit.locator(".photo-manage summary").click();
@@ -1198,3 +1216,112 @@ screens("ratings keep one Tab stop per card and selects support keyboard and poi
   assert.equal(await sort.getAttribute("aria-expanded"), "false");
   assert.equal(await page.locator(".sort-select :focus").count(), 0);
 }, 65);
+
+screens("detail starts read-only and protects the editor on every exit", async ({ db, page, control, writes, shot }) => {
+  await db.prepare(
+    "UPDATE user_subjects SET source='bangumi',subject_id=42,jp='冬の手紙',collection='四季来信',progress=6,tags=? WHERE id=4"
+  ).bind(JSON.stringify(["日常", "旅行", "冬天"])).run();
+  await db.prepare(
+    "INSERT INTO media_storage_links(user_key,media_id,provider,path,state,is_primary,created_at,updated_at) VALUES(?,4,'baidu','/fixtures/letter','verified',1,1,1)"
+  ).bind(owner).run();
+  control.before = async ({ path, route }) => {
+    if (path !== "/api/subject") return;
+    await route.fulfill({ json: {
+      id: 42, title: "冬日来信", jp: "冬の手紙", summary: "入冬的第一天，停靠在小镇的邮车送来了一封没有署名的信。",
+      date: "2026-01-06", platform: "TV", ratingTotal: 32, score: 8.4, total: 12, tags: ["原创", "日常"],
+    } });
+    return true;
+  };
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const drawer = page.locator(".detail-drawer");
+  const reader = drawer.locator(".detail-reader");
+  await reader.getByText(/入冬的第一天/).waitFor();
+  assert.equal(await drawer.locator("input,textarea,select,[role=combobox],[role=radio]").count(), 0);
+  assert.equal(await reader.getByRole("link", { name: /Bangumi/ }).getAttribute("href"), "https://bgm.tv/subject/42");
+  assert.deepEqual(await reader.locator("dt").allTextContents(), ["来源", "系列", "标签", "进度", "存储"]);
+  for (const text of ["四季来信", "旅行", "6 / 12 集", "百度网盘 · 已验证", "模拟备注 4"]) {
+    assert.ok((await reader.innerText()).includes(text), text);
+  }
+  const storage = reader.locator(".reader-storage summary");
+  const rect = await storage.boundingBox();
+  await shot("detail-read");
+  assert.ok(rect.y + rect.height <= page.viewportSize().height / 2, "primary details must fit the upper half, bottom=" + (rect.y + rect.height));
+  assert.ok(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await storage.click();
+  await reader.getByText("/fixtures/letter", { exact: true }).waitFor();
+  await action(drawer, "编辑").click();
+  const note = drawer.getByLabel("私人备注");
+  await note.waitFor();
+  const confirms = [];
+  control.dialog = async dialog => {
+    confirms.push(dialog.message());
+    await dialog.dismiss();
+  };
+  assert.equal(await drawer.getByText("未保存", { exact: true }).count(), 0);
+  const choice = drawer.getByRole("combobox", { name: "状态", exact: true });
+  await choice.click();
+  await choice.press("End");
+  await drawer.getByRole("option", { name: "抛弃" }).waitFor();
+  await choice.press("Escape");
+  assert.ok(await drawer.isVisible());
+  assert.equal(await choice.innerText(), "进行中");
+  assert.equal(await choice.getAttribute("aria-expanded"), "false");
+  const score = drawer.getByRole("radiogroup");
+  await score.locator('[aria-checked="true"]').focus();
+  await page.keyboard.press("Home");
+  assert.match(await score.locator('[aria-checked="true"]:focus').getAttribute("aria-label"), /^1分/);
+  await page.keyboard.press("End");
+  assert.match(await score.locator('[aria-checked="true"]:focus').getAttribute("aria-label"), /^10分/);
+  await note.fill("保留这份尚未保存的草稿");
+  await drawer.getByText("未保存", { exact: true }).waitFor();
+  await drawer.evaluate(el => el.scrollTop = 0);
+  await shot("detail-edit");
+  const canUnload = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  assert.equal(await canUnload(), false);
+  await page.keyboard.press("Escape");
+  await action(drawer, "关闭详情").click();
+  await page.goBack();
+  await page.waitForFunction(() => history.state?.libraryDetail === 4);
+  assert.equal(confirms.length, 3);
+  assert.ok(confirms.every(message => message.includes("尚未保存")));
+  assert.equal(await note.inputValue(), "保留这份尚未保存的草稿");
+  control.dialog = null;
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await canUnload(), true);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await db.prepare("SELECT note,score FROM user_subjects WHERE id=4").first(), { note: "模拟备注 4", score: 9 });
+});
+
+test("narrow dark details wrap long fields and expose every tag without editing", { timeout: 60000 }, async t => {
+  const { page, db, writes, shot } = await fixture(t, 390, 4);
+  const lots = Array.from({ length: 30 }, (_, n) => "长标签" + n);
+  await db.prepare("UPDATE user_subjects SET tags=?,collection=?,note=? WHERE id=4")
+    .bind(JSON.stringify(lots), "合集中收录的作品", "内容".repeat(180)).run();
+  await db.prepare(
+    "INSERT INTO media_storage_links(user_key,media_id,provider,path,url,created_at,updated_at) VALUES(?,4,'nas',?,'javascript:void(0)',1,1)"
+  ).bind(owner, "/fixtures/" + "a".repeat(360)).run();
+  await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));
+  await page.setViewportSize({ width: 320, height: 760 });
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const drawer = page.locator(".detail-drawer");
+  const more = drawer.locator(".reader-tags summary");
+  await more.waitFor();
+  await shot("detail-compact");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  assert.ok(await drawer.getByText("长标签29", { exact: true }).isVisible());
+  await page.keyboard.press("Tab");
+  await drawer.locator(".reader-storage summary:focus").waitFor();
+  await page.keyboard.press("Enter");
+  await drawer.getByText(/^\/fixtures\//).waitFor();
+  assert.equal(await drawer.locator(".reader-storage a").count(), 0);
+  assert.ok(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press("Tab");
+  assert.equal(await action(drawer, "编辑").evaluate(el => document.activeElement === el), true);
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.deepEqual(writes, []);
+});

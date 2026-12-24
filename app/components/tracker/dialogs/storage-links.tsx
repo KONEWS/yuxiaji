@@ -5,22 +5,7 @@ import { useEffect, useState } from "react";
 import { removeMediaStorageLink, saveMediaStorageLink, type MediaStorageLink } from "../../../lib/client/media";
 import { RoundedSelect } from "../common";
 import type { FieldActivity } from "./media-fields";
-
-const STORAGE_PROVIDERS = [
-  ["mega", "MEGA"],
-  ["google drive", "Google Drive"],
-  ["onedrive", "OneDrive"],
-  ["dropbox", "Dropbox"],
-  ["baidu", "百度网盘"],
-  ["aliyun", "阿里云盘"],
-  ["quark", "夸克网盘"],
-  ["115", "115"],
-  ["webdav", "WebDAV"],
-  ["s3", "S3 / R2"],
-  ["nas", "NAS"],
-  ["local", "本地文件"],
-  ["other", "其他"],
-] as const;
+import { STORAGE_PROVIDERS, storageProviderLabel } from "../storage-summary";
 
 function emptyStorageLink(): MediaStorageLink {
   return { provider: "mega", label: "原图备份", url: "", path: "", isPrimary: false, state: "linked", note: "" };
@@ -82,7 +67,6 @@ export function StorageLinksField({
       setBusy(false);
     }
   };
-  const displayProvider = (provider: string) => STORAGE_PROVIDERS.find(([id]) => id === provider)?.[1] || provider;
   return (
     <div className={`detail-storage-links ${open ? "open" : "collapsed"}`}>
       <button
@@ -99,7 +83,7 @@ export function StorageLinksField({
           {links.map((link) => (
             <article key={link.id || `${link.provider}-${link.path}-${link.url}`}>
               <div>
-                <b>{displayProvider(link.provider)}</b>
+                <b>{storageProviderLabel(link.provider)}</b>
                 {link.isPrimary && <em>主存储</em>}
                 {link.state === "verified" && <span>已验证</span>}
                 {link.state === "uncertain" && <span className="warn">待核对</span>}

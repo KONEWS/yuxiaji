@@ -32,7 +32,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 | 整体外观和主题 | `app/globals.css`、`app/yuehua*.css`、`app/ziye.css`、`app/preferences.css`、`app/layout.tsx` |
 | 媒体网格、列表和统计 | `app/components/tracker/media-library.tsx`、`library/`、`collection-summary.tsx`、`organize-media.tsx` |
 | 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
-| 添加、详情、画廊图片与存储关联 | `app/components/tracker/dialogs/` 的 `add-modal.tsx`、`detail-drawer.tsx`、`use-add-form.ts`、`use-detail-editor.ts` 和 `storage-links.tsx` |
+| 添加、详情、画廊图片与存储关联 | `app/components/tracker/dialogs/` 的 `add-modal.tsx`、`detail-drawer.tsx`、`detail-reader.tsx`、`use-add-form.ts`、`use-detail-editor.ts` 和 `storage-links.tsx` |
 | 放送预览与日历 | `library/weekly-calendar.tsx`、`dialogs/calendar-modal.tsx` 共用 `common.tsx` 的 `CalendarPoster` 和 `app/lib/calendar-tracking.ts` 的 `calendarEntries` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |

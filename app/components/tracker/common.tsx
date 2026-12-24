@@ -130,9 +130,13 @@ export function RoundedSelect<T extends string | number>({ value, options, onCha
     if (!open) return;
     const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setCursor(null); };
     const closeOnResize = () => setCursor(null);
+    // A tap may bring a control into view. Ignore the pending scroll event
+    // from before the menu opened, as well as scrolling within its listbox.
+    const origin = trigger.current?.getBoundingClientRect();
     const handleScroll = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof Node) || !root.current?.contains(target)) setCursor(null);
+      if (event.target instanceof Node && root.current?.contains(event.target)) return;
+      const position = trigger.current?.getBoundingClientRect();
+      if (position?.top !== origin?.top || position?.left !== origin?.left) setCursor(null);
     };
     document.addEventListener("pointerdown", close);
     window.addEventListener("resize", closeOnResize);
@@ -157,7 +161,10 @@ export function RoundedSelect<T extends string | number>({ value, options, onCha
       disabled={!options.length}
       onKeyDown={handleKey}
       onBlur={() => setCursor(null)}
-      onClick={() => setCursor(open ? null : selectedIndex)}
+      onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        setCursor(open ? null : selectedIndex);
+      }}
     >
       <span>{options[selectedIndex]?.label || "请选择"}</span>
       <i className="rounded-select-chevron" aria-hidden="true" />

@@ -4,77 +4,78 @@ import { CollectionNumber, CoverImage, Rating } from "../common";
 import { DETAIL_SOURCE_LABELS } from "../../../lib/client/detail-record";
 import type { useDetailEditor } from "./use-detail-editor";
 
-export function DetailSummary({
-  embedded,
-  item,
-  visualSubtypeLabels,
-  draft,
-  setDraft,
-  bangumi,
-  detailLoading,
-  mediaType,
-  setting,
-  isMusic,
-  isVisual,
-  isVideo,
-  isFilm,
-  isVndb,
-  supplementalProvider,
-  cover,
-  galleryImages,
-  visualCover,
-  hasExternalMatch,
-  summaryValue,
-  summaryPending,
-}: ReturnType<typeof useDetailEditor>["summary"]) {
+type Summary = ReturnType<typeof useDetailEditor>["summary"];
+
+export function DetailHero({ data, reading = false }: { data: Summary; reading?: boolean }) {
+  const {
+    item, visualSubtypeLabels, draft, mediaType, isMusic, isVisual, isVideo, cover,
+    galleryImages, visualCover, bangumi,
+  } = data;
+  const externalScore = bangumi?.score || draft.globalScore;
+  return (
+    <section className="detail-hero">
+      <div className={isVisual ? "detail-gallery-cover" : "detail-cover-frame"}>
+        {isVisual && visualCover ? (
+          <GalleryImage
+            className="detail-cover gallery-detail-cover"
+            src={visualCover}
+            alt={`${draft.title}封面`}
+            style={{ objectFit: "contain" }}
+          />
+        ) : (
+          <CoverImage
+            key={cover}
+            className="detail-cover"
+            src={isVisual ? "" : cover}
+            alt={`${draft.title}封面`}
+            placeholder={draft.title.slice(0, 2)}
+            framing={draft.metadata || {}}
+          />
+        )}
+        <CollectionNumber id={item.id} onCover />
+        {isVisual && galleryImages.length > 1 && (
+          <span className="gallery-cover-count">共 {galleryImages.length} 张</span>
+        )}
+      </div>
+      <div>
+        {!isMusic && !isVisual && !isVideo && (
+          <span className="detail-status">{statusLabels[draft.status]}</span>
+        )}
+        <span className={`detail-media media-${mediaType}`}>
+          {isVisual
+            ? visualSubtypeLabels?.[draft.visualSubtype || "other"] || "画廊"
+            : mediaMeta.find(([id]) => id === mediaType)?.[1]}
+        </span>
+        <h3>{draft.title}</h3>
+        {isVisual && draft.author && <p>{draft.author}</p>}
+        {draft.jp && <p>{draft.jp}</p>}
+        {reading && !isVisual && (
+          <div className="reader-scores">
+            <span>个人评分 <b>{draft.score || "未评分"}</b></span>
+            {!!externalScore && !isVideo && <span>站外评分 <b>{externalScore.toFixed(1)}</b></span>}
+          </div>
+        )}
+        {!reading && draft.next && (
+          <div className="detail-next">
+            <b>{draft.next}</b>
+            <small>更新提醒已开启</small>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function DetailSummary(data: Summary) {
+  const {
+    embedded, draft, setDraft, bangumi, detailLoading, setting, isMusic, isVisual, isVideo, isFilm, isVndb,
+    supplementalProvider, hasExternalMatch, summaryValue, summaryPending,
+  } = data;
   return (
     <>
       {!embedded && (
         <>
-          <section className="detail-hero">
-            <div className={isVisual ? "detail-gallery-cover" : "detail-cover-frame"}>
-              {isVisual && visualCover ? (
-                <GalleryImage
-                  className="detail-cover gallery-detail-cover"
-                  src={visualCover}
-                  alt={`${draft.title}封面`}
-                  style={{ objectFit: "contain" }}
-                />
-              ) : (
-                <CoverImage
-                  key={cover}
-                  className="detail-cover"
-                  src={isVisual ? "" : cover}
-                  alt={`${draft.title}封面`}
-                  placeholder={draft.title.slice(0, 2)}
-                  framing={draft.metadata || {}}
-                />
-              )}
-              <CollectionNumber id={item.id} onCover />
-              {isVisual && galleryImages.length > 1 && (
-                <span className="gallery-cover-count">共 {galleryImages.length} 张</span>
-              )}
-            </div>
-            <div>
-              {!isMusic && !isVisual && !isVideo && (
-                <span className="detail-status">{statusLabels[draft.status]}</span>
-              )}
-              <span className={`detail-media media-${mediaType}`}>
-                {isVisual
-                  ? visualSubtypeLabels?.[draft.visualSubtype || "other"] || "画廊"
-                  : mediaMeta.find(([id]) => id === mediaType)?.[1]}
-              </span>
-              <h3>{draft.title}</h3>
-              {isVisual && draft.author && <p>{draft.author}</p>}
-              {draft.jp && <p>{draft.jp}</p>}
-              {draft.next && (
-                <div className="detail-next">
-                  <b>{draft.next}</b>
-                  <small>更新提醒已开启</small>
-                </div>
-              )}
-            </div>
-          </section>
+          <DetailHero data={data} />
           {!isVisual && (
             <section className="detail-personal-rating">
               <div>

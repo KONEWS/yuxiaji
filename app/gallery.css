@@ -154,13 +154,14 @@ html:has(.gallery-viewer[open]) { overflow: hidden; }
 .photo-heading button { padding: 0 14px; height: 40px; flex: none; background: var(--primary-surface); color: var(--primary-ink); border: 1px solid var(--primary-border); box-shadow: var(--primary-shadow); border-radius: 20px; font-size: 13px; font-weight: 600; }
 .photo-heading button:hover { filter: brightness(.97); }
 .photo-details dl { display: grid; gap: 13px; margin: 20px 0; padding: 20px 0; border-block: 1px solid var(--line); }
-.photo-details dl div { display: grid; grid-template-columns: 74px 1fr; gap: 10px; }
-.photo-details dt, .photo-sources h3 { color: var(--muted); font-size: 13px; margin: 0; font-weight: 400; }
+.photo-details dl > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; }
+.photo-details dt { color: var(--muted); font-size: 13px; margin: 0; font-weight: 400; }
 .photo-details dd { margin: 0; font-variant-numeric: tabular-nums; }
 .photo-tags { display: flex; flex-wrap: wrap; gap: 6px 12px; color: color-mix(in srgb, var(--accent) 55%, var(--ink)); font-size: 13px; }
 .photo-overview, .photo-details details p { white-space: pre-wrap; color: var(--ink); line-height: 1.85; }
-.photo-sources, .photo-details details { margin-top: 20px; }
-.photo-sources a { display: inline-block; padding: 6px 14px 6px 0; color: var(--accent); text-underline-offset: 4px; }
+.photo-details > details { margin-top: 20px; }
+.photo-details dl a { color: var(--ink); text-underline-offset: 3px; }
+.photo-details dl summary { padding: 0; color: inherit; }
 .photo-details summary { cursor: pointer; color: var(--muted); padding: 10px 0; }
 .theme-yuehua .detail-drawer:has(.detail-content[data-media-type="visual"]) { background: linear-gradient(145deg, #f8fbff, #f5f4fc); }
 
