@@ -501,3 +501,113 @@ test("gallery input errors leave the browser create key free, uncertain database
   assert.equal(uncertain.body.code, "operation_outcome_unknown");
   assert.equal((await db.prepare("SELECT status_code FROM agent_operations WHERE idempotency_key='uncertain'").first()).status_code, 102);
 });
+
+function agentApi({ worker, nova }) {
+  return async (path, method = "GET", body, key = randomUUID()) => {
+    const res = await worker.dispatchFetch("http://localhost/api/agent/" + path, {
+      method, headers: { authorization: "Bearer " + nova, "idempotency-key": key, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+}
+
+test("tag replacement checks supplied media revision, including concurrent writes and replay", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = agentApi(fixture);
+  const { id } = (await api("media", "POST", { title: "Tags", tags: ["old"] })).body.subject;
+  const expectedRevision = (await api("media?id=" + id)).body.subject.revision;
+  const writes = await Promise.all(["first", "second"].map(tag => api("tags", "POST", { id, expectedRevision, tags: [tag] })));
+  assert.deepEqual(writes.map(w => w.status).sort(), [200, 409]);
+  const latest = writes.find(w => w.status === 200).body.tags;
+  for (let i = 0; i < 2; i++) {
+    const stale = await api("tags", "POST", { id, expectedRevision, tags: ["old"] }, "stale-replace");
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.code, "media_conflict");
+  }
+  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, latest);
+  assert.equal((await api("tags", "POST", { id, tags: ["legacy"] })).status, 200);
+  assert.equal((await api("tags", "POST", { id, tags: Array.from({ length: 31 }, (_, i) => String(i)) })).status, 400);
+  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, ["legacy"]);
+});
+
+test("tag deletion filters both full columns before considering the 30 tag limit", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const api = agentApi(fixture);
+  for (const [id, count, extra] of [[1, 30, 1], [2, 29, 2], [3, 30, 2]]) {
+    const tags = Array.from({ length: count }, (_, i) => "primary-" + i);
+    const roles = Array.from({ length: extra }, (_, i) => "role-" + i);
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,tags,character_tags,updated_at) VALUES(?,?,'anime','Tags',?,?,1)")
+      .bind(id, owner, JSON.stringify(tags), JSON.stringify(roles)).run();
+  }
+  const removed = await api("tags?tag=primary-0", "DELETE");
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.changed, 3);
+  const rows = (await db.prepare("SELECT id,tags,character_tags FROM user_subjects ORDER BY id").all()).results;
+  for (const { id, tags, character_tags } of rows) {
+    const all = [...JSON.parse(tags), ...JSON.parse(character_tags)];
+    assert.deepEqual(all, [...Array.from({ length: id === 2 ? 28 : 29 }, (_, i) => "primary-" + (i + 1)), "role-0", ...(id === 1 ? [] : ["role-1"])]);
+    assert.deepEqual((await api("media?id=" + id)).body.subject.tags, all);
+  }
+  assert.equal((await api("tags?tag=role-1", "DELETE")).body.changed, 2);
+  const snapshot = await db.prepare("SELECT deletion_snapshot FROM agent_operations WHERE action='remove' ORDER BY id LIMIT 1").first();
+  assert.equal(JSON.parse(snapshot.deletion_snapshot).length, 3);
+});
+
+test("tag and provenance columns remain byte-identical during unrelated partial writes", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const api = agentApi(fixture);
+  const browser = await browserApi(fixture);
+  const primary = JSON.stringify(Array.from({ length: 30 }, (_, i) => "tag-" + i));
+  for (const [id, type] of [[1, "anime"], [2, "visual"], [3, "video"]]) {
+    await db.prepare(`INSERT INTO user_subjects(id,user_key,type,title,tags,character_tags,note,score,global_score,source,metadata,updated_at)
+      VALUES(?,?,?,'item',?,'[ "role" ]',' note ',8,7.5,'local','{"sources":{"anilist":"123"}}',1)`).bind(id, owner, type, primary).run();
+  }
+  const inspect = () => db.prepare("SELECT id, tags, character_tags, note, score, global_score, source, metadata FROM user_subjects ORDER BY id").all().then(r => r.results);
+  const before = await inspect();
+  await db.prepare("CREATE TRIGGER tags_untouched BEFORE UPDATE OF tags,character_tags ON user_subjects BEGIN SELECT RAISE(ABORT,'tag write'); END").run();
+  for (const [id, route] of [[1,"media"],[2,"gallery"],[3,"video"]]) {
+    assert.equal((await api(route, "PATCH", { id, title: "edited" })).status, 200);
+    const current = (await browser("/api/media?id=" + id)).body.subjects[0];
+    assert.equal(current.tags.length, 31);
+    assert.equal((await browser("/api/media", "POST", { id, collection: "New", expectedRevision: current.revision })).status, 200);
+  }
+  assert.deepEqual(await inspect(), before);
+});
+
+test("versioned browser saves never create records with missing or deleted IDs", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const { id, revision } = (await api("/api/media", "POST", { title: "Original" })).body.subject;
+  assert.equal((await api("/api/media?id=" + id, "DELETE")).status, 200);
+  for (const target of [id, undefined, null, 0, -2, "oops"]) {
+    const request = await api("/api/media", "POST", { id: target, title: "Stale", expectedRevision: revision });
+    assert.ok([404, 409].includes(request.status));
+  }
+  assert.equal((await api("/api/media")).body.subjects.length, 0);
+});
+
+test("device recovery against the browser API retains ID, version and untouched fields", async t => {
+  const { DeviceDraftWriter } = await import("../app/lib/client-save-state.ts");
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const writer = new DeviceDraftWriter();
+  const draft = { name: "Initial", category: "audio", status: "active", tags: ["Project Sekai"], review: "memo", rating: 9, receiptImage: "/test/receipt" };
+  const calls = [];
+  const write = async payload => {
+    calls.push(payload);
+    const result = await api("/api/devices", "POST", payload);
+    assert.equal(result.status, 200);
+    if (calls.length === 1) throw new Error("lost");
+    return result.body;
+  };
+  await assert.rejects(writer.save(draft, write), /lost/);
+  const recovered = await writer.save({ ...draft, name: "Changed" }, write);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(Object.keys(calls[2]).sort(), ["expectedUpdatedAt", "id", "name"]);
+  assert.equal(calls[2].id, recovered.id);
+  const rows = (await fixture.db.prepare("SELECT id,name,review,rating,tags,receipt_image FROM user_devices").all()).results;
+  assert.deepEqual(rows, [{ id: recovered.id, name: "Changed", review: "memo", rating: 9, tags: JSON.stringify(draft.tags), receipt_image: draft.receiptImage }]);
+});

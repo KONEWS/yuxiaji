@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DevicePayload } from "../app/lib/client-api";
+import type { DevicePayload, DeviceWritePayload } from "../app/lib/client-api";
 // @ts-expect-error Node's TypeScript loader requires an explicit extension.
-import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter } from "../app/lib/client-save-state.ts";
+import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter, requireMediaTarget } from "../app/lib/client-save-state.ts";
 
 test("a failed initial preference read never writes cached defaults", async () => {
   const writer = new PreferenceWriter<{ font: string; collections: string[] }>();
@@ -73,11 +73,11 @@ const deviceDraft = { name: "测试设备", category: "audio", subCategory: "耳
 
 test("lost device creation responses replay the original key and preserve newer draft changes", async () => {
   const writer = new DeviceDraftWriter();
-  const calls: Array<{ id?: number; idempotencyKey?: string; name: string }> = [];
-  const write = async (payload: DevicePayload) => {
+  const calls: Array<{ id?: number; idempotencyKey?: string; name?: string }> = [];
+  const write = async (payload: DeviceWritePayload) => {
     calls.push(payload);
     if (calls.length === 1) throw new Error("response lost after insert");
-    return { device: { ...payload, id: 18 } };
+    return { device: { ...deviceDraft, ...payload, id: 18, updatedAt: 42 } };
   };
   await assert.rejects(writer.save(deviceDraft, write), /response lost/);
   const updated = { ...deviceDraft, name: "修改后的设备" };
@@ -93,10 +93,10 @@ test("lost device creation responses replay the original key and preserve newer 
 test("a failed update after device recovery retains the confirmed ID for retry", async () => {
   const writer = new DeviceDraftWriter();
   const calls: Array<{ id?: number; idempotencyKey?: string }> = [];
-  const write = async (payload: DevicePayload) => {
+  const write = async (payload: DeviceWritePayload) => {
     calls.push(payload);
     if (calls.length === 1 || calls.length === 3) throw new Error("offline");
-    return { device: { ...payload, id: 19 } };
+    return { device: { ...deviceDraft, ...payload, id: 19, updatedAt: 43 } };
   };
   await assert.rejects(writer.save(deviceDraft, write), /offline/);
   const updated = { ...deviceDraft, name: "新名称" };
@@ -113,12 +113,40 @@ test("editing an existing device does not create a new idempotent operation", as
   const expected = { ...deviceDraft, id: 20 };
   await writer.save(expected, async (payload) => {
     submitted = payload;
-    return { device: { ...payload, id: 20 } };
+    return { device: { ...deviceDraft, ...payload, id: 20 } };
   });
   assert.deepEqual(submitted, expected);
 });
 
 test("an unconfirmed device response cannot be presented as a successful save", async () => {
   const writer = new DeviceDraftWriter();
-  await assert.rejects(writer.save(deviceDraft, async (payload) => ({ device: { ...payload, id: 0 } })), /服务器未确认/);
+  await assert.rejects(writer.save(deviceDraft, async (payload) => ({ device: { ...deviceDraft, ...payload, id: 0 } })), /服务器未确认/);
+});
+
+test("device creation recovery retries only the changed fields against the original receipt timestamp", async () => {
+  for (const updatedAt of [1700000000000, "2023-11-14T22:13:20.000Z"]) {
+    const writer = new DeviceDraftWriter();
+    const draft = { ...deviceDraft, review: "保留", rating: 8, tags: ["Project Sekai"], receiptImage: "/test/receipt" };
+    const calls: object[] = [];
+    const write = async (payload: Partial<DevicePayload>) => {
+      calls.push(payload);
+      if (calls.length === 1 || calls.length === 3) throw new Error("offline");
+      return { device: { ...draft, ...payload, id: 44, updatedAt } };
+    };
+    await assert.rejects(writer.save(draft, write), /offline/);
+    const changed = { ...draft, name: "新名称" };
+    await assert.rejects(writer.save(changed, write), /offline/);
+    await writer.save(changed, write);
+    assert.deepEqual(calls[0], calls[1]);
+    assert.deepEqual(calls[2], { id: 44, expectedUpdatedAt: 1700000000000, name: "新名称" });
+    assert.deepEqual(calls[3], calls[2]);
+  }
+});
+
+test("only genuinely new drafts may enter creation when a queued item disappears", () => {
+  assert.throws(() => requireMediaTarget(undefined, true, 22), /原收藏/);
+  assert.throws(() => requireMediaTarget(23, true, 22), /原收藏/);
+  assert.throws(() => requireMediaTarget(undefined, true), /原收藏/);
+  requireMediaTarget(22, true, 22);
+  requireMediaTarget(undefined, false);
 });

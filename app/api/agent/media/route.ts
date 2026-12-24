@@ -1,6 +1,6 @@
 import { captureDeletion } from "../../../lib/deletion-snapshot";
 import { updateAgentSubject, agentWriteStatus } from "../../../lib/agent-gallery-write";
-import { mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "../../../lib/media-revisions";
+import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "../../../lib/media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
@@ -139,12 +139,13 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
         if (finishError) return errorJson(finishError, "媒体操作记录失败");
         return agentJson(payload, 404);
       }
-      const next = sanitizeSubject(mergeMediaPatch(existing, body));
+      const next = sanitizeSubject(mergeMediaPatch(existing, body), body);
       await updateAgentSubject(db, identity, existing, next, body);
       [row] = await db.select().from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
       if (!row) throw new Error("保存后的媒体记录无法读取");
       status = 200;
     } else {
+      if (body.expectedRevision !== undefined) throw new MediaConflictError();
       const next = sanitizeSubject(body);
       const subject = { ...next, userKey: identity.userKey };
       const created = await createWithGallery(db, subject, initialGalleryImages(subject, body.images));

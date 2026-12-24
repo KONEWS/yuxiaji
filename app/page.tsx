@@ -19,7 +19,8 @@ import { LibraryCache, removeLegacyCache, watchLogout } from "./lib/library-cach
 import { flushClientCache, queueClientCache } from "./lib/client-cache";
 import { countTags, libraryControls, mediaInScope } from "./lib/library-filters";
 import { defaultMediaOrder, formatBeijingTime, mediaSettings, normalizeMediaOrder, sanitizeCollectionName, scoreLabels, splitTags } from "./lib/tracker-data";
-import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter } from "./lib/client-save-state";
+import { mediaTags } from "./lib/organize-media";
+import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter, requireMediaTarget } from "./lib/client-save-state";
 import { calendarSourceTokens, calendarEntryMatches, isTrackedCalendarEntry, setCalendarTracking } from "./lib/calendar-tracking";
 import { refreshBangumiRecords } from "./lib/agent-hikari";
 import { normalizeMediaSource } from "./lib/media-source";
@@ -105,7 +106,7 @@ function normalizeLoadedTags(value: unknown) {
       values = splitTags(value);
     }
   }
-  return Array.from(new Set(values.map((tag) => String(tag).trim().slice(0, 80)).filter(Boolean))).slice(0, 30);
+  return Array.from(new Set(values.map((tag) => String(tag).trim()).filter(Boolean)));
 }
 
 function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, index = 0): Anime {
@@ -124,7 +125,7 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
   const globalScore = Number(item.globalScore);
   const loadedTags = normalizeLoadedTags(item.tags);
   const loadedCharacterTags = normalizeLoadedTags(item.characterTags);
-  const personalTags = Array.from(new Set([...loadedTags, ...loadedCharacterTags])).slice(0, 30);
+  const personalTags = Array.from(new Set([...loadedTags, ...loadedCharacterTags]));
   const storedImage = mediaType === "visual" ? undefined : typeof (item.image ?? item.cover) === "string" ? String(item.image ?? item.cover) : undefined;
   const image = !subjectId && storedImage?.startsWith("/api/cover?") ? undefined : storedImage;
   const thumbnail = typeof item.thumbnail === "string" ? item.thumbnail : ["visual", "video"].includes(mediaType) && typeof item.image === "string" ? item.image : undefined;
@@ -173,7 +174,7 @@ function normalizeLoadedAnime(item: Partial<Anime> & Record<string, unknown>, in
 }
 
 function mediaPayload(item: Anime, id?: number): MediaRecordPayload {
-  const tags = splitTags([...item.tags, ...(item.characterTags || [])].join("，"));
+  const tags = mediaTags(item);
   return {
     ...(id ? { id } : {}),
     mediaType: item.mediaType || "anime",
@@ -295,6 +296,14 @@ export default function Home() {
   const [preferencesSaving, setPreferencesSaving] = useState(false);
   const preferenceWriter = useRef(new PreferenceWriter<Record<string, unknown>>());
   const [mediaSaveStates, setMediaSaveStates] = useState<Record<number, string>>({});
+  const batchLock = useRef(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const beginBatch = () => {
+    if (batchLock.current) return;
+    batchLock.current = true;
+    setBatchBusy(true);
+    return () => { batchLock.current = false; setBatchBusy(false); };
+  };
   const confirmedMedia = useRef(new Map<number, Anime>());
   const failedMediaSaves = useRef(new Map<number, { item: Anime; original?: Anime }>());
   const pendingMediaChanges = useRef(new Map<number, Map<number, { patch: MediaUpdatePayload; originalRevision?: string }>>());
@@ -596,6 +605,7 @@ export default function Home() {
     const changes = pendingMediaChanges.current.get(queueId) || new Map<number, { patch: MediaUpdatePayload; originalRevision?: string }>();
     changes.set(version, { patch, originalRevision: original ? original.revision || "" : undefined });
     pendingMediaChanges.current.set(queueId, changes);
+    const requiresExisting = Boolean(original || item.revision || persistedMediaIds.current.has(item.id) || mediaServerIds.current.has(queueId));
     const loadedAtEnqueue = !persistedMediaIds.current.has(item.id) || confirmedMedia.current.has(item.id);
     setMediaSaveStates((states) => ({ ...states, [queueId]: "" }));
     const previous = mediaSaveQueues.current.get(queueId) || Promise.resolve();
@@ -603,6 +613,7 @@ export default function Home() {
       if (!stateLoaded || mediaLoadError) throw new Error("请等待收藏读取成功后再保存");
       const existingId = mediaServerIds.current.get(queueId)
         || (persistedMediaIds.current.has(item.id) ? item.id : undefined);
+      requireMediaTarget(existingId, requiresExisting, original?.id);
       const confirmed = existingId ? confirmedMedia.current.get(existingId) : undefined;
       if (existingId && (!loadedAtEnqueue || !confirmed?.revision)) throw new Error("尚未读取到云端最新收藏，请刷新后重试。");
       const pending = [...(pendingMediaChanges.current.get(queueId)?.entries() || [])].filter(([key]) => key <= version).map(([, change]) => change);
@@ -888,6 +899,12 @@ export default function Home() {
     }
   };
   const deleteSelectedAnime = async (ids: number[]) => {
+    const release = beginBatch();
+    if (!release) return false;
+    try { return await deleteSelection(ids); }
+    finally { release(); }
+  };
+  const deleteSelection = async (ids: number[]) => {
     if (!stateLoaded || mediaLoadError) { setToast("请等待收藏读取成功后再删除；读取失败时请重新加载。"); return false; }
     const libraryIds = searchIndex ?? new Set(anime.map(item => item.id));
     const uniqueIds = Array.from(new Set(ids)).filter((id) => libraryIds.has(id));
@@ -1116,7 +1133,8 @@ export default function Home() {
       coverZoom: deviceForm.coverZoom,
       coverOffsetX: deviceForm.coverOffsetX,
       coverOffsetY: deviceForm.coverOffsetY,
-      tags: deviceForm.tags.split(/[,，、\s]+/).map((tag) => tag.trim()).filter(Boolean).slice(0, 12),
+      tags: deviceDraft && deviceForm.tags === deviceDraft.tags.join("，")
+        ? deviceDraft.tags : deviceForm.tags.split(/[,，、\n]+/).map((tag) => tag.trim()).filter(Boolean).slice(0, 12),
       rating: deviceForm.rating !== "" && Number.isInteger(Number(deviceForm.rating)) ? Math.min(10, Math.max(1, Number(deviceForm.rating))) : null,
       review: deviceForm.review.trim(),
       updatedAt: Date.now(),
@@ -1250,11 +1268,13 @@ export default function Home() {
     closeSecondary(); setToast("修改已保存");
   };
   const removeAnime = (id: number) => {
+    const release = beginBatch();
+    if (!release) { setToast("请先等待当前批量操作结束。"); return; }
     const removed = anime.find((item) => item.id === id);
     setAnime((items) => items.filter((item) => item.id !== id));
     void removePersistedAnime(id).then((deleted) => {
       if (!deleted && removed) setAnime((items) => items.some((item) => item.id === id) ? items : [...items, removed]);
-    });
+    }).finally(release);
     closeSecondary(); setToast("条目已移除");
   };
   const uploadBackground = async (file?: File) => {
@@ -1395,9 +1415,9 @@ export default function Home() {
         beijingTime={beijingTime} activeCollectionTotal={statusCounts.watching} activeMediaCounts={activeMediaCounts}
         activeDeviceCount={activeDeviceCount} totalInvestment={totalInvestment}
       />}
-      {activeView === "acg" ? <MediaLibrary searchGroups={searchGroups} ready={locationReady && stateLoaded && !mediaLoadError} searching={searchingLibrary} clearSearch={() => setListQuery("")}
+      {activeView === "acg" ? <MediaLibrary batch={{ busy: batchBusy, begin: beginBatch }} searchQuery={listQuery} searchGroups={searchGroups} ready={locationReady && stateLoaded && !mediaLoadError} searching={searchingLibrary} clearSearch={() => setListQuery("")}
         galleryEditor={{
-          load: loadDetail, pending: (id) => mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
+          load: loadDetail, pending: (id) => pendingMediaChanges.current.has(mediaLocalIds.current.get(id) || id) || mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
           save: async (item, original) => {
             await persistAnime(item, original);
             return confirmedMedia.current.get(item.id) || item;

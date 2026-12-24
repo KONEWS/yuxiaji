@@ -333,6 +333,9 @@ export type DevicePayload = {
   review?: string;
 };
 
+export type DeviceWritePayload = DevicePayload | (Partial<DevicePayload> & { id: number; expectedUpdatedAt: number });
+export type SavedDevice = DevicePayload & { id: number; updatedAt?: number | string };
+
 export type DeviceListPayload = {
   devices: Array<DevicePayload & { id: number; updatedAt?: number }>;
   stats: { count: number; active: number; totalInvestment: number };
@@ -347,13 +350,13 @@ export async function loadDevices(params: { category?: string; subCategory?: str
   return readJson<DeviceListPayload>(response);
 }
 
-export async function saveDevice(device: DevicePayload) {
+export async function saveDevice(device: DeviceWritePayload) {
   const response = await fetch("/api/devices", {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(device),
   });
-  return readJson<{ ok: boolean; device: DevicePayload & { id: number } }>(response);
+  return readJson<{ ok: boolean; device: SavedDevice }>(response);
 }
 
 export async function removeDevice(id: number) {

@@ -6,7 +6,7 @@ import { clampCoverOffset, clampCoverPosition, clampCoverZoom } from "../../lib/
 import { DEVICE_STATUSES, deviceCategory, deviceStatusLabel, type DeviceCategoryDefinition, type DeviceCategoryLabels } from "../../lib/constants";
 import { CoverImage, RoundedSelect } from "./common";
 
-export function normalizeDevice(item: Partial<Device> & { id: number }): Device {
+export function normalizeDevice(item: Omit<Partial<Device>, "updatedAt"> & { id: number; updatedAt?: number | string }): Device {
   const parsedRating = item.rating == null ? null : Number(item.rating);
   const parsedUpdatedAt = item.updatedAt == null ? NaN : typeof item.updatedAt === "number" ? item.updatedAt : Date.parse(String(item.updatedAt));
   return {

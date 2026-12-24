@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { getDb } from "../../db";
 import { userSubjectImages, userSubjects } from "../../db/schema";
+import { mediaPatch, TagInputError } from "./media-write";
 import type { sanitizeSubject } from "../api/media/route";
 import { hasAgentPermission, type AgentIdentity } from "./agent-auth";
 import { cleanupDeletedGalleryAssets, GalleryInputError, galleryWithNewCover, planGalleryImageSync, sanitizeGalleryImages } from "./gallery-images";
@@ -11,7 +12,7 @@ export class GalleryPermissionError extends Error {
 }
 
 export function agentWriteStatus(error: unknown) {
-  return error instanceof GalleryInputError ? 400 : error instanceof GalleryPermissionError ? 403 : error instanceof MediaConflictError ? 409 : 500;
+  return error instanceof GalleryInputError || error instanceof TagInputError ? 400 : error instanceof GalleryPermissionError ? 403 : error instanceof MediaConflictError ? 409 : 500;
 }
 
 export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity: AgentIdentity,
@@ -21,7 +22,7 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
   const { id } = existing;
   const canRemove = hasAgentPermission(identity, "gallery:delete");
   const rows = snapshotGalleryImages(existing.snapshot);
-  const writes: MediaWriteQuery[] = [db.update(userSubjects).set(next).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, userKey)))];
+  const writes: MediaWriteQuery[] = [db.update(userSubjects).set(mediaPatch(next, existing.type, body)).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, userKey)))];
   const unused: string[] = [];
   if (canRemove && existing.image && existing.image !== next.image) unused.push(existing.image);
   if (canRemove && existing.type !== "visual" && existing.thumbnail && existing.thumbnail !== next.thumbnail) unused.push(existing.thumbnail);

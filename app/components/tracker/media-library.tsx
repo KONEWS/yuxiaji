@@ -1,5 +1,6 @@
 "use client";
 
+import type { BatchAccess } from "../../lib/organize-media";
 import { CollectionSummary, OrganizeMedia } from "./organize-media";
 import { ArchiveReview } from "./archive-review";
 import { lazy, useCallback, useEffect, useMemo, useState } from "react";
@@ -145,6 +146,8 @@ function WeeklyCalendar({ open, toggle, titleMode, airingSchedules, anime }: { o
 }
 
 type MediaLibraryProps = {
+  batch: BatchAccess;
+  searchQuery: string;
   searchGroups: Map<MediaType, number>;
   ready: boolean; searching: boolean; clearSearch: () => void;
   anime: Anime[]; visibleAnime: Anime[]; collections: string[]; activeStatus: Status | "all"; setActiveStatus: (value: Status | "all") => void; statusCounts: Record<Status | "all", number>;
@@ -232,6 +235,9 @@ export function MediaLibrary(props: MediaLibraryProps) {
     const common = available.filter((entry) => !entry.pinned);
     return [...pinned, ...common].slice(0, 15);
   }, [tagCounts]);
+  const selectionScope = selectionMode ? JSON.stringify([props.searchQuery, props.activeMedia, props.includeStandaloneMedia,
+    props.activeStatus, props.activeCollection, props.activeTags, props.ratingScope, props.scoreFloor, props.hideDropped,
+    props.musicAlbum, props.musicArtist, props.musicLyricist, props.animeSongsOnly, props.visualSubtype, props.videoSubtype]) : "";
   const selectedVisibleIds = useMemo(() => selectedIds.size ? props.visibleAnime.filter((item) => selectedIds.has(item.id)).map((item) => item.id) : [], [props.visibleAnime, selectedIds]);
   const allVisibleSelected = props.visibleAnime.length > 0 && selectedVisibleIds.length === props.visibleAnime.length;
   const toggleSelection = useCallback((id: number) => setSelectedIds((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }), []);
@@ -306,10 +312,10 @@ export function MediaLibrary(props: MediaLibraryProps) {
     {gallery && selectionMode && <div className="gallery-batch">
       <span>选择任一图片会选中整件作品，删除时会移除组内全部图片</span>
       <button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!pageTotal}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button>
-      <button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={!selectedVisibleIds.length}>删除已选作品 {selectedVisibleIds.length}</button>
+      <button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={props.batch.busy || !selectedVisibleIds.length}>删除已选作品 {selectedVisibleIds.length}</button>
     </div>}
     {props.ready && props.activeCollection !== "all" && <CollectionSummary items={props.anime} name={props.activeCollection} />}
-    {props.ready && selectionMode && <OrganizeMedia selected={props.visibleAnime.filter(item => selectedIds.has(item.id))} collections={props.collections} editor={props.galleryEditor} />}
+    {props.ready && selectionMode && <OrganizeMedia key={selectionScope} batch={props.batch} selection={selectedIds} selected={props.visibleAnime.filter(item => selectedIds.has(item.id))} collections={props.collections} editor={props.galleryEditor} />}
     {(!gallery || filtersOpen) && <>
     <div className="collection-controls"><div className="media-tabs" aria-label="媒体分类">{orderedMediaMeta.filter(([id]) => id === "all" || isCollectionMediaType(id)).map(([id, label, icon], index) => <button key={id} draggable={canDragMedia && id !== "all"} onDragStart={() => { if (canDragMedia && id !== "all") props.mediaDragIndex.current = index; }} onDragEnd={() => { props.mediaDragIndex.current = null; }} onDragOver={(event) => { if (canDragMedia && id !== "all") event.preventDefault(); }} onDrop={() => { if (canDragMedia && id !== "all") props.moveMediaTab(index); }} title={id === "all" ? "全部收藏（不含音乐、画廊和视频）" : canDragMedia ? "拖动排序" : label} className={props.activeMedia === id && (id !== "all" || !props.includeStandaloneMedia) ? "active" : ""} onClick={() => selectMedia(id as MediaType | "all")}><i>{icon}</i>{id === "all" ? "综合收藏" : label}</button>)}</div><div className="library-tools"><button className="new-collection" onClick={props.openCollection}>＋ 新建合集</button><button className="collection-menu-button" onClick={props.openCollectionManager} aria-label="管理合集" title="管理合集">☰</button></div></div>
     {props.collections.length > 0 && <nav className="collection-chips collection-row" aria-label="合集">{props.collections.map((name) => <button key={name} className={props.activeCollection === name ? "active" : ""} onClick={() => props.selectCollection(name)}>{name}</button>)}</nav>}
@@ -321,7 +327,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
         {props.activeStatus === "all" && (props.activeMedia === "all" || isCollectionMediaType(props.activeMedia)) && <label className={props.hideDropped ? "active" : ""}><input type="checkbox" checked={props.hideDropped} onChange={(event) => props.setHideDropped(event.target.checked)} />隐藏抛弃</label>}
       </div>}
       <div className="sort-filter-actions">
-        {gallery ? <button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("visual")}>管理子类型</button> : <>{selectionMode && <><button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!props.visibleAnime.length}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button><button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={!selectedVisibleIds.length}>删除已选{selectedVisibleIds.length ? ` ${selectedVisibleIds.length}` : ""}</button></>}<button type="button" className={`batch-select-trigger ${selectionMode ? "active" : ""}`} onClick={toggleSelectionMode} aria-pressed={selectionMode}>{selectionMode ? "取消选择" : "批量选择"}</button></>}
+        {gallery ? <button type="button" className="inline-manage-button" onClick={() => props.openSubtypeManager("visual")}>管理子类型</button> : <>{selectionMode && <><button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!props.visibleAnime.length}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button><button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={props.batch.busy || !selectedVisibleIds.length}>删除已选{selectedVisibleIds.length ? ` ${selectedVisibleIds.length}` : ""}</button></>}<button type="button" className={`batch-select-trigger ${selectionMode ? "active" : ""}`} onClick={toggleSelectionMode} aria-pressed={selectionMode}>{selectionMode ? "取消选择" : "批量选择"}</button></>}
         <RoundedSelect className="sort-select" closeOnScroll={!isGallery} value={props.sortMode} onChange={props.setSortMode} options={props.sortOptions} ariaLabel="排序方式" />
       </div>
     </div>

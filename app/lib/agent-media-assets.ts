@@ -1,6 +1,6 @@
 import { captureDeletion } from "./deletion-snapshot";
 import { updateAgentSubject, agentWriteStatus } from "./agent-gallery-write";
-import { mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "./media-revisions";
+import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "./media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userSubjects } from "../../db/schema";
@@ -210,7 +210,7 @@ function normalizedInput(type: AgentAssetType, body: Record<string, unknown>, ex
     : body.metadata;
   const input = { ...base, ...body };
   const normalized = type === "video" ? normalizeVideoFields(input, body) : input;
-  return sanitizeSubject({ ...normalized, metadata, type, mediaType: type });
+  return sanitizeSubject({ ...normalized, metadata, type, mediaType: type }, body);
 }
 
 function assetWithAgent(row: typeof userSubjects.$inferSelect, type: AgentAssetType, agent: AgentIdentity["agent"], images?: GalleryImageRow[], storageLinks?: unknown[]) {
@@ -234,6 +234,7 @@ async function writeAsset(request: Request, identity: AgentIdentity, type: Agent
         return agentJson(payload, 404);
       }
     }
+    if (!existing && body.expectedRevision !== undefined) throw new MediaConflictError();
     const next = normalizedInput(type, body, existing);
     if (type === "visual" && action === "create") {
       const duplicate = await findGalleryDuplicate(db, identity.userKey, body);

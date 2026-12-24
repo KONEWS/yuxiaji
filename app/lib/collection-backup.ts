@@ -239,7 +239,7 @@ function parseSubject(value: unknown, index: number): BackupSubject {
     throw new CollectionBackupError(`第 ${index + 1} 条收藏存储关联超过 ${MAX_BACKUP_LINKS_PER_SUBJECT} 条`);
   }
   const tags = Array.isArray(value.tags)
-    ? value.tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 30)
+    ? Array.from(new Set(value.tags.map((tag) => String(tag).trim()).filter(Boolean)))
     : [];
   for (const field of ["image", "thumbnail"] as const) {
     if (value[field] !== undefined && value[field] !== null && typeof value[field] !== "string") throw new CollectionBackupError(`${field} 必须是字符串或 null`);

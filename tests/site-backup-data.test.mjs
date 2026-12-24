@@ -485,3 +485,15 @@ test("legacy plain tags survive snapshot guards and restore as separate JSON arr
   const imported = await api("/api/backup/import", { mode: "import", confirmed: true, expectedRevision: preview.body.revision, backup: legacy });
   assert.equal(imported.status, 200, JSON.stringify(imported.body));
 });
+
+test("legacy collection round-trip keeps the full union of two historical tag columns", async () => {
+  const primary = Array.from({ length: 30 }, (_, i) => "tag-" + i);
+  const extra = ["Project Sekai", "朝、夕"];
+  await sql([{ sql: "UPDATE user_subjects SET tags=?, character_tags=? WHERE id=10 AND user_key=?",
+    params: [JSON.stringify(primary), JSON.stringify(extra), owner] }]);
+  const backup = await collection();
+  assert.deepEqual(backup.subjects.find(row => row.id === 10).tags, [...primary, ...extra]);
+  const result = await api("/api/backup/import", { mode: "import", confirmed: true, backup });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual((await collection()).subjects.find(row => row.id === 10).tags, [...primary, ...extra]);
+});

@@ -1,6 +1,7 @@
 import { and, desc, eq, like, or, type SQL } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../db/schema";
+import { mediaPatch, TagInputError, validateTagList } from "../../lib/media-write";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
 import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
@@ -19,8 +20,8 @@ function parseText(value: unknown, max: number) {
 }
 
 export function parseTags(value: unknown) {
-  const normalize = (tag: unknown) => (typeof tag === "string" || typeof tag === "number") ? String(tag).trim().slice(0, 80) : "";
-  const unique = (items: unknown[]) => Array.from(new Set(items.map(normalize).filter(Boolean))).slice(0, 30);
+  const normalize = (tag: unknown) => (typeof tag === "string" || typeof tag === "number") ? String(tag).trim() : "";
+  const unique = (items: unknown[]) => Array.from(new Set(items.map(normalize).filter(Boolean)));
   if (Array.isArray(value)) return unique(value);
   if (typeof value !== "string") return [];
   try {
@@ -32,7 +33,7 @@ export function parseTags(value: unknown) {
 }
 
 // `character_tags` predates the unified personal-tag field. Keep the column
-// for backward compatibility, but expose and persist one canonical tag list.
+// for compatibility. Read the entire union before validating a replacement.
 export function mergeTags(...values: unknown[]) {
   return parseTags(values.flatMap((value) => parseTags(value)));
 }
@@ -53,7 +54,9 @@ function parseMetadataPatch(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export function sanitizeSubject(body: Record<string, unknown>) {
+export function sanitizeSubject(body: Record<string, unknown>, patch: Record<string, unknown> = body) {
+  const writeTags = patch.tags !== undefined || patch.characterTags !== undefined;
+  const tags = writeTags ? validateTagList(mergeTags(body.tags, body.characterTags)) : undefined;
   const type = normalizeMediaType(body.mediaType ?? body.type);
   const total = Number(body.total);
   const progress = Number(body.progress);
@@ -93,7 +96,7 @@ export function sanitizeSubject(body: Record<string, unknown>) {
     globalScore: type === "visual" ? undefined : Number.isFinite(globalScore) && globalScore >= 0 && globalScore <= 10 ? globalScore : null,
     source: ["visual", "movie", "tv", "video"].includes(type) ? (type === "visual" && body.source === "local" ? "local" : "manual") : normalizeMediaSource(body.source, subjectId ? "bangumi" : "manual"),
     collection: parseText(body.collection, 120),
-    tags: JSON.stringify(mergeTags(body.tags, body.characterTags)),
+    tags: tags && JSON.stringify(tags),
     musicAlbum: parseText(body.musicAlbum, 160),
     musicArtist: parseText(body.musicArtist, 160),
     lyricist: parseText(body.lyricist, 160),
@@ -106,7 +109,7 @@ export function sanitizeSubject(body: Record<string, unknown>) {
     pixivPid: parseText(body.pixivPid, 80),
     author: parseText(body.author, 160),
     twitterSource: parseText(body.twitterSource, 500),
-    characterTags: JSON.stringify([]),
+    characterTags: tags && "[]",
     metadata: JSON.stringify(videoMetadata),
     updatedAt: new Date(),
   };
@@ -256,7 +259,6 @@ export async function POST(request: Request) {
     } catch {
       return Response.json({ error: "请求体必须是有效 JSON" }, { status: 400 });
     }
-    const next = sanitizeSubject(body);
     const requestedId = Number(body.id);
     const db = getDb();
     if (Number.isInteger(requestedId) && requestedId > 0) {
@@ -279,8 +281,8 @@ export async function POST(request: Request) {
       // is supplied in a partial payload.
       if (body.note === undefined && body.description !== undefined) merged.note = body.description;
       if (body.image === undefined && body.cover !== undefined) merged.image = body.cover;
-      const updated = sanitizeSubject(merged);
-      const writes: MediaWriteQuery[] = [db.update(userSubjects).set(updated).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))];
+      const updated = sanitizeSubject(merged, body);
+      const writes: MediaWriteQuery[] = [db.update(userSubjects).set(mediaPatch(updated, existing.type, body)).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))];
       const unusedUrls: string[] = existing.image && updated.image !== existing.image ? [existing.image] : [];
       if (updated.type === "visual") {
         let images = body.images;
@@ -304,6 +306,8 @@ export async function POST(request: Request) {
       const subject = await readSavedSubject(db, key, requestedId);
       return Response.json({ ok: true, subject }, { headers: { "cache-control": "no-store" } });
     }
+    if (body.expectedRevision !== undefined) throw new MediaConflictError();
+    const next = sanitizeSubject(body);
     const images = initialGalleryImages({ ...next, userKey: key }, body.images);
     // A stable browser key makes a lost response safe to retry. Older clients
     // without a key remain compatible; a provided invalid key must fail closed.
@@ -336,7 +340,7 @@ export async function POST(request: Request) {
       // second create or overwrite a success receipt that may have committed.
       return Response.json({ error: "收藏创建结果暂时无法确认，请保留原请求重试并核对收藏，不要重复新建。", code: "operation_outcome_unknown", retryable: false }, { status: 503, headers: { "cache-control": "no-store" } });
     }
-    if (error instanceof GalleryInputError) return Response.json({ error: error.message }, { status: 400 });
+    if (error instanceof GalleryInputError || error instanceof TagInputError) return Response.json({ error: error.message }, { status: 400 });
     if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409, headers: { "cache-control": "no-store" } });
     return Response.json({ error: error instanceof Error ? error.message : "保存媒体记录失败" }, { status: 500 });
   }

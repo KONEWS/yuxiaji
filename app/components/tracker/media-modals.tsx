@@ -10,6 +10,7 @@ import { useEffect, useImperativeHandle, type Ref, useMemo, useRef, useState, ty
 import { checkTagAliasChange, ClientApiError, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, removeCustomAiring, removeMediaStorageLink, saveCustomAiring, saveMediaStorageLink, syncAiringSchedules, type MediaStorageLink } from "../../lib/client-api";
 import { normalizeMediaSource } from "../../lib/media-source";
 import { week } from "../../lib/anime-airing-time";
+import { mediaTags } from "../../lib/organize-media";
 import { mediaMeta, mediaSettings, statusLabels, splitTags } from "../../lib/tracker-data";
 import { normalizeMediaMetadata, normalizeMediaSubtype, type SyncSettings, type SubtypeLabels, type SubtypeMedia } from "../../lib/constants";
 import { MAX_GALLERY_IMAGES, mediaImageUrl, normalizeMediaImages, type AddForm, type AiringSchedule, type Anime, type BangumiDetail, type CalendarDay, type CalendarEntry, type MediaImage, type MediaType, type SearchResult, type TagEntry, type TagPreferences } from "../../lib/tracker-types";
@@ -473,7 +474,9 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
   type ExternalDetail = BangumiDetail & { overview?: string; coverImage?: string; originalTitle?: string; genres?: string[]; source?: string };
   const [originalItem] = useState<Anime>(() => item);
   const [draft, setDraft] = useState<Anime>(() => item);
-  const [tagText, setTagText] = useState(() => splitTags([...item.tags, ...(item.characterTags || [])].join("，")).join("，"));
+  const originalTags = mediaTags(originalItem);
+  const initialTagText = originalTags.join("，");
+  const [tagText, setTagText] = useState(initialTagText);
   const [subjectIdTouched, setSubjectIdTouched] = useState(false);
   const [vndbIdTouched, setVndbIdTouched] = useState(false);
   const [sourceIdsTouched, setSourceIdsTouched] = useState<Partial<Record<DetailSourceProvider, boolean>>>({});
@@ -495,7 +498,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
     : imageActivity === "draft" ? "请先添加或清空管理图片中的地址。" : "";
   const blockWrite = busy || verifyBeforeWrite || !!unfinished;
   const dirty = !!unfinished || JSON.stringify({ ...draft, storageLinks: undefined }) !== JSON.stringify({ ...originalItem, storageLinks: undefined })
-    || tagText !== splitTags([...originalItem.tags, ...(originalItem.characterTags || [])].join("，")).join("，")
+    || tagText !== initialTagText
     || JSON.stringify(sourceIdDrafts) !== JSON.stringify(Object.fromEntries(Object.entries(originalItem.metadata?.sources || {}).filter(([provider]) => DETAIL_SOURCE_PROVIDERS.includes(provider as DetailSourceProvider))));
   const { dialogRef, requestClose, canClose } = useDialogBehavior({ close, dirty, busy });
   useImperativeHandle(viewerGuard, () => canClose, [canClose]);
@@ -541,7 +544,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
     ? draft.metadata?.overview || ""
     : draft.metadata?.overview || bangumi?.summary || "";
   const summaryPending = detailLoading && Boolean(detailSubjectId || detailVndbId || detailSupplementalId) && !summaryOverride && !draft.metadata?.overview;
-  const previewTags = splitTags(tagText);
+  const previewTags = tagText === initialTagText ? originalTags : splitTags(tagText);
   const setImageValue = (image: string) => setDraft((current) => ({
     ...current, image, metadata: normalizeMediaMetadata({ ...current.metadata, ...defaultCoverFraming }),
   }));
@@ -705,7 +708,7 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
       const finalSubjectId = nextDraft.subjectId;
       const { total, progress } = normalizeEditableProgress(finalMediaType, nextDraft.total, nextDraft.progress);
       const metadata = normalizeMediaMetadata({ ...nextDraft.metadata, sources: { ...(nextDraft.metadata?.sources || {}), ...sourceIdDrafts }, ...(finalIsVndb && detailVndbId ? { vndbId: detailVndbId, vndbUrl: `https://vndb.org/${detailVndbId}`, provider: "vndb" } : {}), videoSource: finalIsVideo ? nextDraft.metadata?.videoSource || nextDraft.source || "" : nextDraft.metadata?.videoSource });
-      await save({ ...nextDraft, image: finalIsVisual ? undefined : nextDraft.image, subjectId: finalIsVisual || finalIsFilm || finalIsVideo ? undefined : finalIsVndb ? (detailVndbId ? Number(detailVndbId.slice(1)) : undefined) : finalSubjectId, source: finalIsVideo ? "manual" : normalizeMediaSource(nextDraft.source, finalIsVisual || finalIsFilm ? "manual" : finalIsVndb ? "vndb" : finalSubjectId ? "bangumi" : "manual"), videoSubtype: finalIsVideo ? normalizeMediaSubtype(nextDraft.videoSubtype) : "other", metadata, tags: splitTags(tagText), characterTags: [], progress, status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status, total, updatedAt: Date.now() }, originalItem);
+      await save({ ...nextDraft, image: finalIsVisual ? undefined : nextDraft.image, subjectId: finalIsVisual || finalIsFilm || finalIsVideo ? undefined : finalIsVndb ? (detailVndbId ? Number(detailVndbId.slice(1)) : undefined) : finalSubjectId, source: finalIsVideo ? "manual" : normalizeMediaSource(nextDraft.source, finalIsVisual || finalIsFilm ? "manual" : finalIsVndb ? "vndb" : finalSubjectId ? "bangumi" : "manual"), videoSubtype: finalIsVideo ? normalizeMediaSubtype(nextDraft.videoSubtype) : "other", metadata, tags: previewTags, characterTags: [], progress, status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status, total, updatedAt: Date.now() }, originalItem);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "保存失败，草稿已保留，请重试");
     } finally {

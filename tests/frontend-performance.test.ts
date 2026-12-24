@@ -476,7 +476,7 @@ test("library URL restores validated navigation fields, never free-text queries"
 });
 
 // @ts-expect-error Node loads the source TypeScript directly.
-import { planOrganization } from "../app/lib/organize-media.ts";
+import { mediaTags, planOrganization, saveOrganization } from "../app/lib/organize-media.ts";
 
 test("organization appends only new tags and skips missing revisions, occupied collections and excess tags", () => {
   const original = entry(1, { revision: "v1", score: 9, note: "保留", tags: ["原标签"], collection: "已有" });
@@ -488,4 +488,25 @@ test("organization appends only new tags and skips missing revisions, occupied c
   assert.equal(planOrganization([original], { field: "collection", value: "换组" }).skipped, 1);
   assert.equal(planOrganization([{ ...original, mediaType: "visual" }], { field: "status", value: "wish" }).skipped, 1);
   assert.deepEqual(planOrganization([original], { field: "status", value: "wish" }).updates[0].next, { ...original, status: "wish" });
+});
+
+test("organization respects exact stored tags through serialization and stops on cancel or conflict", async () => {
+  const tags = ["Project Sekai", "北,南", "朝、夕", "原，文"];
+  const items = [1, 2, 3].map(id => entry(id, { revision: "v" + id, tags, note: "memo", score: 9 }));
+  const { updates } = planOrganization(items, { field: "tags", value: "追加 一,Project Sekai" });
+  const controller = new AbortController();
+  const saved: number[] = [];
+  await saveOrganization(updates, controller.signal, async (next, original) => {
+    assert.deepEqual(mediaTags(next), [...tags, "追加 一"]);
+    assert.equal(next.score, original.score);
+    assert.equal(next.note, original.note);
+    saved.push(next.id);
+    controller.abort();
+  }, () => {});
+  assert.deepEqual(saved, [1]);
+  await assert.rejects(saveOrganization(updates, new AbortController().signal, async next => {
+    saved.push(next.id);
+    if (next.id === 2) throw new Error("conflict");
+  }, () => {}), /conflict/);
+  assert.deepEqual(saved, [1, 1, 2]);
 });

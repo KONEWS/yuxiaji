@@ -157,7 +157,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
             if (!row) throw new Error("Missing library versions");
             // Even with no D1 edits, the computed next broadcast changes over time.
             const airing = row.airing + "-" + Math.floor(Date.now() / 900_000);
-            return Response.json({ scope, media: row.media, devices: row.devices, preferences: row.preferences, airing },
+            // The old media snapshot clipped historical tags. Invalidate that
+            // section without evicting unrelated image or device caches.
+            return Response.json({ scope, media: "v2:" + row.media, devices: row.devices, preferences: row.preferences, airing },
               { headers: { "cache-control": "private, no-store" } });
           }
           pageScope = scope;

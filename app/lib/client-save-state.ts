@@ -1,4 +1,4 @@
-import type { DevicePayload } from "./client-api";
+import type { DevicePayload, DeviceWritePayload, SavedDevice } from "./client-api";
 
 /** Build a patch without resending untouched fields from an old browser view. */
 export function changedFields<T extends object>(next: T, previous: T): Partial<T> {
@@ -46,28 +46,40 @@ export class PreferenceWriter<T extends object> {
   }
 }
 
+/** An edit must never become a creation just because its ID disappeared from a queue. */
+export function requireMediaTarget(existingId: number | undefined, requiresExisting: boolean, originalId?: number) {
+  if ((requiresExisting && !existingId) || (originalId !== undefined && originalId !== existingId)) {
+    throw new Error("原收藏已移除或编号已变化，请刷新后核对。");
+  }
+}
+
 /** Recover an uncertain creation before applying edits to the same device draft. */
 export class DeviceDraftWriter {
   private creation: { key: string; payload: DevicePayload } | null = null;
-  private confirmedId: number | undefined;
+  private confirmed: SavedDevice | null = null;
 
-  async save(requested: DevicePayload, write: (payload: DevicePayload) => Promise<{ device: DevicePayload & { id: number } }>) {
-    const requireDevice = (result: { device: DevicePayload & { id: number } }) => {
-      if (!Number.isSafeInteger(result?.device?.id) || result.device.id <= 0) {
+  async save(requested: DevicePayload, write: (payload: DeviceWritePayload) => Promise<{ device: SavedDevice }>) {
+    const requireDevice = ({ device }: { device: SavedDevice }) => {
+      if (!Number.isSafeInteger(device?.id) || device.id <= 0) {
         throw new Error("服务器未确认保存结果，草稿已保留，请核对云端藏品。");
       }
-      return result.device;
+      return device;
     };
-    const existingId = requested.id || this.confirmedId;
-    if (existingId) return requireDevice(await write({ ...requested, id: existingId }));
+    if (requested.id) return requireDevice(await write(requested));
     this.creation ||= { key: crypto.randomUUID(), payload: structuredClone(requested) };
-    const created = requireDevice(await write({ ...this.creation.payload, idempotencyKey: this.creation.key }));
-    this.confirmedId = created.id;
-    // The draft may have changed after an earlier response was lost. Recover the
-    // original request first; replaying its key with new fields would conflict.
-    if (Object.keys(changedFields(requested, this.creation.payload)).length) {
-      return requireDevice(await write({ ...requested, id: created.id }));
+    const { key, payload } = this.creation;
+    this.confirmed ||= requireDevice(await write({ ...payload, idempotencyKey: key }));
+    const delta = changedFields(requested, payload);
+    if (!Object.keys(delta).length) return this.confirmed;
+    // Historical receipts encode Date as ISO, newer responses may use milliseconds.
+    const { id, updatedAt } = this.confirmed;
+    const expectedUpdatedAt = typeof updatedAt === "string" ? Date.parse(updatedAt) : updatedAt;
+    if (expectedUpdatedAt === undefined || !Number.isSafeInteger(expectedUpdatedAt)) {
+      throw new Error("服务器未确认藏品版本，请核对云端藏品。");
     }
-    return created;
+    const saved = requireDevice(await write({ ...delta, id, expectedUpdatedAt }));
+    this.confirmed = saved;
+    this.creation.payload = structuredClone(requested);
+    return saved;
   }
 }
