@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { DetailDrawer } from "../lazy-dialogs";
 import { detailFromHistory } from "../../../lib/library-location";
 import type { Notify } from "./use-toast";
 import type { Navigation } from "./use-library-navigation";
@@ -22,6 +23,7 @@ export function useDetailNavigation(
     detailNavigation.current?.abort();
     const controller = new AbortController();
     detailNavigation.current = controller;
+    DetailDrawer.preload();
     try {
       if (!(await loadDetail(id, controller.signal)) || controller.signal.aborted) return;
       const marker = detailFromHistory(history.state);

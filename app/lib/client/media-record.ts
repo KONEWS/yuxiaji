@@ -25,6 +25,7 @@ function normalizeLoadedTags(value: unknown) {
       values = splitTags(value);
     }
   }
+  if (!values.length) return [];
   return Array.from(new Set(values.map((tag) => String(tag).trim()).filter(Boolean)));
 }
 
@@ -60,7 +61,9 @@ export function normalizeLoadedAnime(item: SavedMediaRecord, index = 0): Anime {
   const globalScore = Number(item.globalScore);
   const loadedTags = normalizeLoadedTags(item.tags);
   const loadedCharacterTags = normalizeLoadedTags(item.characterTags);
-  const personalTags = Array.from(new Set([...loadedTags, ...loadedCharacterTags]));
+  const personalTags = loadedCharacterTags.length
+    ? Array.from(new Set([...loadedTags, ...loadedCharacterTags]))
+    : loadedTags;
   const storedImage =
     mediaType === "visual"
       ? undefined

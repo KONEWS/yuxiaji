@@ -1,18 +1,18 @@
 "use client";
 
-import { lazy, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { DEFAULT_AVATAR_INITIAL, type SyncField, type SyncProvider, type SyncSettings } from "../../lib/constants";
 import type { BackgroundTransform } from "../../lib/cover-framing";
 import { useMediaQuery } from "./use-media-query";
 import { ThemeSelector } from "./theme";
-import { LazyPanel } from "./lazy-panel";
+import { LazyPanel, loadPanel } from "./lazy-panel";
 import { SettingsFrame, settingsTitles, type SettingsPage } from "./settings-frame";
 import { SegmentedControl } from "./ui";
 
-const SecurityPanel = lazy(() => import("../security-panel").then(module => ({ default: module.SecurityPanel })));
-const McpManagementDialog = lazy(() => import("../mcp-management-dialog").then(module => ({ default: module.McpManagementDialog })));
-const CacheSettings = lazy(() => import("./cache-settings"));
-const BackgroundSettings = lazy(() => import("./background-settings"));
+const SecurityPanel = loadPanel(async () => ({ default: (await import("../security-panel")).SecurityPanel }));
+const McpManagementDialog = loadPanel(async () => ({ default: (await import("../mcp-management-dialog")).McpManagementDialog }));
+const CacheSettings = loadPanel(() => import("./cache-settings"));
+const BackgroundSettings = loadPanel(() => import("./background-settings"), <p role="status">正在加载…</p>);
 
 function ThemeColorControl({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   const commit = (input: HTMLInputElement) => { if (/^#[0-9a-f]{6}$/i.test(input.value)) onChange(input.value.toUpperCase()); else input.value = value; };

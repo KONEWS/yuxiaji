@@ -1,5 +1,7 @@
 "use client";
 
+import { memo } from "react";
+import { useEventCallback } from "./use-event-callback";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import type { LayoutMode, Device } from "../../lib/tracker-types";
 import {
@@ -11,7 +13,7 @@ import {
 } from "../../lib/constants";
 import { CollectionNumber, CoverImage, NumberSearchHeading, RoundedSelect, type NumberSearch } from "./common";
 
-function DeviceCard({
+const DeviceCard = memo(function DeviceCard({
   device,
   onEdit,
   onDelete,
@@ -162,7 +164,7 @@ function DeviceCard({
       </div>
     </article>
   );
-}
+});
 
 type DeviceLibraryProps = {
   ready: boolean;
@@ -191,6 +193,9 @@ type DeviceLibraryProps = {
 };
 
 export function DeviceLibrary(props: DeviceLibraryProps) {
+  const onEdit = useEventCallback(props.openEditor);
+  const onDelete = useEventCallback(props.onDelete);
+  const onReceipt = useEventCallback(props.onReceipt);
   const {
     items: pageItems,
     anchor: pageAnchor,
@@ -316,9 +321,9 @@ export function DeviceLibrary(props: DeviceLibraryProps) {
             device={device}
             categoryLabels={props.categoryLabels}
             layout={props.layout}
-            onEdit={props.openEditor}
-            onDelete={props.onDelete}
-            onReceipt={props.onReceipt}
+            onEdit={onEdit}
+            onDelete={onDelete}
+            onReceipt={onReceipt}
           />
         ))}
         {props.ready && !props.searching && !props.numberSearch && !props.visibleDevices.length && (

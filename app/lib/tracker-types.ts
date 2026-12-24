@@ -41,11 +41,17 @@ export function mediaImageUrl(image?: MediaImage | null) {
 /** Normalize API/legacy image arrays while keeping the first cover stable. */
 export function normalizeMediaImages(value: unknown, fallback = ""): MediaImage[] {
   const raw = Array.isArray(value) ? value : [];
-  const images: MediaImage[] = raw.flatMap((entry, index): MediaImage[] => {
+  const unique: MediaImage[] = [];
+  const seen = raw.length > 1 ? new Set<string>() : undefined;
+  for (let index = 0; index < raw.length; index++) {
+    const entry = raw[index];
     const candidate = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
     const url = typeof candidate.url === "string" ? candidate.url : typeof candidate.thumbnail === "string" ? candidate.thumbnail : "";
-    if (!url) return [];
-    return [{
+    // Keep the first record for each URL before sorting, including the
+    // first record's cover flag and original metadata.
+    if (!url || seen?.has(url)) continue;
+    seen?.add(url);
+    unique.push({
       id: Number.isSafeInteger(Number(candidate.id)) && Number(candidate.id) > 0 ? Number(candidate.id) : undefined,
       subjectId: Number.isSafeInteger(Number(candidate.subjectId)) && Number(candidate.subjectId) > 0 ? Number(candidate.subjectId) : undefined,
       url,
@@ -59,10 +65,9 @@ export function normalizeMediaImages(value: unknown, fallback = ""): MediaImage[
       mime: typeof candidate.mime === "string" ? candidate.mime : undefined,
       createdAt: Number.isFinite(Number(candidate.createdAt)) ? Number(candidate.createdAt) : undefined,
       updatedAt: Number.isFinite(Number(candidate.updatedAt)) ? Number(candidate.updatedAt) : undefined,
-    }];
-  });
-  const unique = images.filter((entry, index, list) => list.findIndex((candidate) => mediaImageUrl(candidate) === mediaImageUrl(entry)) === index)
-    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    });
+  }
+  if (unique.length > 1) unique.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
   if (!unique.length && fallback) unique.push({ url: fallback, thumbnail: fallback, sortOrder: 0, isCover: true });
   const coverIndex = unique.findIndex((entry) => entry.isCover);
   unique.forEach((entry, index) => { entry.sortOrder = index; entry.isCover = coverIndex >= 0 ? index === coverIndex : index === 0; });

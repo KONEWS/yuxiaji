@@ -202,9 +202,11 @@ export function normalizeMediaMetadata(value?: unknown): MediaMetadata {
   };
 }
 
+const mediaCategoriesById = new Map<unknown, MediaCategoryId>(MEDIA_CATEGORIES.map(({ id }) => [id, id]));
+
 export function normalizeMediaType(value?: unknown): MediaCategoryId {
   if (value === "novel" || value === "book") return "light_novel";
-  return MEDIA_CATEGORIES.find((item) => item.id === value)?.id ?? "anime";
+  return mediaCategoriesById.get(value) ?? "anime";
 }
 
 const VISUAL_SUBTYPES = [

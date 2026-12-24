@@ -1,10 +1,11 @@
 "use client";
 
+import { memo } from "react";
 import type { Anime } from "../../../lib/tracker-types";
 import { CollectionNumber, CoverImage, Rating } from "../common";
 import { musicShelfPage } from "../../../lib/music-shelves";
 
-export function MusicCard({
+export const MusicCard = memo(function MusicCard({
   item,
   titleMode,
   onDetails,
@@ -74,9 +75,9 @@ export function MusicCard({
       </div>
     </article>
   );
-}
+});
 
-export function MusicListRow({
+export const MusicListRow = memo(function MusicListRow({
   item,
   titleMode,
   onDetails,
@@ -167,7 +168,7 @@ export function MusicListRow({
       </button>
     </article>
   );
-}
+});
 
 export function MusicShelves({
   groups,

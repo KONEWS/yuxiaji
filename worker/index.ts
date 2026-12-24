@@ -143,6 +143,11 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     // paint immediately while the compact version request is in flight.
     const headers = new Headers(page.headers);
     headers.set("cache-control", "private, no-store");
+    // Only authenticated HTML uses this session-bound, no-store read. A
+    // preload overlaps hydration without opening any collection endpoints.
+    if (page.ok && page.headers.get("content-type")?.includes("text/html")) {
+      headers.append("link", "</api/library-versions>; rel=preload; as=fetch; crossorigin=anonymous");
+    }
     headers.append("server-timing", 'library;desc="' + pageScope + '"');
     return new Response(page.body, { status: page.status, statusText: page.statusText, headers });
 }

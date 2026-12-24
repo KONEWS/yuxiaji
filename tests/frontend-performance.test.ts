@@ -5,10 +5,11 @@ import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 import { collectionNumber, collectionQuery, collectionResults } from "../app/lib/collection-number.ts";
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
-import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
+import { GalleryPreviewPool } from "../app/lib/gallery-preview-pool.ts";
+import { prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 import { LibraryCache, clearLibrarySnapshots, measureLibraryCache } from "../app/lib/library-cache.ts";
-import type { Anime } from "../app/lib/tracker-types";
-import { countTags, libraryControls, mediaInScope } from "../app/lib/library-filters.ts";
+import { normalizeMediaImages, type Anime } from "../app/lib/tracker-types.ts";
+import { compareMedia, countTags, libraryControls, mediaInScope, mediaSearchGroups, mediaSearchIndex } from "../app/lib/library-filters.ts";
 import { groupMusicBy, musicShelfPage } from "../app/lib/music-shelves.ts";
 
 test("gallery controls ignore inherited ratings and progress while preserving other media options", () => {
@@ -94,6 +95,25 @@ test("collection pages clamp after filtering and handle empty and exact-size res
 function entry(id: number, fields: Partial<Anime>): Anime {
   return { id, title: String(id), jp: "", note: "", progress: 0, total: 0, status: "watching", kind: "coral", tags: [], ...fields };
 }
+
+test("library search retains tag hiding, link fields, title order and category aliases", () => {
+  const items = [
+    entry(1, { title: "空山", tags: ["内部"], storageLinks: [{ provider: "Disk", path: "/A/Folder" }] }),
+    entry(2, { title: "云海", mediaType: "book" as Anime["mediaType"], author: "Folder" }),
+    entry(3, { title: "月光", mediaType: "music", musicAlbum: "Folder" }),
+  ];
+  const index = mediaSearchIndex(items);
+  const prefs = { aliases: { 内部: "隐藏项" }, pinned: [], hidden: [] };
+  assert.match(index.get(1)!, /disk \/a\/folder/);
+  assert.deepEqual([...mediaSearchGroups(items, index, "folder", new Set(["隐藏项"]), prefs)], [
+    ["light_novel", 1], ["music", 1],
+  ]);
+  assert.deepEqual([...mediaSearchGroups(items, index, "folder", new Set(), prefs)], [
+    ["anime", 1], ["light_novel", 1], ["music", 1],
+  ]);
+  assert.deepEqual([...items].sort((a, b) => compareMedia(a, b, "title")),
+    [...items].sort((a, b) => a.title.localeCompare(b.title, "zh-CN")));
+});
 
 test("cover numbers identify the saved record across libraries, independently of rank or external IDs", () => {
   assert.equal(collectionNumber(42), "#42");
@@ -341,6 +361,77 @@ test("narrow gallery rows leave space for numbers, group counts and selection", 
   }
 });
 
+test("image normalization deduplicates before sorting and keeps the first record and its metadata", () => {
+  const images = normalizeMediaImages([
+    { url: "a", id: 11, imageHash: "original", thumbnail: "a-small", sortOrder: 3 },
+    { thumbnail: "b", isCover: true, sortOrder: 1 },
+    { url: "a", id: 22, isCover: true, sortOrder: 0 },
+    null, undefined, {}, { url: "c", sortOrder: 2, isCover: true },
+  ]);
+  assert.deepEqual(images.map(image => [image.url, image.sortOrder, image.isCover]), [
+    ["b", 0, true], ["c", 1, false], ["a", 2, false],
+  ]);
+  assert.equal(images[2].id, 11);
+  assert.equal(images[2].imageHash, "original");
+  assert.equal(images[2].thumbnail, "a-small");
+  assert.deepEqual(normalizeMediaImages([null, {}], "fallback"), [
+    { url: "fallback", thumbnail: "fallback", sortOrder: 0, isCover: true },
+  ]);
+});
+
+test("offscreen preview retention is bounded by pixels and metadata has a separate four-page limit", () => {
+  const pool = new GalleryPreviewPool();
+  const releases: string[] = [];
+  const store = (key: string, width = 512, height = 640, fallback = false) => pool.remember(
+    key, fallback, { naturalWidth: width, naturalHeight: height } as HTMLImageElement, () => releases.push(key),
+  );
+  for (let i = 0; i < 25; i++) store(String(i));
+  assert.equal(pool.touch("0"), true);
+  store("25");
+  assert.deepEqual(releases, ["1"]);
+  assert.equal(pool.get("1")?.ratio, .8);
+  assert.equal(pool.get("1")?.image, undefined);
+  assert.ok(pool.get("0")?.image);
+  store("large", 2400, 1600, true);
+  assert.equal(pool.get("large")?.fallback, true);
+  assert.equal(pool.get("large")?.ratio, 1.5);
+  assert.equal(pool.get("large")?.image, undefined);
+  assert.deepEqual(releases, ["1", "large"]);
+  pool.clear("previews");
+  assert.equal(pool.has("large"), true);
+  assert.equal(pool.has("0"), false);
+  assert.equal(new Set(releases).size, 27);
+  pool.clear("displays");
+  assert.equal(pool.has("large"), false);
+  assert.equal(releases.length, 27);
+  pool.prioritize(["tiny-1"]);
+  for (let i = 0; i < 241; i++) store("tiny-" + i, 16, 16);
+  assert.ok(pool.get("tiny-1")?.image);
+  assert.equal(pool.get("tiny-2")?.image, undefined);
+  assert.equal(pool.has("tiny-0"), false);
+  assert.equal(pool.has("tiny-1"), true);
+  pool.clear("all");
+  assert.equal(releases.length, 268);
+});
+
+test("the mounted gallery holds at most one prepared page and releases excess previews on exit", () => {
+  const pool = new GalleryPreviewPool();
+  const close = pool.openWall();
+  const released: string[] = [];
+  const image = { naturalWidth: 512, naturalHeight: 640 } as HTMLImageElement;
+  pool.prioritize(["0"]);
+  for (let i = 0; i < 61; i++) pool.remember(String(i), false, image, () => released.push(String(i)));
+  assert.deepEqual(released, ["1"]);
+  close();
+  assert.equal(released.length, 36);
+  assert.ok(pool.get("0")?.image);
+  assert.equal(pool.get("36")?.image, undefined);
+  assert.ok(pool.get("37")?.image);
+  pool.clear("all");
+  assert.equal(new Set(released).size, 61);
+  assert.equal(released.length, 61);
+});
+
 test("only first-party display URLs opt into wall previews", () => {
   const url = "/api/media-assets?v=123";
   assert.equal(previewUrl(url), url + "&preview=wall");
@@ -352,7 +443,7 @@ test("only first-party display URLs opt into wall previews", () => {
   assert.equal(wall[0].src, url);
 });
 
-test("gallery warms beyond two pages, keeps near pages decoded and pauses on restricted connections", async () => {
+test("gallery probes legacy dimensions, defers second-page decoding and pauses on restricted connections", async () => {
   const { wall } = galleryCollection(Array.from({ length: 303 }, (_, i) =>
     entry(i, { thumbnail: "/api/media-assets?v=warm-test-gallery-" + i })), "cn");
   wall[300].src = "https://example.com/image";
@@ -408,9 +499,22 @@ test("gallery warms beyond two pages, keeps near pages decoded and pauses on res
     assert.ok(wallSnapshot(wall.slice(180)).every(tile => !tile.loaded));
     await run();
     assert.equal(requests.length, 241);
+    const known = galleryCollection(Array.from({ length: 120 }, (_, i) =>
+      entry(i, { images: [{ url: "/api/media-assets?v=known-preview-page-" + i, width: 300, height: 400 }] })), "cn").wall;
+    requests.length = decoded.length = 0;
+    await prepareWall(known, controller.signal, "near");
+    assert.equal(requests.length, 120);
+    assert.deepEqual(decoded, known.slice(0, 60).map(photo => previewUrl(photo.src)));
+    assert.ok(wallSnapshot(known.slice(60)).every(tile => !tile.loaded && tile.ratio === .75));
+    await prepareWall(known, controller.signal, "near");
+    assert.equal(requests.length, 120);
+    await prepareWall(known.slice(60), controller.signal);
+    assert.equal(decoded.length, 120);
+    assert.ok(wallSnapshot(known).every(tile => tile.loaded));
+    requests.length = 0;
     controller.abort();
     await prefetchGallery(wall, starts, 2, controller.signal);
-    assert.equal(requests.length, 241);
+    assert.equal(requests.length, 0);
   } finally {
     for (const key of Object.keys(mocks)) {
       if (descriptors[key]) Object.defineProperty(globalThis, key, descriptors[key]);
@@ -505,6 +609,39 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
   assert.equal(downloads, 5);
 
   service.mock.mockImplementation(async () => Response.json(versions));
+  await t.test("a prepared read is shared once, never saved before display and discarded on cancellation", async () => {
+    const next = () => new Promise(resolve => setTimeout(resolve, 0));
+    const controller = new AbortController();
+    const cache = new LibraryCache(controller.signal);
+    const read = cache.prepare("devices", async () => [{ id: 1, name: String(++downloads) }]);
+    await next();
+    assert.equal(downloads, 5, "the valid on-disk snapshot skips any extra download");
+    await read((items, verified) => {
+      assert.equal(verified, true);
+      assert.equal(items[0].name, "4");
+    });
+    let downloadsStarted = 0;
+    const start = () => cache.prepare("airing", async () => [{ id: ++downloadsStarted, title: "A" }]);
+    const airing = start();
+    await next();
+    assert.equal(downloadsStarted, 1);
+    assert.equal(records.has("airing"), false);
+    await airing((items, verified) => {
+      assert.equal(verified, true);
+      assert.equal(items[0].id, 1);
+    });
+    assert.equal(downloadsStarted, 1);
+    assert.equal(records.delete("airing"), true);
+    const failed = cache.prepare("airing", async () => { throw new Error("early read failed"); });
+    await next();
+    await assert.rejects(failed(() => assert.fail("failed read became visible")), /early read failed/);
+    const cancelled = start();
+    controller.abort();
+    await next();
+    await cancelled(() => assert.fail("cancelled read became visible"));
+    assert.equal(downloadsStarted, 1);
+    assert.equal(records.has("airing"), false);
+  });
   const existingPage = new LibraryCache(new AbortController().signal);
   await existingPage.load("media", async () => [{ id: 1, title: "已保存" }], () => {});
   const rows = await measureLibraryCache();

@@ -1,15 +1,16 @@
 "use client";
 
-import { lazy, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useEventCallback } from "./use-event-callback";
 import { mediaMeta } from "../../lib/tracker-data";
 import { isCollectionMediaType, normalizeMediaType } from "../../lib/constants";
-import type { MediaType } from "../../lib/tracker-types";
+import type { Anime, MediaType } from "../../lib/tracker-types";
 import { NumberSearchHeading } from "./common";
 import { musicShelfPage } from "../../lib/music-shelves";
 import { galleryCollection, galleryPageStarts } from "../../lib/gallery-layout";
 import { COLLECTION_PAGE_SIZE } from "../../lib/collection-page";
 import { canPrefetchGallery, prepareWall } from "../../lib/gallery-previews";
-import { LazyPanel } from "./lazy-panel";
+import { LazyPanel, loadPanel } from "./lazy-panel";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { TagManagerModal } from "./lazy-dialogs";
 import type { MediaLibraryProps } from "./library/library-props";
@@ -20,9 +21,21 @@ import { AnimeCard } from "./library/anime-card";
 import { MusicCard, MusicListRow, MusicShelves } from "./library/music-cards";
 import { WeeklyCalendar } from "./library/weekly-calendar";
 
-const LazyGalleryGrid = lazy(() => import("./gallery-grid").then((module) => ({ default: module.GalleryGrid })));
+const GalleryGrid = loadPanel(async () => ({ default: (await import("./gallery-grid")).GalleryGrid }));
+
+function cardSubtype(item: Anime, props: MediaLibraryProps) {
+  if (item.mediaType === "visual")
+    return item.visualSubtype ? props.visualSubtypeLabels[item.visualSubtype] : "视觉收藏";
+  if (item.mediaType === "video")
+    return item.videoSubtype ? props.videoSubtypeLabels[item.videoSubtype] : "视频收藏";
+}
 
 export function MediaLibrary(props: MediaLibraryProps) {
+  const onAdjust = useEventCallback(props.onAdjust);
+  const onRate = useEventCallback(props.onRate);
+  const onDetails = useEventCallback(props.onDetails);
+  const openCalendar = useEventCallback(props.openCalendar);
+  const toggleCalendarTracking = useEventCallback(props.toggleCalendarTracking);
   const selection = useMediaSelection(props);
   const { selectionMode, selectedIds, toggleSelection } = selection;
   const music = useMusicGroups(props);
@@ -30,21 +43,13 @@ export function MediaLibrary(props: MediaLibraryProps) {
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
 
   const isGallery = props.activeMedia === "visual";
-  const [galleryModule, setGalleryModule] = useState<typeof import("./gallery-grid") | null>(null);
-  const GalleryGrid = galleryModule?.GalleryGrid ?? LazyGalleryGrid;
   useEffect(() => {
     if (isGallery || !props.anime.length || !canPrefetchGallery()) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       const newest = props.anime.filter((item) => item.mediaType === "visual").sort((a, b) => b.id - a.id);
       if (!newest.length) return;
-      void import("./gallery-grid")
-        .then((module) => {
-          if (!controller.signal.aborted) setGalleryModule(module);
-        })
-        .catch(() => {
-          /* A direct visit can still use the lazy loader. */
-        });
+      GalleryGrid.preload();
       const { wall } = galleryCollection(newest.slice(0, COLLECTION_PAGE_SIZE * 2 + 1), props.titleMode);
       void prepareWall(wall.slice(0, galleryPageStarts(wall)[2]), controller.signal, "near");
     }, 200);
@@ -199,7 +204,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
                 entries={gallery.wall}
                 photos={gallery.photos}
                 labels={props.visualSubtypeLabels}
-                onDetails={props.onDetails}
+                onDetails={onDetails}
                 selectionMode={selectionMode}
                 selectedIds={selectedIds}
                 onSelect={toggleSelection}
@@ -214,8 +219,8 @@ export function MediaLibrary(props: MediaLibraryProps) {
                   <MusicShelves
                     groups={musicShelfPage(groups, pageRange)}
                     titleMode={props.titleMode}
-                    onDetails={props.onDetails}
-                    onRate={props.onRate}
+                    onDetails={onDetails}
+                    onRate={onRate}
                     selectionMode={selectionMode}
                     selectedIds={selectedIds}
                     onSelect={toggleSelection}
@@ -250,7 +255,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
                         key={item.id}
                         item={item}
                         titleMode={props.titleMode}
-                        onDetails={props.onDetails}
+                        onDetails={onDetails}
                         selectionMode={selectionMode}
                         selected={selectionMode && selectedIds.has(item.id)}
                         onSelect={toggleSelection}
@@ -260,8 +265,8 @@ export function MediaLibrary(props: MediaLibraryProps) {
                         key={item.id}
                         item={item}
                         titleMode={props.titleMode}
-                        onDetails={props.onDetails}
-                        onRate={props.onRate}
+                        onDetails={onDetails}
+                        onRate={onRate}
                         selectionMode={selectionMode}
                         selected={selectionMode && selectedIds.has(item.id)}
                         onSelect={toggleSelection}
@@ -271,13 +276,12 @@ export function MediaLibrary(props: MediaLibraryProps) {
                         key={item.id}
                         item={item}
                         layout={layout}
-                        onAdjust={props.onAdjust}
-                        onDetails={props.onDetails}
-                        onRate={props.onRate}
+                        onAdjust={onAdjust}
+                        onDetails={onDetails}
+                        onRate={onRate}
                         titleMode={props.titleMode}
-                        visualSubtypeLabels={props.visualSubtypeLabels}
-                        videoSubtypeLabels={props.videoSubtypeLabels}
-                        airingBySubjectId={props.airingBySubjectId}
+                        subtypeLabel={cardSubtype(item, props)}
+                        airing={(item.mediaType || "anime") === "anime" && item.subjectId ? props.airingBySubjectId?.get(item.subjectId) : undefined}
                         selectionMode={selectionMode}
                         selected={selectionMode && selectedIds.has(item.id)}
                         onSelect={toggleSelection}
@@ -293,8 +297,8 @@ export function MediaLibrary(props: MediaLibraryProps) {
         </div>
         {!props.numberSearch && !gallery && props.activeMedia !== "music" && (
           <WeeklyCalendar
-            open={props.openCalendar}
-            toggle={props.toggleCalendarTracking}
+            open={openCalendar}
+            toggle={toggleCalendarTracking}
             titleMode={props.titleMode}
             airingSchedules={props.airingSchedules}
             anime={props.anime}

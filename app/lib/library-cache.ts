@@ -57,6 +57,11 @@ async function readSnapshot(key: Section) {
   } catch { return undefined; }
 }
 
+// Never start collection reads on the login or password-change pages.
+export function canPrepareLibrary() {
+  return typeof window !== "undefined" && !!navigationScope() && !clearingData;
+}
+
 // Measure only the serialized snapshots that this control can clear.
 // Origin-wide storage estimates also include unrelated data and browser overhead.
 export async function measureLibraryCache() {
@@ -70,7 +75,9 @@ export async function measureLibraryCache() {
 }
 
 function invalidateSnapshots(target: ClearTarget) {
-  if (target === "data" || target === "all") generation++;
+  if (target === "data" || target === "all") {
+    generation++;
+  }
   if (target !== "data") window.dispatchEvent(new CustomEvent(galleryCleared, { detail: target }));
   window.dispatchEvent(new Event(cacheChanged));
 }
@@ -112,6 +119,7 @@ export function removeLegacyCache() {
 
 export function clearLibraryCache() {
   imageScope = undefined;
+  generation++;
   removeLegacyCache();
   try {
     localStorage.removeItem("yuexiaji:avatar");
@@ -167,6 +175,7 @@ export class LibraryCache {
   private scope: string | undefined;
   private readonly versions: Promise<Versions | null | "unauthorized">;
   private lastObserved?: Versions;
+  private versionChecked = false;
   private signal: AbortSignal;
 
   constructor(signal: AbortSignal) {
@@ -182,7 +191,7 @@ export class LibraryCache {
       }
       if (versions) imageScope = this.scope = versions.scope;
       return versions;
-    }).catch(() => null);
+    }).catch(() => null).finally(() => { this.versionChecked = true; });
   }
 
   async changedSinceLoad() {
@@ -218,8 +227,27 @@ export class LibraryCache {
     } catch { /* Quota, private mode and serialization errors never block cloud saves. */ }
   }
 
-  async load<T>(key: Section, download: () => Promise<T>, display: (value: T, confirmed: boolean) => void) {
+  // Start reading while the home bundle hydrates. Each consumer gets one
+  // disk read and at most one download. Only load() may display or save it.
+  prepare<T>(key: Section, download: () => Promise<T>) {
     const cached = readSnapshot(key);
+    let pending: Promise<T> | undefined;
+    const request = () => pending ??= download();
+    void Promise.all([cached, this.versions]).then(([row, versions]) => {
+      if (!versions || versions === "unauthorized" || this.signal.aborted || this.generation !== generation) return;
+      if (row?.scope === versions.scope && row.version === versions[key]) return;
+      // The subscriber below handles any error, including one before mount.
+      void request().catch(() => undefined);
+    });
+    return (display: (value: T, confirmed: boolean) => void) => this.load(key, request, display, cached);
+  }
+
+  async load<T>(
+    key: Section,
+    download: () => Promise<T>,
+    display: (value: T, confirmed: boolean) => void,
+    cached = readSnapshot(key),
+  ) {
     let timer: number | undefined;
     const timeout = new Promise<undefined>(resolve => { timer = window.setTimeout(() => resolve(undefined), 900); });
     const snapshot = await Promise.race([cached, timeout]);
@@ -227,7 +255,7 @@ export class LibraryCache {
     if (this.signal.aborted) return;
     let previewed = false;
     const show = (confirmed: boolean) => {
-      if (!snapshot || !this.scope || snapshot.scope !== this.scope) return false;
+      if (!snapshot || !this.scope || snapshot.scope !== this.scope || this.generation !== generation) return false;
       try {
         if (key === "preferences") {
           if (!snapshot.data || typeof snapshot.data !== "object" || Array.isArray(snapshot.data)) return false;
@@ -239,7 +267,9 @@ export class LibraryCache {
         return true;
       } catch { return false; }
     };
-    if (this.scope) previewed = show(false);
+    // If validation already finished, avoid applying the same cached
+    // preferences and rebuilding the same indexes twice.
+    if (this.scope && !this.versionChecked) previewed = show(false);
     const versions = await this.versions;
     if (this.signal.aborted) return;
     if (versions === "unauthorized") throw new Error("登录状态已变化");

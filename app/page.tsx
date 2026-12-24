@@ -1,6 +1,7 @@
 "use client";
 
 import { customBackgroundUrl } from "./lib/client/preferences";
+import { AddModal, DeviceModal } from "./components/tracker/lazy-dialogs";
 import { DeviceLibrary } from "./components/tracker/device-library";
 import { CoverImage } from "./components/tracker/common";
 import { MediaLibrary } from "./components/tracker/media-library";
@@ -54,7 +55,15 @@ export default function Home() {
     listQuery,
     setListQuery,
   } = navigation;
-  const openAdd = () => (activeView === "devices" ? editor.controls.openEditor(null) : setModal("add"));
+  const openAdd = () => {
+    if (activeView === "devices") {
+      DeviceModal.preload();
+      editor.controls.openEditor(null);
+    } else {
+      AddModal.preload();
+      setModal("add");
+    }
+  };
   return (
     <main
       className={`app-shell font-${font} theme-yuehua ${closingModal ? "secondary-closing" : ""}`}
