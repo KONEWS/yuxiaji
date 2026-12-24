@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import wrangler from "wrangler";
+import { seedUploadUsage } from "./fixtures/upload-usage.mjs";
 
 const endpoint = "http://localhost/api/agent/gallery/upload";
 // Static lossless WebPs, 8x4 and 4x2, respectively.
@@ -54,7 +55,7 @@ test("a declared oversized gallery upload is rejected without waiting for its bo
 async function post(worker, token, key, gallery, source, options = {}) {
   const form = new FormData();
   for (const [field, value] of Object.entries(options)) form.set(field, String(value));
-  form.set("galleryId", String(gallery));
+  if (gallery != null) form.set("galleryId", String(gallery));
   form.set("uploadMode", "prepared-v1");
   form.set("sourceSha256", source);
   form.set("display", new Blob([display], { type: "image/webp" }), "display.webp");
@@ -167,6 +168,7 @@ test("prepared uploads reuse pre-existing gallery objects without dimensions or 
   assert.equal(result.body.images.length, 1);
   assert.deepEqual(Buffer.from(await (await r2.get(key + ".wall-v1.webp")).arrayBuffer()), preview);
   assert.equal((await r2.list()).objects.length, 2);
+  assert.equal((await db.prepare("SELECT COUNT(upload_confirmed_at) AS n FROM agent_operations").first()).n, 0);
 });
 
 test("compiled Worker accepts both agents' prepared uploads without Images and keeps one pair per original", async t => {
@@ -223,6 +225,144 @@ test("compiled Worker accepts both agents' prepared uploads without Images and k
   const filled = await db.prepare("SELECT COUNT(*) AS n, SUM(is_cover) AS covers FROM user_subject_images WHERE subject_id=91").first();
   assert.deepEqual(filled, { n: 60, covers: 1 });
   assert.equal((await r2.list()).objects.length, 8);
+  const usage = await db.prepare(`SELECT COUNT(upload_confirmed_at) AS n, SUM(upload_display_bytes) AS d,
+    SUM(upload_preview_bytes) AS p FROM agent_operations`).first();
+  assert.deepEqual(usage, { n: 4, d: 4 * display.length, p: 4 * preview.length });
+});
+
+test("oversized gallery receipts omit only the image list, replay identically and count the new pair once", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, worker, owner, nova } = fixture;
+  const read = await browserApi(fixture);
+  const legacy = "https://example.invalid/" + "a".repeat(3500);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(92,?,'visual','Long URLs',?,1)")
+    .bind(owner, legacy + "1").run();
+  await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<59)
+    INSERT INTO user_subject_images(user_key,subject_id,thumbnail,sort_order,is_cover,created_at,updated_at)
+    SELECT ?,92,? || i,i-1,i=1,1,1 FROM n`).bind(owner, legacy).run();
+  const hash = "b".repeat(64);
+  const upload = key => post(worker, nova, key, 92, hash);
+  const first = await upload("large-gallery");
+  assert.equal(first.status, 201);
+  const replay = await upload("large-gallery");
+  assert.equal(replay.status, first.status);
+  assert.equal(replay.replay, "true");
+  assert.deepEqual(replay.body, first.body);
+  assert.equal(Object.hasOwn(first.body, "images"), false);
+  assert.equal(first.body.ok, true);
+  assert.equal(first.body.agent, "nova");
+  assert.equal(first.body.source, "openclaw");
+  assert.equal(first.body.uploadMode, "prepared-v1");
+  assert.equal(first.body.galleryId, 92);
+  assert.equal(first.body.imageHash, hash);
+  assert.equal(first.body.asset.imageHash, hash);
+  assert.equal(first.body.galleryImage.subjectId, 92);
+  assert.equal(first.body.galleryImage.imageHash, hash);
+  assert.equal(first.body.galleryImage.thumbnail, first.body.thumbnailUrl);
+  const key = uploadedPairKey(owner, first.body);
+  const receipt = await db.prepare("SELECT status_code,response_json,upload_display_bytes,upload_preview_bytes FROM agent_operations").first();
+  assert.equal(receipt.status_code, 201);
+  assert.deepEqual(JSON.parse(receipt.response_json), first.body);
+  assert.ok(!receipt.response_json.includes(key));
+  assert.equal(receipt.upload_display_bytes, display.length);
+  assert.equal(receipt.upload_preview_bytes, preview.length);
+
+  const duplicate = await upload("same-original");
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.body.skipped, true);
+  assert.equal(duplicate.body.warnings[0].code, "duplicate_file");
+  assert.equal(Object.hasOwn(duplicate.body, "images"), false);
+  assert.deepEqual(duplicate.body.galleryImage, first.body.galleryImage);
+  assert.deepEqual(await upload("same-original"), { ...duplicate, replay: "true" });
+  const detail = await worker.dispatchFetch("http://localhost/api/agent/gallery?id=92", {
+    headers: { authorization: "Bearer " + nova },
+  });
+  assert.equal(detail.status, 200);
+  const { gallery } = await detail.json();
+  assert.equal(gallery.images.length, 60);
+  assert.ok(JSON.stringify(gallery.images).length > 200_000);
+  assert.ok(gallery.images.slice(0, 59).every((image, i) => image.thumbnail === legacy + (i + 1) && image.isCover === (i === 0)));
+  assert.deepEqual(gallery.images[59], first.body.galleryImage);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  assert.equal((await bucket.list()).objects.length, 2);
+  assert.deepEqual(Buffer.from(await (await bucket.get(key)).arrayBuffer()), display);
+  assert.deepEqual(Buffer.from(await (await bucket.get(key + ".wall-v1.webp")).arrayBuffer()), preview);
+  assert.deepEqual((await read("/api/upload-usage")).body.total, { count: 1, bytes: display.length + preview.length });
+});
+
+test("monthly upload usage is admin-only, owner-scoped, private and never blocks a threshold crossing", async t => {
+  const codex = randomUUID();
+  const fixture = await isolatedWorker(t, { YUEXIAJI_CODEX_TOKEN: codex });
+  const { db, worker, owner, nova, hikari } = fixture;
+  const read = await browserApi(fixture);
+  const path = "/api/upload-usage?userKey=other&agent=hikari&month=2000-01";
+  for (const headers of [{}, { authorization: "Bearer " + nova }]) {
+    assert.equal((await worker.dispatchFetch("http://localhost" + path, { headers })).status, 401);
+  }
+  assert.deepEqual((await read(path)).body.total, { count: 0, bytes: 0 });
+  const { month, start } = await seedUploadUsage(db, owner);
+  const decoy = (user, agent, status, time, action = "upload") => db.prepare(`INSERT INTO agent_operations
+    (user_key,agent,idempotency_key,resource,action,status_code,response_json,upload_display_bytes,
+     upload_preview_bytes,upload_confirmed_at,created_at) VALUES(?,?,?,'gallery_asset',?,?,'{"objectKey":"private"}',999,99,?,?)`)
+    .bind(user, agent, randomUUID(), action, status, time, start);
+  await db.batch([
+    decoy(owner, "hikari", 201, start - 1), decoy(owner, "nova", 201, Date.now() + 35 * 86400000),
+    decoy("other", "nova", 201, start), decoy(owner, "browser", 201, start),
+    decoy(owner, "nova", 502, start), decoy(owner, "nova", 102, start), decoy(owner, "codex", 201, null),
+    decoy(owner, "nova", 201, start, "create"),
+    db.prepare("UPDATE agent_operations SET response_json=? WHERE agent='nova'").bind(JSON.stringify({ objectKey: "private", token: nova })),
+  ]);
+  const response = await read(path, "GET", undefined, true);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control"), /private, no-store/);
+  const MiB = 1024 ** 2;
+  assert.deepEqual(await response.json(), {
+    month, thresholds: { count: 1000, bytes: 1024 * MiB },
+    byAgent: [
+      { agent: "nova", count: 1000, displayBytes: 468.75 * MiB, previewBytes: 31.25 * MiB, bytes: 500 * MiB, countWarning: true, bytesWarning: false },
+      { agent: "hikari", count: 256, displayBytes: 992 * MiB, previewBytes: 32 * MiB, bytes: 1024 * MiB, countWarning: false, bytesWarning: true },
+      { agent: "codex", count: 48, displayBytes: 28.5 * MiB, previewBytes: 1.5 * MiB, bytes: 30 * MiB, countWarning: false, bytesWarning: false },
+      { agent: "chatgpt", count: 8, displayBytes: 2 * MiB, previewBytes: 0, bytes: 2 * MiB, countWarning: false, bytesWarning: false },
+    ], total: { count: 1312, bytes: 1556 * MiB },
+  });
+  // The same original stored independently at three fresh URLs counts three times.
+  for (const token of [nova, hikari, codex]) {
+    const upload = () => post(worker, token, "standalone", null, "a".repeat(64));
+    assert.equal((await upload()).status, 201);
+    assert.equal((await upload()).replay, "true");
+  }
+  const updated = (await read(path)).body;
+  assert.deepEqual(updated.byAgent.map(row => row.count), [1001, 257, 49, 8]);
+  assert.deepEqual(updated.total, { count: 1315, bytes: 1556 * MiB + 3 * (display.length + preview.length) });
+  await db.prepare("UPDATE admin_account SET must_change_password=1").run();
+  assert.equal((await read(path)).status, 403);
+});
+
+test("failed upload confirmation keeps the idempotency lock and a failed report never shows a false zero", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, worker, nova } = fixture;
+  const read = await browserApi(fixture);
+  await db.prepare(`CREATE TRIGGER reject_confirmation BEFORE UPDATE OF upload_confirmed_at
+    ON agent_operations BEGIN SELECT RAISE(ABORT,'private fixture error'); END`).run();
+  const upload = () => post(worker, nova, "confirm-failure", null, "f".repeat(64));
+  const failed = await upload();
+  assert.equal(failed.status, 500);
+  assert.equal(failed.body.retryable, false);
+  assert.ok(!JSON.stringify(failed.body).includes("private fixture"));
+  assert.deepEqual(await db.prepare("SELECT status_code,upload_confirmed_at,upload_display_bytes FROM agent_operations").first(),
+    { status_code: 102, upload_confirmed_at: null, upload_display_bytes: null });
+  assert.equal((await upload()).body.code, "operation_pending");
+  assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 2);
+  await db.prepare("DROP TRIGGER reject_confirmation").run();
+  await db.prepare(`CREATE TRIGGER ignored_confirmation BEFORE UPDATE OF upload_confirmed_at
+    ON agent_operations BEGIN SELECT RAISE(IGNORE); END`).run();
+  const ignored = () => post(worker, nova, "ignored-confirmation", null, "a".repeat(64));
+  assert.equal((await ignored()).status, 500);
+  assert.equal((await ignored()).body.code, "operation_pending");
+  assert.deepEqual(await db.prepare("SELECT count(*) AS n, count(upload_confirmed_at) AS confirmed FROM agent_operations").first(),
+    { n: 2, confirmed: 0 });
+  await db.prepare("DROP TABLE agent_operations").run();
+  assert.deepEqual(await read("/api/upload-usage"), { status: 503, body: { error: "暂时无法读取上传统计" } });
 });
 
 test("library versions are private, bound to a session and track related edits even without timestamp changes", async t => {

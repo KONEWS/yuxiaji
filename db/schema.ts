@@ -230,11 +230,17 @@ export const agentOperations = sqliteTable(
     responseJson: text("response_json").notNull().default("{}"),
     deletionSnapshot: text("deletion_snapshot"),
     redactAfter: integer("redact_after", { mode: "timestamp_ms" }),
+    // Only newly stored images receive these fields in the final receipt update.
+    uploadConfirmedAt: integer("upload_confirmed_at", { mode: "timestamp_ms" }),
+    uploadDisplayBytes: integer("upload_display_bytes"),
+    uploadPreviewBytes: integer("upload_preview_bytes"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [
     uniqueIndex("agent_operations_idempotency_idx").on(table.userKey, table.agent, table.idempotencyKey),
     index("agent_operations_user_created_idx").on(table.userKey, table.createdAt),
+    index("agent_operations_user_upload_idx").on(table.userKey, table.uploadConfirmedAt)
+      .where(sql`${table.uploadConfirmedAt} IS NOT NULL`),
   ],
 );
 

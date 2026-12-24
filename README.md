@@ -58,6 +58,12 @@
 - 网页通过 `/api/media/storage` 管理链接，Hermes 及云开发环境通过独立 Bearer Token 的 `/api/agent/storage` 管理。`/api/agent` 提供媒体、画廊、图片上传、视频、藏品、标签和 Bangumi 同步等接口，并按 Agent 身份检查权限。
 - 网站不登录 MEGA，也不保存网盘密码、访问码、rclone 配置或原图。下载、原图归档、完整性校验与分享由外部 Hermes 下载 Skill 负责；月下集只接收经过权限校验的条目和归档关联元数据。相关自有云迁移边界见 [SELF_HOSTING.md](SELF_HOSTING.md)。
 
+### Agent 上传统计
+
+管理员可在「设置 → 账号与数据 → Agent 上传统计」查看 Nova、Hikari、Codex 和 MCP 音乐封面的本月新增张数、展示图与预览图大小。每月按北京时间从 1 日零点开始计算。打开此页或点击「刷新统计」时更新。单个身份当月达到 1,000 张或 1 GiB，仅在此页提醒，不会阻止上传。
+
+每份新保存的画廊双图计 1 张，大小为两份 WebP 的字节数之和。独立上传、跨条目另存同一张图都计入。MCP 音乐封面按转换后保存的文件计算。只计统计功能启用后已确认的新增上传，删除不扣减。重试重放、复用、原位修复、补预览、备份恢复、浏览器上传及网盘原图都不计。这里的数字不能用于推算当前存储占用、流量或费用。
+
 ### 保存可靠性与编辑体验
 
 - 日历的“取消追更”只关闭独立追更标记，保留收藏、评分、备注、进度与网盘关联；重新加入恢复同一条收藏。电视剧编辑保留集数和已看进度，书籍与 Bangumi 双向同步统一使用卷进度。
@@ -130,6 +136,8 @@ description: 用户明确要求查询或维护月下集收藏、画廊或存储�
 | 省略 `galleryId` 独立上传 | `assetId` 必须是正整数。此时尚未关联作品，不能报告已附图。 |
 | 收到 `duplicate_file` 警告 | 向用户说明重复。仅 `skipped: true` 表示跳过重复保存，`skipped: false` 表示已保存，`restored: true` 表示已在原地址修复。不要因重复警告或 `assetId` 为空就重传。 |
 
+完整回执超过 20 万字符时，首次响应和同键重放都会省略整组 `images`。附图仍返回 `galleryImage`，按上表回读画廊即可核对。不要因缺少 `images` 重传。
+
 网站上传回执不返回 `objectKey`。即使旧站或历史回执含此字段，Skill 也不能依赖或对外输出它。网盘内部使用的同名字段保持原样。
 
 Hermes 完成原图归档和完整校验后，按 [storage.v1](SELF_HOSTING.md#稳定接口) 向 `/api/agent/storage` 登记存储关联，再用 `GET /api/agent/storage?mediaId=…` 核对 `provider`、`operationKey`、`objectCount`、`totalBytes` 和 `manifestSha256`。登记超时先对账，不重复上传原图。`verified` 只表示归档校验通过，分享能否下载须单独验证。
@@ -177,6 +185,7 @@ npm run dev
 - `user_subjects` 是媒体主数据，`user_subject_images` 保存画廊的多张展示图片，`user_devices` 保存藏品；`/api/state` 保存界面偏好，不覆盖媒体记录。
 - 浏览器缓存需要 D1 迁移 `0030_library_versions.sql`，版本表和触发器由发布流程自动建立。
 - 标签别名需要 D1 迁移 `0033_tag_aliases.sql`。已保存的账号别名优先于浏览器旧记录，包括主动清空的结果。
+- Agent 上传统计需要 D1 迁移 `0034_agent_upload_usage.sql`。已有回执保留原样，统计从功能启用时开始。
 - 背景构图需要 D1 迁移 `0029_background_and_library.sql`，增加背景构图偏好列和按用户、更新时间排序的收藏索引。
 - `media_storage_links` 为所有媒体类型提供一对多的网盘/归档关联；只存储地址和元数据，不存原图或网盘登录凭据。
 - 浏览器通过同源 `/api` 调用服务；管理端点受管理员会话保护，Agent 端点按 Bearer Token 身份和权限隔离。

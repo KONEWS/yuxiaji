@@ -371,7 +371,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0033 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0034 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -382,9 +382,10 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   const retention = "0031_operation_retention.sql";
   const security = "0032_totp_step.sql";
   const aliases = "0033_tag_aliases.sql";
+  const usage = "0034_agent_upload_usage.sql";
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
-    if (![retention, security, aliases].includes(name)) db.exec(migration(name));
+    if (![retention, security, aliases, usage].includes(name)) db.exec(migration(name));
   }
   const read = sql => remoteSchema(sql, async () => ({
     stdout: JSON.stringify(sql.split(";").map(q => q.trim()).filter(Boolean)
@@ -410,6 +411,16 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   db.exec(first);
   await blocked(/redact_after/);
   db.exec(second);
+  db.exec("INSERT INTO agent_operations(user_key,agent,idempotency_key,resource,action,created_at) VALUES('fixture','nova','old','gallery_asset','upload',1)");
+  const uploadSql = migration(usage).split("--> statement-breakpoint");
+  for (const column of ["upload_confirmed_at", "upload_display_bytes", "upload_preview_bytes"]) {
+    await blocked(new RegExp(column));
+    db.exec("SAVEPOINT invalid; ALTER TABLE agent_operations ADD " + column + " INTEGER DEFAULT 0");
+    await blocked(/nullable migration definition/);
+    db.exec("ROLLBACK TO invalid; RELEASE invalid");
+    db.exec(uploadSql.shift());
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM agent_operations WHERE upload_confirmed_at IS NULL AND upload_display_bytes IS NULL AND upload_preview_bytes IS NULL").get().n, 1);
   await blocked(/last_totp_step/);
   db.exec("SAVEPOINT invalid; ALTER TABLE admin_account ADD last_totp_step TEXT");
   await blocked(/last_totp_step/);
@@ -420,9 +431,14 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   await blocked(/tag_aliases_json/);
   db.exec("ROLLBACK TO invalid; RELEASE invalid");
   db.exec(migration(aliases));
+  await blocked(/agent_operations_user_upload_idx/);
+  db.exec("SAVEPOINT invalid; CREATE INDEX agent_operations_user_upload_idx ON agent_operations(user_key,upload_confirmed_at) WHERE upload_confirmed_at IS NULL");
+  await blocked(/filter mismatch/);
+  db.exec("ROLLBACK TO invalid; RELEASE invalid");
+  db.exec(uploadSql.shift());
   await simulate();
   assert.deepEqual(trace, steps);
-  for (const file of [retention, security, aliases]) {
+  for (const file of [retention, security, aliases, usage]) {
     db.prepare("DELETE FROM d1_migrations WHERE name=?").run(file);
     await blocked(/migration not recorded/);
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(file);

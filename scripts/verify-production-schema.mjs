@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
 
 const requiredColumns = {
-  agent_operations: ["deletion_snapshot", "redact_after"],
+  agent_operations: ["deletion_snapshot", "redact_after", "upload_confirmed_at", "upload_display_bytes", "upload_preview_bytes"],
   admin_account: ["last_totp_step"],
   library_versions: ["id", "media", "devices", "preferences", "airing"],
   user_state: ["background_transform_json", "tag_aliases_json"],
@@ -18,6 +18,9 @@ const requiredColumns = {
 const definitions = {
   "agent_operations.deletion_snapshot": "TEXT",
   "agent_operations.redact_after": "INTEGER",
+  "agent_operations.upload_confirmed_at": "INTEGER",
+  "agent_operations.upload_display_bytes": "INTEGER",
+  "agent_operations.upload_preview_bytes": "INTEGER",
   "admin_account.last_totp_step": "INTEGER",
   "user_state.tag_aliases_json": "TEXT",
 };
@@ -47,15 +50,20 @@ export async function verifyProductionSchema(read = remoteSchema) {
   await verifyOperationHistory(false, read);
   const tables = Object.keys(requiredColumns);
   const sql = tables.map(table => "PRAGMA table_info('" + table + "');").join(" ");
-  const results = await read(sql + " PRAGMA index_info('user_subjects_user_updated_idx');");
-  assert.equal(results.length, tables.length + 1);
+  const results = await read(sql + " PRAGMA index_info('user_subjects_user_updated_idx'); PRAGMA index_info('agent_operations_user_upload_idx');");
+  assert.equal(results.length, tables.length + 2);
   checkColumns(tables, results);
-  assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "updated_at"]);
-  const [ledger, triggers] = await read(
-    "SELECT name FROM d1_migrations WHERE name LIKE '0031%' OR name LIKE '0032%' OR name LIKE '0033%'; " +
-    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%';",
+  assert.deepEqual(results.at(-2).map(row => row.name), ["user_key", "updated_at"]);
+  assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "upload_confirmed_at"], "agent_operations_user_upload_idx mismatch");
+  const [ledger, triggers, uploadIndexes] = await read(
+    "SELECT name FROM d1_migrations WHERE name LIKE '003%'; " +
+    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%'; " +
+    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_user_upload_idx' " +
+    "AND replace(replace(replace(replace(replace(replace(lower(trim(sql)),char(34),''),char(96),'')," +
+    "'agent_operations.',''),' ',''),char(10),''),char(13),'') GLOB '*whereupload_confirmed_atisnotnull';",
   );
-  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql"]) {
+  assert.equal(uploadIndexes.length, 1, "agent_operations_user_upload_idx filter mismatch");
+  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql", "0034_agent_upload_usage.sql"]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
   for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
@@ -67,5 +75,5 @@ export async function verifyProductionSchema(read = remoteSchema) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await verifyProductionSchema();
-  console.log("Verified D1 recovery, operation retention, TOTP, OAuth, tag aliases, background, cover, cache columns, index and triggers before deployment.");
+  console.log("Verified D1 recovery, operation retention, upload usage, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
 }

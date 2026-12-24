@@ -6,7 +6,7 @@ import { useDialogBehavior } from "./use-dialog-behavior";
 
 export const settingsTitles = {
   account: "账号安全", integrations: "数据源与同步", backup: "数据备份", cache: "本地缓存",
-  mcp: "MCP 连接器", background: "背景图片",
+  mcp: "MCP 连接器", uploads: "Agent 上传统计", background: "背景图片",
 };
 
 export type SettingsPage = keyof typeof settingsTitles;

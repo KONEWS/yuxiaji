@@ -75,7 +75,9 @@ export async function uploadMusicCover(request: Request, processImage?: (bytes: 
     attached = true;
     const payload = { ok: true, id: body.id, image, imageHash, uploadFingerprint: fingerprint, ...(match ? duplicateUploadWarning(match, false) : {}) };
     stage = "confirm";
-    await finishAgentOperation(reservation.id, 200, payload);
+    await finishAgentOperation(reservation.id, 200, payload, {
+      newUpload: { displayBytes: output.byteLength, previewBytes: 0 },
+    });
     return agentJson(payload);
   } catch (error) {
     // Never persist or return signed file URLs, underlying fetch errors or tokens.

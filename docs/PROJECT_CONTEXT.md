@@ -68,7 +68,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 ## 4. 数据模型
 
-数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0032`。
+数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0034`。
 
 | 表 | 用途 |
 | --- | --- |
@@ -77,7 +77,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 | `user_subject_images` | 画廊多图、排序、封面标记、图片 hash；关联媒体表 |
 | `media_storage_links` | 媒体的一对多网盘/归档地址，关联媒体表 |
 | `user_devices` | 藏品、价格、购买日期、照片/凭证、封面位置与缩放 |
-| `agent_operations` | Agent 操作幂等与响应审计 |
+| `agent_operations` | Agent 操作幂等、响应审计与新增上传统计 |
 | `admin_account`、`admin_sessions`、`admin_auth_logs` | 单管理员账户、会话及认证日志 |
 | `bangumi_account` | Bangumi 账号绑定和加密 Access Token |
 | `external_service_credentials` | 外部集成加密凭据 |
@@ -93,6 +93,10 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 `getCurrentUser()` 当前忽略 Request，只返回 Worker 的 `DEFAULT_USER_ID` 或默认 `owner`。浏览器和三个 Agent 都通过此规则使用同一单用户数据域；管理员用户名、Nova/Hikari/Codex 名字和媒体外部 ID 都不是 user key。
 
 ## 5. 浏览器 API 与外部来源
+
+「设置 → 账号与数据 → Agent 上传统计」按需调用 `GET /api/upload-usage`。仅管理员 Session 可读，服务端从 `getCurrentUser()` 获取属主。返回当月、提醒值、四个固定身份的汇总和总计，不返回操作明细或凭据。读取失败返回 503，页面提供重试，不把故障显示成零用量。
+
+`app/lib/upload-usage.ts` 按北京时间自然月聚合已确认的新增图片。迁移 `0034_agent_upload_usage.sql` 新增三个可空字段和只索引已确认行的属主、确认时间索引。`agent-operations.ts` 在同一条条件更新中完成成功回执和统计。画廊按最终采用的新文件对计 1 张，MCP 音乐封面按转换后的字节数计 1 张、预览 0 字节。重放、去重复用、原位修复、失败及并发未采用的临时对象都不计。R2 写入与 D1 回执无法跨服务原子提交，回执未确认时保留原操作锁，先核对记录。统计不追溯历史，不随删除和恢复增减，上传回执不参加到期缩减。按身份提醒的阈值见[上传统计](../README.md#agent-上传统计)。
 
 - `/api/media`：媒体 GET/POST/DELETE；共享 sanitizer、presenter 位于此路由，也被 Agent 使用。POST 更新会合并已有字段与 metadata。
 - `/api/media/storage`：GET/POST/PATCH/DELETE 存储关联，主要实现是 `media-storage-link-store.ts` 与 `media-storage-links.ts`。
@@ -208,7 +212,7 @@ npm run test:browser
 
 本地 Worker 配置放在忽略的 `.dev.vars`，不得提交。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、三个独立 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
 
-更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0033 的迁移记录与列定义须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
+更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0034 的迁移记录与列定义须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
 
 用户在本轮指定的网站更新顺序（先完成构建/检查）：
 

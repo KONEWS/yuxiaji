@@ -214,6 +214,8 @@ test("renamed identical music files warn without replacing the cover, resetting 
   assert.equal((await (await fetchLocal("/__test/image-downloads")).json()).transforms, transformsBefore);
   const replay = successful(await call("upload_music_cover", { ...repeat, file: { ...repeat.file, download_url: "https://files.oaiusercontent.com/expired.webp" } }));
   assert.deepEqual(replay.warnings, duplicate.warnings);
+  assert.deepEqual(await query(`SELECT COUNT(upload_confirmed_at) AS saved, SUM(upload_display_bytes) AS d, SUM(upload_preview_bytes) AS p
+    FROM agent_operations WHERE resource_id=? AND resource='music_cover'`, [media.id]), [{ saved: 1, d: 16, p: 0 }]);
 });
 
 function galleryUpload(source, key, galleryId, token, fileName) {
@@ -506,6 +508,8 @@ for (const [kind, version] of [
     assert.deepEqual(await assetList(), repairedKeys);
     assert.deepEqual(await readAsset(thumbnail), displayBytes);
     assert.deepEqual(await readAsset(thumbnail + "&preview=wall"), previewBytes);
+    assert.deepEqual(await query(`SELECT COUNT(upload_confirmed_at) AS saved FROM agent_operations
+      WHERE resource_id=? AND resource='gallery_asset'`, [subject.id]), [{ saved: 0 }]);
   });
 }
 
@@ -555,6 +559,9 @@ test("prepared attachments fall back to display, repair missing assets and dedup
   assert.equal(repeat.body.skipped, true);
   assert.equal(repeat.body.thumbnailUrl, thumbnailUrl);
   assert.equal(await transformCount(), count);
+  assert.deepEqual(await query(`SELECT COUNT(upload_confirmed_at) AS saved, SUM(upload_display_bytes) AS d, SUM(upload_preview_bytes) AS p
+    FROM agent_operations WHERE resource_id=? AND resource='gallery_asset'`, [gallery.id]),
+    [{ saved: 1, d: displayBytes.length, p: previewBytes.length }]);
 });
 
 test("invalid prepared uploads never fall back to Images or write files", async () => {
@@ -613,6 +620,12 @@ test("Nova, Hikari, Codex and ChatGPT share exact-file warnings while separate r
   const otherGallery = successful(await call("create_media", { type: "visual", title: "Other gallery", idempotencyKey: "other-gallery-create" })).media;
   const other = await galleryUpload(bytes, "other-gallery-upload", otherGallery.id);
   assert.equal(other.response.status, 201);
+  // The 17-byte original produced a 16-byte cover. Count only persisted bytes.
+  assert.deepEqual(await query(`SELECT agent, upload_display_bytes, upload_preview_bytes FROM agent_operations
+    WHERE resource_id=? AND resource='music_cover' AND upload_confirmed_at IS NOT NULL`, [music.id]),
+    [{ agent: "chatgpt", upload_display_bytes: 16, upload_preview_bytes: 0 }]);
+  assert.deepEqual(await query(`SELECT COUNT(upload_confirmed_at) AS saved FROM agent_operations
+    WHERE resource='gallery_asset' AND resource_id IN (?,?)`, [gallery.id, otherGallery.id]), [{ saved: 2 }]);
   assert.equal(other.body.duplicate, true);
   assert.equal(other.body.skipped, false);
   assert.notEqual(other.body.thumbnailUrl, first.body.thumbnailUrl);
@@ -701,10 +714,12 @@ test("temporary cover download failure retries the same operation without duplic
   await sql([`UPDATE agent_operations SET started_at=1 WHERE id=${before.id}`]);
   const recovered = successful(await call("upload_music_cover", { ...base, file: { ...base.file, download_url: "https://files.oaiusercontent.com/fixture.webp" } }));
   assert.equal(recovered.media.image, `/api/media-assets?v=${before.id}`);
-  const rows = await query("SELECT id,status_code,retry_safe,response_json FROM agent_operations WHERE resource='music_cover' AND resource_id=? AND agent='chatgpt'", [media.id]);
+  const rows = await query("SELECT id,status_code,retry_safe,response_json,upload_confirmed_at,upload_display_bytes FROM agent_operations WHERE resource='music_cover' AND resource_id=? AND agent='chatgpt'", [media.id]);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status_code, 200);
   assert.equal(rows[0].retry_safe, 0);
+  assert.ok(rows[0].upload_confirmed_at > 1);
+  assert.equal(rows[0].upload_display_bytes, 16);
   assert.ok(!rows[0].response_json.includes("oaiusercontent"));
 });
 
