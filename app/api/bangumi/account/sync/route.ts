@@ -1,10 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../../db";
 import { bangumiAccount, userSubjects } from "../../../../../db/schema";
 import { decryptBangumiToken } from "../../../../lib/bangumi-account";
 import { getAllBangumiUserCollections, getBangumiSubject, markBangumiAnimeProgress, subjectImage, subjectScore, subjectTags, updateBangumiCollection, type BangumiCollectionUpdate } from "../../../../lib/bangumi-api";
 import { csrfFailure, requireAdminSession } from "../../../../lib/admin-auth";
 import { getCurrentUser } from "../../../../lib/current-user";
+import { createFromBangumi, updateFromBangumi } from "../../../../lib/bangumi-sync";
+import { mediaSnapshotSelection } from "../../../../lib/media-revisions";
 import { bangumiProgressField, readBangumiProgress } from "../../../../lib/bangumi-progress";
 
 const SUPPORTED_TYPES = new Set(["anime", "game", "light_novel", "manga", "music"]);
@@ -34,18 +36,6 @@ function parseMetadata(value: string) {
   } catch {
     return {};
   }
-}
-
-function metadataWithBangumiSource(value: string | undefined, subjectId: number, type: string) {
-  const metadata = parseMetadata(value || "{}");
-  const currentSources = metadata.sources && typeof metadata.sources === "object" && !Array.isArray(metadata.sources)
-    ? metadata.sources as Record<string, unknown>
-    : {};
-  return {
-    ...metadata,
-    sources: { ...currentSources, bangumi: String(subjectId) },
-    ...(type === "light_novel" && metadata.bookKind !== "book" ? { bookKind: "light_novel" } : {}),
-  };
 }
 
 function linkedBangumiId(row: typeof userSubjects.$inferSelect) {
@@ -114,8 +104,9 @@ export async function POST(request: Request) {
     }
     const collections = await getAllBangumiUserCollections(binding.username, { userToken: token }, 1000);
     const key = getCurrentUser(request);
-    const localRows = await getDb().select().from(userSubjects).where(eq(userSubjects.userKey, key));
-    const rowsByBangumiId = new Map<number, typeof userSubjects.$inferSelect>();
+    const localRows = await getDb().select(mediaSnapshotSelection).from(userSubjects)
+      .where(and(eq(userSubjects.userKey, key), inArray(userSubjects.type, [...SUPPORTED_TYPES])));
+    const rowsByBangumiId = new Map<number, (typeof localRows)[number]>();
     for (const row of localRows) {
       const linkedId = linkedBangumiId(row);
       if (!linkedId) continue;
@@ -137,39 +128,38 @@ export async function POST(request: Request) {
         const tags = [...subjectTagNames, ...(item.tags || item.tag || [])].filter(Boolean).slice(0, 30);
         const now = new Date();
         const existing = rowsByBangumiId.get(item.subject_id);
-        const resolvedType = existing && SUPPORTED_TYPES.has(existing.type) ? existing.type : type;
-        const metadata = metadataWithBangumiSource(existing?.metadata, item.subject_id, resolvedType);
+        if (existing) {
+          if (!selectedTypes.has(existing.type)) continue;
+          await updateFromBangumi(key, existing, {
+            status: statusForCollectionType(item.type ?? item.collection_type),
+            progress: readBangumiProgress(existing.type, item),
+          });
+          imported.push({ mediaId: existing.id, subjectId: item.subject_id, action: "updated" });
+          continue;
+        }
+        const metadata = { sources: { bangumi: String(item.subject_id) }, ...(type === "light_novel" ? { bookKind: type } : {}) };
         const remoteTitle = subject.name_cn || subject.name;
         const remoteImage = subjectImage(subject) || null;
         const remoteGlobalScore = subjectScore(subject) || null;
         const data = {
-          type: resolvedType,
+          type,
           subjectId: item.subject_id,
-          // Account import updates collection state. Public metadata refresh is
-          // a separate, user-configurable action, so existing manual fields
-          // must not be overwritten here.
-          title: existing?.title || remoteTitle,
-          jp: existing?.jp || subject.name || "",
-          note: existing?.note ?? item.comment ?? "",
-          progress: readBangumiProgress(resolvedType, item),
-          total: existing?.total ?? (resolvedType === "music" ? Math.max(1, subject.volumes || 1) : resolvedType === "light_novel" ? Math.max(1, subject.volumes || 12) : resolvedType === "game" ? 100 : Math.max(1, subject.eps || subject.volumes || 12)),
+          title: remoteTitle,
+          jp: subject.name || "",
+          note: item.comment ?? "",
+          progress: readBangumiProgress(type, item),
+          total: type === "music" ? Math.max(1, subject.volumes || 1) : type === "light_novel" ? Math.max(1, subject.volumes || 12) : type === "game" ? 100 : Math.max(1, subject.eps || subject.volumes || 12),
           status: statusForCollectionType(item.type ?? item.collection_type),
           score: Number.isInteger(item.rate) && item.rate! >= 1 && item.rate! <= 10 ? item.rate : null,
-          next: existing?.next ?? null,
-          image: existing?.image ?? remoteImage,
-          globalScore: existing?.globalScore ?? remoteGlobalScore,
-          source: existing?.source || "bangumi",
-          tags: existing?.tags || JSON.stringify(tags),
+          image: remoteImage,
+          globalScore: remoteGlobalScore,
+          source: "bangumi",
+          tags: JSON.stringify(tags),
           metadata: JSON.stringify(metadata),
           updatedAt: now,
         };
-        if (existing) {
-          await getDb().update(userSubjects).set(data).where(and(eq(userSubjects.id, existing.id), eq(userSubjects.userKey, key)));
-          imported.push({ mediaId: existing.id, subjectId: item.subject_id, action: "updated" });
-        } else {
-          const [created] = await getDb().insert(userSubjects).values({ ...data, userKey: key }).returning({ id: userSubjects.id });
-          imported.push({ mediaId: created?.id, subjectId: item.subject_id, action: "created" });
-        }
+        const mediaId = await createFromBangumi({ ...data, userKey: key });
+        imported.push({ mediaId, subjectId: item.subject_id, action: "created" });
       } catch (error) {
         errors.push({ subjectId: item.subject_id, error: error instanceof Error ? error.message : "同步失败" });
       }
@@ -177,8 +167,7 @@ export async function POST(request: Request) {
     const lastSyncAt = new Date();
     await getDb().update(bangumiAccount).set({ lastSyncAt, updatedAt: lastSyncAt }).where(eq(bangumiAccount.adminId, current.account.id));
     return Response.json({ ok: true, provider: "bangumi", direction: "pull", requested: imported.length + errors.length, fetched: collections.length, synced: imported.length, failed: errors.length, skipped: collections.length - imported.length - errors.length, updates: imported, errors, lastSyncAt: lastSyncAt.toISOString() }, { headers: { "cache-control": "no-store" } });
-  } catch (error) {
-    console.error(error);
+  } catch {
     return Response.json({ error: "Bangumi 收藏同步失败" }, { status: 502 });
   }
 }

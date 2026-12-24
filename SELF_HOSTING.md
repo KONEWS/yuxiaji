@@ -25,6 +25,8 @@
 - `DELETE /api/devices?id=`：删除设备。
 - `GET /api/search?q=&type=`：按媒体类型搜索；动画、音乐使用 Bangumi，游戏使用 Bangumi 与 VNDB，漫画使用 Bangumi、AniList 与 MangaDex，书籍使用 Bangumi、AniList、NDL、Google Books 与 Open Library，电影与电视剧使用 TMDB。
 - `GET /api/subject?id=&type=`：读取外部目录媒体详情；来源同搜索分派（Bangumi、TMDB、VNDB、AniList、MangaDex 及书籍来源）。
+- `POST /api/agent/sync` 只使用网站绑定的账号，未绑定或账号不符返回 403。旧版 Hermes 附带的用户令牌请求头会被忽略，禁止通过请求体改用其他令牌。支持 `anime`、`game`、`light_novel`、`manga`、`music`。刷新可指定最多 100 个外部 `subjectIds`，只处理已绑定的 `source=bangumi` 条目。请求中的 `syncSettings.bangumi` 只能缩小服务端允许的字段范围。导入需 `mode=import`、`types` 和匹配的 `username`，不接受指定条目或字段。两种操作都不会推送到 Bangumi。
+- 已有收藏导入只改进度和状态。Hikari 导入只新增，刷新只补缺失的公开字段。返回 `skipped` 表示跳过的条目。显式网页账号写回仍需单独操作。
 - `GET /api/bangumi/sync`：返回 Bangumi 同步能力与认证模式。
 - `POST /api/bangumi/sync`：按媒体类型刷新当前用户已绑定的 Bangumi 条目；默认使用公开 API，可通过 `x-bangumi-user-token` 或请求体中的 `userToken` 预留 user token。同一接口另支持 `mode: "import"` 按用户名导入 Bangumi 收藏；账户绑定与收藏拉取/推送见 `/api/bangumi/account` 与 `/api/bangumi/account/sync`。
 - `GET/POST /api/avatar`：读取或上传当前用户头像。

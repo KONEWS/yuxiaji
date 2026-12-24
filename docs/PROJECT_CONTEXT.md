@@ -133,7 +133,7 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 | `/api/agent/devices` | 设备读写，Hikari 无权使用 |
 | `/api/agent/tags` | 标签读取和管理；Hikari 只读 |
 | `/api/agent/storage` | 按 `mediaId` 读写媒体的存储地址 |
-| `/api/agent/sync` | POST Bangumi 同步，包装已有同步路由并加幂等审计 |
+| `/api/agent/sync` | POST 仅读取网站绑定的 Bangumi 账号，独立验证 Agent 身份和幂等键。与网页共用 `app/lib/bangumi-sync.ts` 的字段限制 |
 | `/api/agent/anime/airing` | Nova/Hikari/Codex 的 `airing:read` 权限；复用网站加密 AnimeSchedule 凭据；只返回日程字段 |
 
 `id`、`mediaId`、`galleryId` 对应月下集数据库内部主键；不能将 Bangumi ID、Pixiv PID、VNDB ID 或上传返回的 `assetId` 当作媒体 ID。`/api/agent/gallery/upload` 的 `assetId` 来自操作记录 ID，已有画廊附图时另有 `galleryImage.id`。
@@ -372,3 +372,7 @@ npx wrangler deploy --config wrangler.jsonc
 ## 删除恢复
 
 [最近删除](RECENT_DELETIONS.md) 在备份面板提供 30 天只读预览和恢复。入口为 `/api/deletions`，快照、恢复和到期清理见 `deletion-snapshot.ts`、`deletion-recovery.ts`、`gallery-images.ts`。保留期内展示图仍受引用保护。
+
+## Bangumi 导入与刷新
+
+已核对 Hermes 在用的 Nova、Hikari 两份 `yuexiaji-manager` Skill、权限表、API 说明和 CLI 请求构造。两者都支持拉取，不能通过 Agent 写回。导入和刷新是不同操作。网页刷新由服务端写入后回读最新收藏，不再把客户端整库缓存传回。公开资料刷新只写允许的字段，使用读取时的媒体快照拦截并发编辑。已有记录导入只同步进度和状态，评分（含未打分）、个人备注、标签、系列与手动资料保留。新建可初始化远端的个人字段。Hikari 导入跳过已有记录，刷新只补空值。合成库用例见 `tests/preferences-sync.test.mjs`。

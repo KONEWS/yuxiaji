@@ -159,6 +159,94 @@ test("a newly imported book uses volumes for both progress and total", async () 
   ]);
 });
 
+const sample = id => ({
+  subject_id: id, subject_type: 2, type: 2, ep_status: 9, comment: "Remote", rate: 3, tags: ["Remote"],
+  subject: { id, name_cn: "远端", name: "Remote", eps: 24, score: 8.2, summary: "Remote text", images: { large: "https://example.org/remote.jpg" } },
+});
+const importArgs = { mode: "import", username: "fixture", types: ["anime"] };
+const allFields = { bangumi: { title: true, score: true, cover: true, overview: true } };
+async function syncAgent(agent, body) {
+  const response = await worker.fetch("/api/agent/sync", {
+    method: "POST", body: JSON.stringify(body),
+    headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID(),
+      authorization: "Bearer fixture-preferences-" + agent, "x-bangumi-user-token": "unused-legacy-header" },
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test("Bangumi imports keep personal fields including a deliberately empty rating across browser, account and Agent", async () => {
+  await setup("/__test/upstream", [sample(280), sample(281)]);
+  await sql([280, 281].map(id => `INSERT INTO user_subjects
+    (id,user_key,type,subject_id,title,jp,source,note,score,tags,character_tags,collection,metadata,music_artist,updated_at)
+    VALUES (${id},'preferences-sync-test-owner','anime',${id},'Local','JP','bangumi','Memo',${id === 280 ? 10 : "NULL"},
+      '["Local"]','["Role"]','Series','{"overview":"Manual","unknown":"retained"}','Performer',1)`));
+  const rows = () => query("SELECT title,jp,score,note,tags,character_tags,collection,metadata,music_artist FROM user_subjects WHERE id IN (280,281) ORDER BY id");
+  const original = await rows();
+  for (const via of [
+    () => setup("/api/bangumi/sync", importArgs),
+    () => setup("/api/bangumi/account/sync", { direction: "pull", types: ["anime"] }),
+    async () => (await syncAgent("nova", importArgs)).body,
+  ]) {
+    await sql(["UPDATE user_subjects SET progress=1,status='watching' WHERE id IN (280,281)"]);
+    const result = await via();
+    assert.equal(result.synced, 2, JSON.stringify(result));
+    assert.deepEqual(await rows(), original);
+    assert.deepEqual(await query("SELECT progress,status FROM user_subjects WHERE id=280"), [{ progress: 9, status: "finished" }]);
+  }
+});
+
+test("Agent sync is bound to the site identity, and Hikari only creates or fills blanks", async () => {
+  await setup("/__test/upstream", [sample(280), sample(282)]);
+  await setup("/api/state", { syncSettings: allFields });
+  await sql(["UPDATE user_subjects SET progress=2, global_score=7, total=12 WHERE id=280"]);
+  for (const body of [{ ...importArgs, username: "stranger" }, { ...importArgs, userToken: "injected" }]) {
+    assert.equal((await syncAgent("nova", body)).status, 403);
+  }
+  for (const body of [{ ...importArgs, direction: "push" }, { ...importArgs, syncSettings: allFields },
+    { types: ["anime"], subjectIds: [] }, { types: ["anime"], subjectIds: [0] }, { types: ["anime"], subjectIds: Array(101).fill(280) }]) {
+    assert.equal((await syncAgent("hikari", body)).status, 400);
+  }
+  assert.deepEqual((await api("/__test/reads")).body, []);
+  const result = await syncAgent("hikari", { ...importArgs, agent: "nova" });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.skipped, 1);
+  assert.equal(result.body.synced, 1);
+  assert.equal((await query("SELECT count(*) AS n FROM user_subjects WHERE subject_id=282"))[0].n, 1);
+  const refreshed = await syncAgent("hikari", { types: ["anime"], subjectIds: [280], syncSettings: allFields });
+  assert.equal(refreshed.body.synced, 1);
+  assert.deepEqual(await query("SELECT progress,title,global_score,total,image,metadata FROM user_subjects WHERE id=280"),
+    [{ progress: 2, title: "Local", global_score: 7, total: 12, image: "https://example.org/remote.jpg", metadata: '{"overview":"Manual","unknown":"retained"}' }]);
+  const reads = (await api("/__test/reads")).body;
+  assert.ok(reads.length >= 3 && reads.every(read => read.bound));
+  assert.deepEqual((await api("/__test/writes")).body, []);
+});
+
+test("server sync switches are a ceiling; in-flight local changes abort stale Bangumi writes", async () => {
+  await setup("/__test/upstream", [sample(280)]);
+  await setup("/api/state", { syncSettings: { bangumi: { title: false, cover: false, overview: false, score: true } } });
+  await sql(["UPDATE user_subjects SET image='local-image' WHERE id=280"]);
+  const args = { types: ["anime"], subjectIds: Array.from({ length: 100 }, (_, i) => 280 + i), syncSettings: allFields };
+  for (const run of [() => setup("/api/bangumi/sync", args), async () => (await syncAgent("nova", args)).body]) {
+    await sql(["UPDATE user_subjects SET global_score=5 WHERE id=280"]);
+    const result = await run();
+    assert.equal(result.failed, 0);
+    assert.equal(result.updates[0].title, undefined);
+    assert.deepEqual(await query("SELECT title,global_score,image,metadata FROM user_subjects WHERE id=280"), [
+      { title: "Local", global_score: 8.2, image: "local-image", metadata: '{"overview":"Manual","unknown":"retained"}' },
+    ]);
+  }
+  const noFields = await syncAgent("nova", { ...args, syncSettings: { bangumi: { score: false } } });
+  assert.equal(noFields.body.synced, 0);
+  await setup("/__test/change", { statement: "UPDATE user_subjects SET global_score=4,note='Concurrent' WHERE id=280" });
+  const conflict = await syncAgent("nova", { types: ["anime"], subjectIds: [280] });
+  assert.equal(conflict.body.failed, 1);
+  assert.match(conflict.body.errors[0].error, /其他页面/);
+  assert.deepEqual(await query("SELECT note,global_score FROM user_subjects WHERE id=280"), [{ note: "Concurrent", global_score: 4 }]);
+  await sql(["DELETE FROM bangumi_account"]);
+  assert.equal((await syncAgent("nova", importArgs)).status, 403);
+  assert.equal((await syncAgent("hikari", { types: ["anime"] })).status, 403);
+});
+
 test("recent activity avoids repeated timestamp writes and session state is still checked", async () => {
   const stamp = Date.now() - 5000;
   await sql([`UPDATE admin_sessions SET last_used_at=${stamp}`]);

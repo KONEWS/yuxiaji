@@ -13,22 +13,21 @@ export function useSyncDialog(
   media: MediaWrites,
   setToast: Notify,
 ) {
-  const { anime, setAnime, queue, preferences } = library;
+  const { preferences } = library;
   const {
     bangumiSyncTypes,
     setBangumiSyncTypes,
     settings: { syncSettings },
   } = preferences;
-  const { mediaSaveStates, persistAnime, reloadMediaLibrary } = media;
+  const { mediaSaveStates, reloadMediaLibrary } = media;
   const [syncing, setSyncing] = useState<SyncTarget | null>(null);
   const [syncDialogTarget, setSyncDialogTarget] = useState<SyncTarget | null>(null);
 
   const refreshBangumi = async () => {
     const { refreshBangumiRecords } = await import("../../../lib/client/refresh-bangumi");
-    const result = await refreshBangumiRecords(anime, bangumiSyncTypes, undefined, syncSettings);
-    setAnime(result.anime);
-    await Promise.all(result.anime.filter((item) => queue.isPersisted(item.id)).map((item) => persistAnime(item)));
-    return result.count;
+    const result = await refreshBangumiRecords(bangumiSyncTypes, syncSettings);
+    await reloadMediaLibrary();
+    return result;
   };
 
   const syncBangumiAccount = async (direction: "pull" | "push", types: MediaType[]) => {
@@ -67,7 +66,8 @@ export function useSyncDialog(
     setSyncing(target);
     try {
       if (target === "bangumi") {
-        setToast(`Bangumi 已刷新 ${await refreshBangumi()} 部`);
+        const result = await refreshBangumi();
+        setToast(`Bangumi 已刷新 ${result.synced} 部${result.failed ? `，失败 ${result.failed} 部，请重新核对` : ""}`);
       } else {
         const direction = target === "bangumi_pull" ? "pull" : "push";
         const result = await syncBangumiAccount(direction, bangumiSyncTypes);

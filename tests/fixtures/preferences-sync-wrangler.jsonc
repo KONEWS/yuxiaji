@@ -4,6 +4,8 @@
   "compatibility_date": "2026-05-15",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
+    "YUEXIAJI_NOVA_TOKEN": "fixture-preferences-nova",
+    "YUEXIAJI_HIKARI_TOKEN": "fixture-preferences-hikari",
     "DEFAULT_USER_ID": "preferences-sync-test-owner",
     "YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY": "isolated-preferences-sync-test-key"
   },

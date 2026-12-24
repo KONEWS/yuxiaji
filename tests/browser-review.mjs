@@ -902,6 +902,7 @@ screens("metadata refresh respects field preferences and keeps media ids and not
     }
     if (path !== "/api/bangumi/sync" || method !== "POST") return;
     count++;
+    await db.prepare("UPDATE user_subjects SET global_score=7.3, note='同步中添加的备注' WHERE id=1").run();
     await route.fulfill({ json: {
       updates: [{ mediaId: 1, title: "远端标题", globalScore: 7.3, overview: "替换简介" }],
       synced: 1,
@@ -930,14 +931,9 @@ screens("metadata refresh respects field preferences and keeps media ids and not
   await sync.locator(".sync-dialog-action").click();
   await page.getByText("Bangumi 已刷新 1 部", { exact: true }).waitFor();
   assert.equal(count, 1);
-  const first = writes.find(write => write.body?.id === 1);
-  assert.ok(first?.body.expectedRevision);
-  assert.equal(first.status, 200);
-  assert.equal(first.body.title, undefined);
-  assert.equal(first.body.note, undefined);
-  assert.equal(first.body.metadata?.overview, undefined);
+  assert.equal(writes.length, 0, "a server refresh must never trigger stale client writes");
   const row = await db.prepare("SELECT title, note, global_score FROM user_subjects WHERE id = 1").first();
-  assert.deepEqual(row, { title: "晴空列车", note: "模拟备注 1", global_score: 7.3 });
+  assert.deepEqual(row, { title: "晴空列车", note: "同步中添加的备注", global_score: 7.3 });
 });
 
 screens("integration credentials stay in their own form and account requests", async ({ db, page, control, requests, writes, shot }) => {
