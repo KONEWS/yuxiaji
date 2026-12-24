@@ -1,6 +1,7 @@
 import type { Anime, MediaType, MediaTab, SortMode, Status, TagEntry, TagPreferences } from "./tracker-types";
 import { isCollectionMediaType, normalizeMediaType, tagDisplayName } from "./constants.ts";
 
+const compareTitles = new Intl.Collator("zh-CN").compare;
 const sortOptions: { value: SortMode; label: string }[] = [
   { value: "newest", label: "最新添加" },
   { value: "oldest", label: "最早添加" },
@@ -44,6 +45,7 @@ export function countTags(items: Anime[], preferences: TagPreferences): TagEntry
   const pinned = new Set(preferences.pinned);
   const hidden = new Set(preferences.hidden);
   for (const item of items) {
+    if (!item.tags.length) continue;
     // Aliases on the same item count once, but the manager needs every raw tag.
     const counted = new Set<string>();
     for (const tag of item.tags) {
@@ -67,7 +69,7 @@ export function countTags(items: Anime[], preferences: TagPreferences): TagEntry
       pinned: rawTags.some((tag) => pinned.has(tag)),
       hidden: rawTags.every((tag) => hidden.has(tag)),
     };
-  }).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"));
+  }).sort((a, b) => b.count - a.count || compareTitles(a.label, b.label));
 }
 
 export function hiddenTagLabels(preferences: TagPreferences) {
@@ -79,16 +81,18 @@ export function hiddenTagLabels(preferences: TagPreferences) {
 }
 
 export function hasHiddenTag(item: Anime, hidden: ReadonlySet<string>, preferences: TagPreferences) {
-  return item.tags.some((tag) => hidden.has(tag) || hidden.has(tagDisplayName(tag, preferences)));
+  return hidden.size > 0 && item.tags.some((tag) => hidden.has(tag) || hidden.has(tagDisplayName(tag, preferences)));
 }
 
 export function mediaSearchIndex(items: Anime[]) {
-  return new Map(
-    items.map((item) => [
+  const index = new Map<number, string>();
+  for (const item of items) {
+    index.set(
       item.id,
       `${item.title} ${item.jp} ${item.tags.join(" ")} ${(item.characterTags || []).join(" ")} ${item.author || ""} ${item.pixivPid || ""} ${item.musicAlbum || ""} ${item.musicArtist || ""} ${item.lyricist || ""} ${item.composer || ""} ${item.sourceUrl || ""} ${item.twitterSource || ""} ${item.storageLinks?.map((link) => [link.provider, link.path].join(" ")).join(" ") || ""}`.toLowerCase(),
-    ]),
-  );
+    );
+  }
+  return index;
 }
 
 export function mediaSearchGroups(
@@ -113,7 +117,7 @@ export function compareMedia(a: Anime, b: Anime, sortMode: SortMode) {
   if (sortMode === "personal") return (b.score || 0) - (a.score || 0);
   if (sortMode === "global") return (b.globalScore || 0) - (a.globalScore || 0);
   if (sortMode === "progress") return b.progress / Math.max(b.total, 1) - a.progress / Math.max(a.total, 1);
-  if (sortMode === "title") return a.title.localeCompare(b.title, "zh-CN");
+  if (sortMode === "title") return compareTitles(a.title, b.title);
   // user_subjects.id is AUTOINCREMENT. Unlike updatedAt it stays fixed after edits.
   return b.id - a.id;
 }

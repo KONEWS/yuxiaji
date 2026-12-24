@@ -95,10 +95,25 @@ export async function discardBrokenImage(src: string) {
   } catch { /* Storage is optional. */ }
 }
 
+// Images mounted together share a read-only transaction and one scope/epoch
+// read. Drop the batch at the next microtask, before the transaction can close.
+type ReadBatch = { db: IDBDatabase; store: IDBObjectStore; stats: Promise<Stats | undefined> };
+const reads = new Map<ImageStore, ReadBatch>();
+
+function readImage(db: IDBDatabase, key: ImageStore, src: string) {
+  let batch = reads.get(key);
+  if (!batch || batch.db !== db) {
+    const store = db.transaction(key).objectStore(key);
+    batch = { db, store, stats: read<Stats>(store, 0) };
+    reads.set(key, batch);
+    queueMicrotask(() => { if (reads.get(key) === batch) reads.delete(key); });
+  }
+  return Promise.all([batch.stats, read<Entry>(batch.store, src)]);
+}
+
 async function loadBlob(key: ImageStore, src: string, scope: string, background: boolean) {
   const db = await openDatabase();
-  const store = db.transaction(key).objectStore(key);
-  const [stats = empty, cached] = await Promise.all([read<Stats>(store, 0), read<Entry>(store, src)]);
+  const [stats = empty, cached] = await readImage(db, key, src);
   if (scope !== galleryScope() || (background && paused)) return;
   if (stats.scope === scope && cached?.blob instanceof Blob) return cached.blob;
   const response = await fetch(src, {

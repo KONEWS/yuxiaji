@@ -49,8 +49,14 @@ export class MediaSaveQueue {
   }
 
   load(items: Anime[], confirmed: boolean) {
-    this.persisted = new Set(items.map((item) => item.id));
-    if (confirmed) this.confirmed = new Map(items.map((item) => [item.id, item]));
+    const persisted = new Set<number>();
+    const snapshots = confirmed ? new Map<number, Anime>() : undefined;
+    for (const item of items) {
+      persisted.add(item.id);
+      snapshots?.set(item.id, item);
+    }
+    this.persisted = persisted;
+    if (snapshots) this.confirmed = snapshots;
   }
 
   snapshot() {

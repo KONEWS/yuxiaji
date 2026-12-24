@@ -33,8 +33,10 @@ test("image cache shares requests, isolates sessions, clears selectively and rej
     queueMicrotask(() => req.onsuccess());
     return req;
   }
+  let previewReads = 0;
   const db = {
-    transaction() {
+    transaction(name, mode = "readonly") {
+      if (name === "previews" && mode === "readonly") previewReads++;
       const tx = {
         objectStore(name) {
           const rows = records[name];
@@ -109,6 +111,13 @@ test("image cache shares requests, isolates sessions, clears selectively and rej
   for (const src of [...shared, ...shared]) await load(src);
   assert.deepEqual(calls.slice(downloaded), shared);
   assert.equal((await measureGalleryCache())[0].count, 2);
+  const batches = previewReads;
+  const cached = await Promise.all(shared.map(load));
+  assert.equal(previewReads, batches + 1, "two mounted previews share a read-only transaction");
+  assert.notEqual(cached[0], cached[1]);
+  await load(shared[0]);
+  assert.equal(previewReads, batches + 2, "the next task opens a fresh transaction");
+  assert.deepEqual(calls.slice(downloaded), shared);
   await clearLibrarySnapshots("all");
   assert.equal(records.snapshots.size, 0);
   assert.ok((await measureGalleryCache()).every(row => !row.bytes && !row.count));

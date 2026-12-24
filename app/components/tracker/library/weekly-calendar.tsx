@@ -1,12 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { week } from "../../../lib/anime-airing-time";
 import { calendarEntries } from "../../../lib/calendar-tracking";
 import type { AiringSchedule, Anime, CalendarDay, CalendarEntry, WeekDay } from "../../../lib/tracker-types";
 import { CalendarPoster } from "../common";
 
-export function WeeklyCalendar({
+export const WeeklyCalendar = memo(function WeeklyCalendar({
   open,
   toggle,
   titleMode,
@@ -75,4 +75,4 @@ export function WeeklyCalendar({
       </div>
     </aside>
   );
-}
+});

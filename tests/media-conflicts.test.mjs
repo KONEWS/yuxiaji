@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import wrangler from "wrangler";
+import { mediaPayload, normalizeLoadedAnime } from "../app/lib/client/media-record.ts";
 
 const { unstable_splitSqlQuery: splitSqlQuery, unstable_dev } = wrangler;
 const owner = "media-conflicts-owner";
@@ -66,6 +67,7 @@ test("browser media and device routes reject requests without an admin session",
   cookie = undefined;
   try {
     assert.equal((await api("GET")).status, 401);
+    assert.equal((await api("GET", undefined, "/api/media?view=library")).status, 401);
     assert.equal((await api("POST", { name: "No session" }, "/api/devices")).status, 401);
   } finally {
     cookie = saved;
@@ -509,6 +511,47 @@ test("bulk library snapshots match individual reads and keep links scoped to the
   const [plan] = await sql(["EXPLAIN QUERY PLAN SELECT id FROM user_subjects WHERE user_key='media-conflicts-owner' ORDER BY updated_at DESC"]);
   assert.ok(plan.results.some(row => row.detail.includes("user_subjects_user_updated_idx")));
   assert.ok(!plan.results.some(row => row.detail.includes("TEMP B-TREE")));
+});
+
+test("compact library reads preserve complete forms, revisions, zeroes and opt-in scope", async () => {
+  const item = await create({
+    title: "Compact library", tags: ["preserved"], metadata: {
+      calendarTracking: false, coverPositionX: 0, coverOffsetY: 0, overviewOverride: true,
+      overview: "manual", actors: ["one", "two"], identifiers: { external: "abc" }, sources: { title: "manual" },
+    },
+  });
+  const gallery = await create({
+    title: "Compact gallery", mediaType: "visual", images: [
+      { url: "/api/media-assets?v=compact-gallery-item-one", imageHash: "e".repeat(64), width: 800, height: 500 },
+      { url: "/api/media-assets?v=compact-gallery-item-two", imageHash: "f".repeat(64), isCover: true },
+    ],
+  });
+  await create({ title: "Compact video", mediaType: "video", platform: "Web", duration: "04:20", creator: "Artist" });
+  const full = await api();
+  const compact = await api("GET", undefined, "/api/media?view=library");
+  assert.equal(compact.status, 200);
+  assert.deepEqual(compact.body.stats, full.body.stats);
+  assert.ok(JSON.stringify(compact.body).length < JSON.stringify(full.body).length);
+  const expected = full.body.subjects.map(normalizeLoadedAnime);
+  const actual = compact.body.subjects.map(normalizeLoadedAnime);
+  assert.deepEqual(actual, expected);
+  const save = row => mediaPayload(row, row.id);
+  assert.deepEqual(actual.map(save), expected.map(save));
+  const row = compact.body.subjects.find(subject => subject.id === item.id);
+  assert.equal(row.revision, item.revision);
+  assert.equal(row.metadata.calendarTracking, false);
+  assert.equal(row.metadata.coverPositionX, 0);
+  assert.equal(row.metadata.coverOffsetY, 0);
+  assert.equal(row.metadata.overviewOverride, true);
+  assert.equal(actual.find(subject => subject.id === gallery.id).images.length, 2);
+  for (const filter of ["id=" + gallery.id, "type=visual", "q=Compact"]) {
+    const single = await api("GET", undefined, "/api/media?" + filter);
+    assert.deepEqual((await api("GET", undefined, "/api/media?view=library&" + filter)).body, single.body);
+  }
+  const edit = { id: row.id, expectedRevision: row.revision, note: "verified revision" };
+  assert.equal((await api("POST", edit)).status, 200);
+  conflict(await api("POST", { ...edit, note: "stale edit" }));
+  assert.equal((await read(row.id)).note, "verified revision");
 });
 
 test("unversioned browser forms and stale Agent patches cannot roll back manual edits", async () => {

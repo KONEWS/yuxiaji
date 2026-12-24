@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { galleryPageStarts, gallerySizes, type GalleryPhoto } from "../../lib/gallery-layout";
 import { collectionNumber } from "../../lib/collection-number";
-import { canPrefetchGallery, prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../../lib/gallery-previews";
+import { canPrefetchGallery, prefetchGallery, prepareWall, previewUrl, retainNextGalleryPage, wallSnapshot } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 import { CollectionNumber } from "./common";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
+import { DetailDrawer } from "./lazy-dialogs";
 import { GalleryImage } from "./gallery-image";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
 
@@ -43,16 +44,39 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
   </button>;
 }
 
-type LoadedDrawer = typeof import("./dialogs/detail-drawer").DetailDrawer;
+const GalleryTile = memo(function GalleryTile({ photo, size, attempt, selected, onSelect, onOpen }: {
+  photo: GalleryPhoto;
+  size: ReturnType<typeof gallerySizes>[number];
+  attempt: number;
+  selected?: boolean;
+  onSelect: GalleryProps["onSelect"];
+  onOpen: (photo: GalleryPhoto, details: boolean) => void;
+}) {
+  const { item, title, count, position, src } = photo;
+  const label = `${title} ${collectionNumber(item.id)}${count > 1 ? ` 第 ${position + 1} 张` : ""}`;
+  return <article className={`gallery-tile${selected ? " is-selected" : ""}`} style={size}>
+    <WallPicture key={src} photo={photo} label={label} initialAttempt={attempt} selected={selected}
+      onClick={() => selected === undefined ? onOpen(photo, false) : onSelect(item.id)} />
+    {selected === undefined ? (
+      <button type="button" className="gallery-caption" aria-label={`查看详情 ${label}`} onClick={() => onOpen(photo, true)}>
+        <strong>{title}</strong><i aria-hidden="true">↗</i>
+      </button>
+    ) : <strong className="gallery-select-title">{title}</strong>}
+  </article>;
+});
 
 export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
   const starts = useMemo(() => galleryPageStarts(entries), [entries]);
   const { items, anchor, range, total, go } = useCollectionPage(entries, "", starts, ready && "gallery");
-  const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean; drawer?: LoadedDrawer } | null>(null);
-  const drawer = useRef<LoadedDrawer | undefined>(undefined);
+  const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean } | null>(null);
+  const open = useCallback((photo: GalleryPhoto, details: boolean) => {
+    if (!photo.src) onDetails(photo.item.id);
+    else setViewer({ photos, index: photo.viewerIndex, details });
+  }, [onDetails, photos]);
   const [prepared, setPrepared] = useState<{ items: GalleryPhoto[]; sizes: ReturnType<typeof wallSnapshot> } | null>(null);
   const initial = useMemo(() => wallSnapshot(items), [items]);
   const warm = initial.every(tile => tile.loaded);
+  useEffect(retainNextGalleryPage, []);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -92,9 +116,7 @@ export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails,
   }, [entries, items, starts, range.page, warm]);
 
   useEffect(() => {
-    if (canPrefetchGallery()) {
-      void import("./dialogs/detail-drawer").then(module => { drawer.current = module.DetailDrawer; }).catch(() => undefined);
-    }
+    if (canPrefetchGallery()) DetailDrawer.preload();
   }, []);
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -117,26 +139,13 @@ export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails,
     {pager}
     <div ref={grid} className="gallery-wall" style={{ gap }} aria-busy={!layout}>
       {!layout && items.length > 0 && <p role="status">正在准备图片…</p>}
-      {layout && items.map((photo, index) => {
-        const { item, title, count, position, src } = photo;
-        const selected = selectionMode && selectedIds.has(item.id);
-        const open = (details: boolean) => {
-          if (!src) onDetails(item.id);
-          // Freeze the component choice so a late preload cannot replace an open draft.
-          else setViewer({ photos, index: photo.viewerIndex, details, drawer: drawer.current });
-        };
-        const label = `${title} ${collectionNumber(item.id)}${count > 1 ? ` 第 ${position + 1} 张` : ""}`;
-        return <article className={`gallery-tile${selected ? " is-selected" : ""}`} key={photo.id} style={sizes[index]}>
-          <WallPicture key={src} photo={photo} label={label} initialAttempt={layout[index].attempt} selected={selectionMode ? selected : undefined}
-            onClick={() => selectionMode ? onSelect(item.id) : open(false)} />
-          {!selectionMode && <button type="button" className="gallery-caption" aria-label={`查看详情 ${label}`} onClick={() => open(true)}>
-            <strong>{title}</strong><i aria-hidden="true">↗</i>
-          </button>}
-          {selectionMode && <strong className="gallery-select-title">{title}</strong>}
-        </article>;
-      })}
+      {layout && items.map((photo, index) =>
+        <GalleryTile key={photo.id} photo={photo} size={sizes[index]} attempt={layout[index].attempt}
+          selected={selectionMode ? selectedIds.has(photo.item.id) : undefined}
+          onSelect={onSelect} onOpen={open} />
+      )}
     </div>
     {pager}
-    {viewer && <GalleryViewer Drawer={viewer.drawer} photos={viewer.photos} initialIndex={viewer.index} initialDetails={viewer.details} labels={labels} close={() => setViewer(null)} editor={editor} />}
+    {viewer && <GalleryViewer photos={viewer.photos} initialIndex={viewer.index} initialDetails={viewer.details} labels={labels} close={() => setViewer(null)} editor={editor} />}
   </>;
 }

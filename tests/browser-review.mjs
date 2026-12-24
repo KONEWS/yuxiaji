@@ -120,6 +120,97 @@ async function openLibrary(page) {
 const addButton = page => page.locator(".add-trigger:visible, .mobile-nav-add:visible, .mobile-add:visible").first();
 const action = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
+screens("library preload checks exactly once, fences old previews and edits the refreshed row", async ({ page, db, control, requests, writes }) => {
+  const lists = [];
+  control.before = ({ path, method, url }) => {
+    if (method === "GET" && path === "/api/media") lists.push(url.searchParams.get("view"));
+  };
+  const response = await page.goto("/");
+  assert.match(response.headers().link, /<\/api\/library-versions>; rel=preload; as=fetch; crossorigin=anonymous/);
+  assert.match(response.headers()["cache-control"], /private, no-store/);
+  const original = page.getByText("冬日来信", { exact: true }).first();
+  await original.waitFor();
+  await page.waitForFunction(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open("yuexiaji-library");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const request = db.transaction("snapshots").objectStore("snapshots").get("media");
+      request.onsuccess = () => resolve(!!request.result?.version);
+      request.onerror = () => reject(request.error);
+      db.close();
+    };
+  }));
+  const checks = () => requests.filter(r => r.path === "/api/library-versions").length;
+  assert.equal(checks(), 1);
+  assert.deepEqual(lists, ["library"]);
+  await db.prepare("UPDATE user_subjects SET title='更新的来信',progress=3,updated_at=updated_at+100 WHERE id=4").run();
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const observe = control.before;
+  control.before = async info => {
+    observe(info);
+    if (info.path === "/api/library-versions") await hold;
+  };
+  const updating = page.getByText("正在核对云端数据", { exact: false });
+  const card = title => page.locator(".anime-card, .anime-list-row").filter({ hasText: title }).locator(".record").first();
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await original.waitFor();
+    await updating.waitFor();
+    await card("冬日来信").click();
+    await page.getByText("待收藏核对完成后再修改", { exact: true }).waitFor();
+    assert.deepEqual(writes, []);
+    assert.deepEqual(lists, ["library"]);
+  } finally {
+    release();
+  }
+  await page.getByText("更新的来信", { exact: true }).first().waitFor();
+  await updating.waitFor({ state: "hidden" });
+  assert.equal(checks(), 2);
+  assert.deepEqual(lists, ["library", "library"]);
+  const saved = page.waitForResponse(r => r.url().endsWith("/api/media") && r.request().method() === "POST");
+  await card("更新的来信").click();
+  assert.equal((await saved).status(), 200);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].body.progress, 4);
+  assert.equal(writes[0].body.title, undefined);
+  assert.deepEqual(await db.prepare("SELECT title,progress FROM user_subjects WHERE id=4").first(), {
+    title: "更新的来信", progress: 4,
+  });
+});
+
+screens("closing a pending panel never resurrects the dialog or a draft when its code arrives", async ({ page, control, writes }) => {
+  await openLibrary(page);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  let panelPath;
+  control.before = async ({ path }) => {
+    const file = resolve(client, "." + path);
+    if (path.endsWith(".js") && file.startsWith(client + sep) && existsSync(file) && readFileSync(file, "utf8").includes("add-title")) {
+      panelPath = path;
+      await hold;
+    }
+  };
+  const loaded = page.waitForResponse(r => !!panelPath && new URL(r.url()).pathname === panelPath);
+  try {
+    await addButton(page).click();
+    const notice = page.getByRole("dialog", { name: "正在打开窗口" });
+    await action(notice, "关闭").click();
+    await notice.waitFor({ state: "hidden" });
+  } finally {
+    release();
+  }
+  await (await loaded).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await addButton(page).click();
+  const form = page.getByRole("dialog", { name: "新的收藏" });
+  await form.locator("textarea").fill("临时草稿");
+  assert.equal(await form.locator("textarea").inputValue(), "临时草稿");
+  assert.deepEqual(writes, []);
+});
+
 screens("gallery rejects an over-capacity selection before uploading", async ({ page, writes, requests, shot }) => {
   await openLibrary(page);
   await addButton(page).click();

@@ -13,7 +13,7 @@ import {
 import { MediaConflictError } from "../../lib/media-revisions";
 import { finishAgentOperation, reserveAgentOperation } from "../../lib/agent-operations";
 import { guardBrowserApi } from "../../lib/admin-auth";
-import { sanitizeSubject, MEDIA_STATUSES } from "../../lib/media-subject";
+import { librarySubject, sanitizeSubject, MEDIA_STATUSES } from "../../lib/media-subject";
 import { TagInputError } from "../../lib/media-tags";
 import { readBrowserSubjects, readSavedSubject, updateBrowserSubject } from "../../lib/browser-media-store";
 
@@ -69,7 +69,9 @@ export async function GET(request: Request) {
     if (d1Ms !== null) headers.set("Server-Timing", `d1;dur=${d1Ms.toFixed(1)}`);
     return Response.json(
       {
-        subjects,
+        subjects: id === null && !conditions.length && url.searchParams.get("view") === "library"
+          ? subjects.map(librarySubject)
+          : subjects,
         stats: { count: subjects.length, active: subjects.filter((item) => item.status === "watching").length },
       },
       { headers },

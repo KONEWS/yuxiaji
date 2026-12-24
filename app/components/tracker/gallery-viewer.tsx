@@ -1,6 +1,6 @@
 "use client";
 
-import { type ComponentProps, type ComponentType, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, useLayoutEffect, useRef, useState } from "react";
 import { CollectionNumber } from "./common";
 import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
@@ -65,7 +65,6 @@ export type GalleryEditor = Pick<ComponentProps<typeof DetailDrawer>,
 };
 
 type ViewerProps = {
-  Drawer?: ComponentType<ComponentProps<typeof DetailDrawer>>;
   labels: SubtypeLabels;
   initialDetails: boolean;
   photos: GalleryPhoto[];
@@ -74,7 +73,7 @@ type ViewerProps = {
   editor: GalleryEditor;
 };
 
-export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, initialIndex, initialDetails, labels, close, editor }: ViewerProps) {
+export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDetails, labels, close, editor }: ViewerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -253,7 +252,7 @@ export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, in
       </div>
       {editing && <div className="photo-editor">
         <LazyPanel close={cancel} fallback={<div className="photo-heading"><button type="button" onClick={cancel}>取消编辑</button></div>}>
-          <Drawer {...editor} onStorageChange={(id, storageLinks) => {
+          <DetailDrawer {...editor} onStorageChange={(id, storageLinks) => {
             editor.onStorageChange(id, storageLinks);
             setEditing(current => current && "latest" in current && current.latest.id === id
               ? { ...current, latest: { ...current.latest, storageLinks } } : current);

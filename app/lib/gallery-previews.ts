@@ -2,10 +2,13 @@ import { acquireGalleryImage, discardBrokenImage, galleryStore, previewPrefetchP
 import { galleryCleared } from "./library-cache.ts";
 import type { GalleryPhoto } from "./gallery-layout";
 import { COLLECTION_PAGE_SIZE } from "./collection-page.ts";
+import { GalleryPreviewPool } from "./gallery-preview-pool.ts";
 
-// The mounted wall holds its own images. Keep at most two pages of decoded
-// previews for navigation, and only URLs for the more distant persistent cache.
-const ready = new Map<string, { ratio: number; fallback: boolean; image?: HTMLImageElement; release?: () => void }>();
+const ready = new GalleryPreviewPool();
+export function retainNextGalleryPage() {
+  return ready.openWall();
+}
+
 const pending = new Map<string, Promise<void>>();
 const downloaded = new Set<string>();
 const downloading = new Set<string>();
@@ -16,11 +19,7 @@ if (typeof window !== "undefined") window.addEventListener(galleryCleared, event
   generation++;
   pending.clear();
   if (target !== "displays") downloaded.clear();
-  for (const [src, item] of ready) {
-    if (target === "displays" && !item.fallback || target === "previews" && item.fallback) continue;
-    item.release?.();
-    ready.delete(src);
-  }
+  ready.clear(target);
 });
 
 export function previewUrl(src: string) {
@@ -85,13 +84,7 @@ function downloadPreview(src: string) {
 }
 
 function loadPreview(src: string, background: boolean, fallback = false) {
-  const cached = ready.get(src);
-  if (cached) {
-    // Revisiting a page should keep its images ahead of older offscreen pages.
-    ready.delete(src);
-    ready.set(src, cached);
-    return;
-  }
+  if (ready.touch(src)) return;
   const existing = pending.get(src);
   if (existing) return existing;
   const image = new Image();
@@ -100,7 +93,7 @@ function loadPreview(src: string, background: boolean, fallback = false) {
   const current = generation;
   const url = fallback ? src : previewUrl(src);
   const resource = acquireGalleryImage(url, background);
-  let retained = false;
+  let handedOff = false;
   let timeout: number | undefined;
   const request = (async () => {
     image.src = resource ? await resource.url : url;
@@ -108,23 +101,13 @@ function loadPreview(src: string, background: boolean, fallback = false) {
     await image.decode();
     if (!image.naturalHeight || generation !== current) return;
     if (!fallback && previewUrl(src) !== src) rememberDownload(src);
-    retained = image.naturalWidth * image.naturalHeight <= 512 * 640;
-    ready.set(src, {
-      fallback,
-      ratio: image.naturalWidth / image.naturalHeight,
-      image: retained ? image : undefined,
-      release: retained ? resource?.release : undefined,
-    });
-    if (ready.size > COLLECTION_PAGE_SIZE * 2) {
-      const oldest = ready.keys().next().value!;
-      ready.get(oldest)?.release?.();
-      ready.delete(oldest);
-    }
+    ready.remember(src, fallback, image, resource?.release);
+    handedOff = true;
   })().catch(() => {
     if (image.src?.startsWith("blob:")) void discardBrokenImage(url);
   }).finally(() => {
     clearTimeout(timeout);
-    if (!retained) resource?.release();
+    if (!handedOff) resource?.release();
     if (pending.get(src) === request) pending.delete(src);
   });
   pending.set(src, request);
@@ -134,14 +117,19 @@ function loadPreview(src: string, background: boolean, fallback = false) {
 export async function prepareWall(items: GalleryPhoto[], signal: AbortSignal, mode: "visible" | "near" | "distant" = "visible") {
   const background = mode !== "visible";
   const started = generation;
+  if (!signal.aborted && mode !== "distant") ready.prioritize(items.slice(0, COLLECTION_PAGE_SIZE).map(item => item.src));
   let next = 0;
   async function load() {
     while (!signal.aborted && next < items.length) {
       if (background && !canPrefetchGallery(mode === "distant")) return;
-      const { src } = items[next++];
+      const index = next++;
+      const { src, image } = items[index];
       // Don't contact arbitrary third-party hosts before the user opens that page.
       if (!src || (background && previewUrl(src) === src)) continue;
-      if (mode === "distant") {
+      // Keep fetching the second near page, but wait to decode known-size
+      // previews until they move closer. Legacy entries still need probing.
+      const cacheOnly = mode === "near" && index >= COLLECTION_PAGE_SIZE && image?.width && image.height;
+      if (mode === "distant" || cacheOnly) {
         await downloadPreview(src);
         continue;
       }

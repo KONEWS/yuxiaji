@@ -79,7 +79,8 @@ export type MediaStorageLink = {
   updatedAt?: number;
 };
 
-export type SavedMediaRecord = MediaRecordPayload & {
+export type SavedMediaRecord = Omit<MediaRecordPayload, "metadata"> & {
+  metadata?: Partial<MediaMetadata>;
   id: number;
   updatedAt?: number;
   /** Compatibility with previously saved records. */
@@ -100,6 +101,7 @@ export async function loadMedia(
   Object.entries(params).forEach(([key, value]) => {
     if (value) query.set(key, value);
   });
+  if (!query.size) query.set("view", "library");
   const response = await fetch(`/api/media?${query.toString()}`, {
     signal,
     headers: { accept: "application/json" },

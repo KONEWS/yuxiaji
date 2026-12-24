@@ -1,44 +1,18 @@
 "use client";
 
-import { lazy } from "react";
+import { loadPanel } from "./lazy-panel";
 
-export const DeviceModal = lazy(() =>
-  import("./device-modals").then((module) => ({ default: module.DeviceModal })),
-);
-export const DeviceSubCategoryModal = lazy(() =>
-  import("./device-modals").then((module) => ({ default: module.DeviceSubCategoryModal })),
-);
-export const ReceiptModal = lazy(() =>
-  import("./device-modals").then((module) => ({ default: module.ReceiptModal })),
-);
-export const AddModal = lazy(() => import("./dialogs/add-modal").then((module) => ({ default: module.AddModal })));
-export const CalendarModal = lazy(() =>
-  import("./dialogs/calendar-modal").then((module) => ({ default: module.CalendarModal })),
-);
-export const CollectionManagerModal = lazy(() =>
-  import("./dialogs/collection-dialogs").then((module) => ({ default: module.CollectionManagerModal })),
-);
-export const CollectionModal = lazy(() =>
-  import("./dialogs/collection-dialogs").then((module) => ({ default: module.CollectionModal })),
-);
-export const CompletionModal = lazy(() =>
-  import("./dialogs/completion-modal").then((module) => ({ default: module.CompletionModal })),
-);
-export const DetailDrawer = lazy(() =>
-  import("./dialogs/detail-drawer").then((module) => ({ default: module.DetailDrawer })),
-);
-export const SubtypeModal = lazy(() =>
-  import("./dialogs/collection-dialogs").then((module) => ({ default: module.SubtypeModal })),
-);
-export const ConnectivityModal = lazy(() =>
-  import("./integration-modals").then((module) => ({ default: module.ConnectivityModal })),
-);
-export const SyncMenu = lazy(() =>
-  import("./integration-modals").then((module) => ({ default: module.SyncMenu })),
-);
-export const SyncModal = lazy(() =>
-  import("./integration-modals").then((module) => ({ default: module.SyncModal })),
-);
-export const TagManagerModal = lazy(() =>
-  import("./dialogs/tag-manager").then((module) => ({ default: module.TagManagerModal })),
-);
+export const DeviceModal = loadPanel(async () => ({ default: (await import("./device-modals")).DeviceModal }));
+export const DeviceSubCategoryModal = loadPanel(async () => ({ default: (await import("./device-modals")).DeviceSubCategoryModal }));
+export const ReceiptModal = loadPanel(async () => ({ default: (await import("./device-modals")).ReceiptModal }));
+export const AddModal = loadPanel(async () => ({ default: (await import("./dialogs/add-modal")).AddModal }));
+export const CalendarModal = loadPanel(async () => ({ default: (await import("./dialogs/calendar-modal")).CalendarModal }));
+export const CollectionManagerModal = loadPanel(async () => ({ default: (await import("./dialogs/collection-dialogs")).CollectionManagerModal }));
+export const CollectionModal = loadPanel(async () => ({ default: (await import("./dialogs/collection-dialogs")).CollectionModal }));
+export const CompletionModal = loadPanel(async () => ({ default: (await import("./dialogs/completion-modal")).CompletionModal }));
+export const DetailDrawer = loadPanel(async () => ({ default: (await import("./dialogs/detail-drawer")).DetailDrawer }));
+export const SubtypeModal = loadPanel(async () => ({ default: (await import("./dialogs/collection-dialogs")).SubtypeModal }));
+export const ConnectivityModal = loadPanel(async () => ({ default: (await import("./integration-modals")).ConnectivityModal }));
+export const SyncMenu = loadPanel(async () => ({ default: (await import("./integration-modals")).SyncMenu }));
+export const SyncModal = loadPanel(async () => ({ default: (await import("./integration-modals")).SyncModal }));
+export const TagManagerModal = loadPanel(async () => ({ default: (await import("./dialogs/tag-manager")).TagManagerModal }));

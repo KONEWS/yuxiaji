@@ -1,16 +1,15 @@
 "use client";
 
-import { lazy } from "react";
 import { ActionButton } from "./tracker/ui";
 import { SettingsFrame } from "./tracker/settings-frame";
-import { LazyPanel } from "./tracker/lazy-panel";
+import { LazyPanel, loadPanel } from "./tracker/lazy-panel";
 import { useSecurityPanel, type SecurityPanelProps } from "./security/use-security-panel";
 import { CredentialForms } from "./security/credentials";
 import { TwoFactorCard } from "./security/two-factor-card";
 import { SessionList } from "./security/session-list";
 import { IntegrationCards } from "./security/integration-cards";
 
-const BackupPanel = lazy(() => import("./backup-panel").then(({ BackupPanel }) => ({ default: BackupPanel })));
+const BackupPanel = loadPanel(async () => ({ default: (await import("./backup-panel")).BackupPanel }));
 
 export function SecurityPanel(props: SecurityPanelProps) {
   const {

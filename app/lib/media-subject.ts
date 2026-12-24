@@ -199,6 +199,46 @@ export function presentSubject(
   };
 }
 
+// Opt-in only for the browser's full-library read. The browser already
+// normalizes empty optional fields, subtype defaults and missing image
+// thumbnails. Preserve numeric zeroes, false flags and all edit revisions.
+export function librarySubject(subject: ReturnType<typeof presentSubject> & { revision: string }) {
+  const metadata: Record<string, unknown> = {};
+  for (const key of Object.keys(subject.metadata) as (keyof typeof subject.metadata)[]) {
+    const value = subject.metadata[key];
+    if (value === undefined || value === "") continue;
+    if (Array.isArray(value) && !value.length) continue;
+    if (value && typeof value === "object" && !Array.isArray(value) && !Object.keys(value).length) continue;
+    metadata[key] = value;
+  }
+  return {
+    ...subject,
+    // These aliases are already represented by mediaType, note and tags.
+    type: undefined,
+    description: undefined,
+    characterTags: undefined,
+    userKey: undefined,
+    jp: subject.jp || undefined,
+    note: subject.note || undefined,
+    subjectId: subject.subjectId ?? undefined,
+    score: subject.score ?? undefined,
+    globalScore: subject.globalScore ?? undefined,
+    next: subject.next ?? undefined,
+    image: subject.image ?? undefined,
+    musicAlbum: subject.musicAlbum || undefined,
+    musicArtist: subject.musicArtist || undefined,
+    lyricist: subject.lyricist || undefined,
+    composer: subject.composer || undefined,
+    visualSubtype: subject.visualSubtype === "other" ? undefined : subject.visualSubtype,
+    videoSubtype: subject.videoSubtype === "other" ? undefined : subject.videoSubtype,
+    storageLinks: subject.storageLinks.length ? subject.storageLinks : undefined,
+    metadata,
+    images: subject.images?.map(image =>
+      image.thumbnail === image.url ? { ...image, thumbnail: undefined } : image,
+    ),
+  };
+}
+
 /**
  * Convert a stored row back to the public write shape before applying a
  * partial update. The browser normally sends a complete record, but keeping

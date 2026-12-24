@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { highResCoverUrl } from "../../../lib/client/catalog";
 import { mediaMeta, mediaSettings, statusLabels } from "../../../lib/tracker-data";
-import { isCollectionMediaType, type SubtypeLabels } from "../../../lib/constants";
+import { isCollectionMediaType } from "../../../lib/constants";
 import { formatAiringCountdown, formatWeekday } from "../../../lib/anime-airing-time";
 import {
   mediaImageUrl,
@@ -14,16 +14,15 @@ import {
 } from "../../../lib/tracker-types";
 import { CollectionNumber, CoverImage, Rating } from "../common";
 
-export function AnimeCard({
+export const AnimeCard = memo(function AnimeCard({
   item,
   onAdjust,
   onDetails,
   onRate,
   titleMode,
   layout,
-  visualSubtypeLabels,
-  videoSubtypeLabels,
-  airingBySubjectId,
+  subtypeLabel,
+  airing,
   selectionMode,
   selected,
   onSelect,
@@ -34,9 +33,8 @@ export function AnimeCard({
   onRate: (id: number, score: number) => void;
   titleMode: string;
   layout: LayoutMode;
-  visualSubtypeLabels: SubtypeLabels;
-  videoSubtypeLabels: SubtypeLabels;
-  airingBySubjectId?: Map<number, AiringSchedule>;
+  subtypeLabel?: string;
+  airing?: AiringSchedule;
   selectionMode: boolean;
   selected: boolean;
   onSelect: (id: number) => void;
@@ -45,7 +43,6 @@ export function AnimeCard({
   const percentage = Math.min(100, Math.max(0, Math.round((item.progress / Math.max(item.total, 1)) * 100)));
   const displayTitle = titleMode === "jp" && item.jp ? item.jp : item.title;
   const mediaType = item.mediaType || "anime";
-  const airing = mediaType === "anime" && item.subjectId ? airingBySubjectId?.get(item.subjectId) : undefined;
   const isVisual = mediaType === "visual";
   const isVideo = mediaType === "video";
   const galleryImages = isVisual ? normalizeMediaImages(item.images, item.thumbnail || "") : [];
@@ -147,9 +144,9 @@ export function AnimeCard({
           {isMusic ? (
             <small>{item.musicArtist || "单曲"}</small>
           ) : isVisual ? (
-            <small>{item.visualSubtype ? visualSubtypeLabels[item.visualSubtype] : "视觉收藏"}</small>
+            <small>{subtypeLabel}</small>
           ) : isVideo ? (
-            <small>{item.videoSubtype ? videoSubtypeLabels[item.videoSubtype] : "视频收藏"}</small>
+            <small>{subtypeLabel}</small>
           ) : (
             <>
               <b>{progressText}</b>
@@ -203,7 +200,7 @@ export function AnimeCard({
         {airingInfo}
         {isVisual && (
           <div className="music-card-meta">
-            <b>{item.visualSubtype ? visualSubtypeLabels[item.visualSubtype] : "视觉收藏"}</b>
+            <b>{subtypeLabel}</b>
             <span>
               {item.author || "作者未记录"}
               {item.pixivPid ? ` · Pixiv ${item.pixivPid}` : ""}
@@ -218,7 +215,7 @@ export function AnimeCard({
               {item.metadata?.creator || "创作者未记录"}
               {item.metadata?.duration ? ` · ${item.metadata.duration}` : ""}
             </span>
-            <em>{item.videoSubtype ? videoSubtypeLabels[item.videoSubtype] : "视频收藏"}</em>
+            <em>{subtypeLabel}</em>
           </div>
         )}
         <p className="anime-note">{item.note}</p>
@@ -247,4 +244,4 @@ export function AnimeCard({
       </div>
     </article>
   );
-}
+});
