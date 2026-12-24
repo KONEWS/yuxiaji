@@ -120,6 +120,74 @@ async function openLibrary(page) {
 const addButton = page => page.locator(".add-trigger:visible, .mobile-nav-add:visible, .mobile-add:visible").first();
 const action = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
+screens("autofilled search keeps its rounded shell and cache help has breathing room", async ({ page, writes }) => {
+  await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));
+  await openLibrary(page);
+  const search = page.locator(".library-search input");
+  // Exercise the native pseudo-class without saving credentials in a browser profile.
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send("DOM.enable");
+    await session.send("CSS.enable");
+    const { root } = await session.send("DOM.getDocument");
+    const { nodeId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".library-search input" });
+    await session.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["autofill"] });
+    assert.ok(await search.evaluate(el => el.matches(":autofill") && getComputedStyle(el).backgroundClip === "text"));
+  } finally {
+    await session.detach();
+  }
+  await search.fill("#4");
+  await page.locator(".number-search-heading").waitFor();
+  await search.clear();
+  await page.locator(".number-search-heading").waitFor({ state: "hidden" });
+  await action(page, "打开偏好设置").click();
+  await page.locator('[data-route="cache"]').click();
+  await page.locator(".cache-summary").waitFor();
+  const checkbox = page.getByRole("checkbox", { name: "后台预取全部画廊预览图" });
+  const hint = page.locator("#" + await checkbox.getAttribute("aria-describedby"));
+  assert.match(await hint.textContent(), /默认只预取邻近页面/);
+  const help = await hint.boundingBox();
+  const summary = await page.locator(".cache-summary").boundingBox();
+  assert.ok(summary.y - help.y - help.height >= 12);
+  assert.deepEqual(writes, []);
+});
+
+test("summary and library tabs fit narrow screens and the calendar breakpoint", { timeout: 60000 }, async t => {
+  const { page } = await fixture(t, 1440, 4);
+  await openLibrary(page);
+  for (const width of [320, 390, 680, 681, 900, 901, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const fits = await page.locator(".unified-library-tabs").evaluate(tabs => {
+      const summary = document.querySelector(".collection-summary");
+      const box = tabs.getBoundingClientRect();
+      const buttons = Array.from(tabs.querySelectorAll("button"));
+      return document.documentElement.scrollWidth <= innerWidth && parseFloat(getComputedStyle(summary).paddingTop) >= 12
+        && buttons.length === 6 && buttons.every(button => {
+          const r = button.getBoundingClientRect();
+          return r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom && r.top >= box.top;
+        });
+    });
+    assert.ok(fits, "Overflow or clipped shortcuts at " + width + "px");
+  }
+});
+
+test("filtered mobile gallery separates collection statistics from working page controls", { timeout: 60000 }, async t => {
+  const { page, db, writes } = await fixture(t, 390, 65);
+  const collection = "雨天片单";
+  await db.prepare("UPDATE user_subjects SET type='visual', collection=?").bind(collection).run();
+  await page.goto("/?media=visual&status=all&collection=" + encodeURIComponent(collection));
+  const stats = page.locator(".gallery-library .collection-stats");
+  const pages = page.locator(".page-numbers").first();
+  await pages.waitFor();
+  assert.match(await stats.innerText(), /雨天片单/);
+  const card = await stats.boundingBox();
+  assert.ok((await pages.boundingBox()).y - card.y - card.height >= 12);
+  await action(page, "下一页").click();
+  await pages.locator('[aria-current="page"][aria-label="第 2 页"]').waitFor();
+  assert.deepEqual(writes, []);
+});
+
 screens("library preload checks exactly once, fences old previews and edits the refreshed row", async ({ page, db, control, requests, writes }) => {
   const lists = [];
   control.before = ({ path, method, url }) => {

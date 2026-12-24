@@ -213,6 +213,9 @@
   font-size: 13px; line-height: 1.7; color: var(--muted);
 }
 .cache-settings p { margin: 14px 0 18px; }
+.cache-settings .cache-prefetch { display: flex; align-items: center; gap: 10px; min-height: 38px; cursor: pointer; }
+.cache-settings .cache-prefetch input[type="checkbox"] { width: 19px; height: 19px; margin: 0; flex: none; accent-color: var(--primary); }
+.cache-settings .cache-prefetch-hint { margin: 4px 0 16px; text-wrap: pretty; }
 .cache-summary {
   padding: clamp(16px, 3vw, 24px); border: 1px solid var(--glass-border);
   border-radius: 20px; background: var(--glass-inset);

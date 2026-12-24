@@ -5,10 +5,17 @@ import { statusLabels } from "../../lib/tracker-data";
 import type { Anime } from "../../lib/tracker-types";
 import type { GalleryEditor } from "./gallery-viewer";
 
-export function CollectionSummary({ items, name }: { items: Anime[]; name: string }) {
+export function CollectionStats({ items, name }: { items: Anime[]; name: string }) {
   const [now] = useState(Date.now);
   const rows = useMemo(() => archiveReview(items.filter(item => item.collection === name), now), [items, name, now]);
-  return <p className="collection-summary">{name} · 共 {rows.length} 项 · 有验证记录 {rows.filter(row => row.latest).length} 项 · 缺来源 {rows.filter(row => row.flags.includes("缺来源")).length} 项</p>;
+  return (
+    <p className="collection-stats">
+      <strong>{name}</strong>{" "}
+      <span>共 {rows.length} 项</span>{" "}
+      <span>有验证记录 {rows.filter(row => row.latest).length} 项</span>{" "}
+      <span>缺来源 {rows.filter(row => row.flags.includes("缺来源")).length} 项</span>
+    </p>
+  );
 }
 
 export function OrganizeMedia({ selected, collections, editor, batch, selection }: {

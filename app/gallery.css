@@ -3,6 +3,7 @@
 .gallery-library .section-title { align-items: center; margin-bottom: 14px; }
 .gallery-library .section-title h2 { font-size: 25px; }
 .gallery-toolbar, .gallery-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 0; }
+.gallery-library .collection-stats { margin: 2px 0 12px; }
 .gallery-toolbar .rounded-select { min-width: 134px; max-width: 40%; }
 .gallery-toolbar > button:last-child { margin-left: auto; }
 .gallery-batch { font-size: 12px; color: var(--muted); }

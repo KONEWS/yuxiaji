@@ -91,7 +91,7 @@ export default function CacheSettings(navigation: SettingsNavigation) {
 
   return <SettingsFrame {...navigation} page="cache" busy={busy}>
     <section className="cache-settings" aria-label="本地数据缓存">
-      <label className="cache-prefetch"><input type="checkbox" checked={prefetch} onChange={event => {
+      <label className="cache-prefetch"><input type="checkbox" aria-describedby="cache-prefetch-hint" checked={prefetch} onChange={event => {
         const enabled = event.currentTarget.checked;
         try {
           localStorage.setItem(distantPrefetchKey, enabled ? "1" : "0");
@@ -99,7 +99,7 @@ export default function CacheSettings(navigation: SettingsNavigation) {
           setPrefetchError(false);
         } catch { setPrefetchError(true); }
       }} />后台预取全部画廊预览图</label>
-      <small>默认只预取邻近页面。开启后下次进入画廊生效，省流量模式下仍会暂停。</small>
+      <p id="cache-prefetch-hint" className="cache-prefetch-hint">默认只预取邻近页面。开启后下次进入画廊生效，省流量模式下仍会暂停。</p>
       {prefetchError && <p role="alert">无法保存预取设置，请检查浏览器存储权限。</p>}
       {unavailable ? <>
         <p role="alert">无法读取本地缓存，请检查浏览器是否允许本站存储数据。</p>

@@ -178,6 +178,15 @@
 .theme-yuehua :is(.anime-card, .device-card).batch-selected { border-color: #b7afc7; box-shadow: 0 0 0 2px #d4cede66; }
 
 /* Composite fields show focus on their rounded shell, never a rectangle inside it. */
+.theme-yuehua :is(.library-search, .tag-manager-search, .color-option label) input:is(:autofill, :-webkit-autofill) {
+  /* The browser may keep its autofill state after a controlled field was cleared. */
+  background-clip: text;
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+}
+.theme-yuehua :is(.library-search, .tag-manager-search) input:is(:autofill, :-webkit-autofill)::placeholder {
+  -webkit-text-fill-color: currentColor;
+}
 .theme-yuehua .modal-card .tag-manager-search input:is(:focus, :focus-visible),
 .theme-yuehua .library-search input:is(:focus, :focus-visible),
 .theme-yuehua .settings-sheet .color-option label input:is(:focus, :focus-visible) {
