@@ -1,5 +1,6 @@
 /* Reading and editing share the drawer, header, cover and theme palette. */
 .detail-drawer > header { gap: 10px; }
+.detail-drawer .rounded-select-menu[data-above] { top: auto; bottom: calc(100% + 6px); }
 .detail-drawer > header h2 { margin-right: auto; }
 .theme-yuehua .detail-drawer > header .detail-edit {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;

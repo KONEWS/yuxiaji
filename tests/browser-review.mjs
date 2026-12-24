@@ -1294,6 +1294,41 @@ screens("detail starts read-only and protects the editor on every exit", async (
   assert.deepEqual(await db.prepare("SELECT note,score FROM user_subjects WHERE id=4").first(), { note: "模拟备注 4", score: 9 });
 });
 
+test("touch options stay within the drawer at both edges of a 320px screen", { timeout: 60000 }, async t => {
+  const { page, writes, shot } = await fixture(t, 390, 4);
+  await page.setViewportSize({ width: 320, height: 760 });
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().tap();
+  const drawer = page.locator(".detail-drawer");
+  await action(drawer, "编辑").tap();
+  const status = drawer.getByRole("combobox", { name: "状态", exact: true });
+  // Locator.tap() may center the target. Use actual touch coordinates so that
+  // the drawer stays where someone stopped scrolling.
+  const tap = async target => {
+    const { x, y, width, height } = await target.boundingBox();
+    await page.touchscreen.tap(x + width / 2, y + height / 2);
+  };
+  for (const [top, label] of [[668, "已完成"], [100, "进行中"]]) {
+    await status.evaluate((el, y) => { el.closest(".detail-drawer").scrollTop += el.getBoundingClientRect().top - y; }, top);
+    const start = await status.boundingBox();
+    assert.ok(Math.abs(start.y - top) < 1);
+    await tap(status);
+    const list = drawer.getByRole("listbox", { name: "状态" });
+    const box = await list.boundingBox();
+    const header = await drawer.locator(":scope > header").boundingBox();
+    assert.ok(box.y >= header.y + header.height && box.y + box.height <= page.viewportSize().height);
+    assert.ok(top === 668 ? box.y + box.height <= start.y : box.y >= start.y + start.height);
+    if (top === 668) await shot("detail-select");
+    await tap(list.getByRole("option", { name: label }));
+    await list.waitFor({ state: "hidden" });
+    assert.equal(await status.innerText(), label);
+    assert.equal(await status.getAttribute("aria-expanded"), "false");
+  }
+  await action(drawer, "关闭详情").tap();
+  await drawer.waitFor({ state: "hidden" });
+  assert.deepEqual(writes, []);
+});
+
 test("narrow dark details wrap long fields and expose every tag without editing", { timeout: 60000 }, async t => {
   const { page, db, writes, shot } = await fixture(t, 390, 4);
   const lots = Array.from({ length: 30 }, (_, n) => "长标签" + n);

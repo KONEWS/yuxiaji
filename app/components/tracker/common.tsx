@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scoreLabels } from "../../lib/tracker-data";
 import { highResCoverUrl } from "../../lib/client/catalog";
 import type { CalendarEntry, View } from "../../lib/tracker-types";
@@ -116,6 +116,23 @@ export function RoundedSelect<T extends string | number>({ value, options, onCha
     }
     event.preventDefault();
   };
+  useLayoutEffect(() => {
+    const list = menu.current;
+    const button = trigger.current;
+    const drawer = button?.closest(".detail-drawer");
+    if (!open || !list || !button || !drawer) return;
+    // A scroll outside the list dismisses it, so keep the options reachable
+    // without scrolling past the trigger or behind the sticky drawer header.
+    const rect = button.getBoundingClientRect();
+    const bounds = drawer.getBoundingClientRect();
+    const header = drawer.querySelector(":scope > header")?.getBoundingClientRect();
+    const above = rect.top - Math.max(0, header?.bottom ?? bounds.top) - 8;
+    const below = Math.min(window.innerHeight, bounds.bottom) - rect.bottom - 8;
+    const upward = below < list.offsetHeight && above > below;
+    list.toggleAttribute("data-above", upward);
+    const room = upward ? above : below;
+    if (room < list.offsetHeight) list.style.maxHeight = Math.max(44, room) + "px";
+  }, [open]);
   useEffect(() => {
     const list = menu.current;
     const option = list?.children[active];
