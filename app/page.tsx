@@ -28,7 +28,7 @@ export default function Home() {
   const filters = useLibraryFilters(library);
   const { navigation, numberSearch, searchingLibrary } = filters;
   const media = useMediaWrites(library, dialogs, setToast);
-  const details = useDetailNavigation(navigation, dialogs, media, setToast);
+  const details = useDetailNavigation(filters, dialogs, media);
   const actions = useMediaActions(library, dialogs, media, navigation, setToast);
   const organization = useMediaOrganization(library, dialogs, media, filters, setToast);
   const editor = useDeviceEditor(library, dialogs, filters, setToast);

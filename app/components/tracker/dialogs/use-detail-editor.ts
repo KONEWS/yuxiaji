@@ -121,15 +121,16 @@ export function useDetailEditor({
         active = false;
       };
     }
+    const controller = new AbortController();
     fetchSubjectDetail<BangumiDetail>(
       initialSubjectId,
       undefined,
       item.mediaType || "anime",
-      initialVndbId
-        ? { provider: "vndb", externalId: initialVndbId }
-        : initialProvider
-          ? { provider: initialProvider, externalId: initialExternalId }
-          : {},
+      {
+        signal: controller.signal,
+        ...(initialVndbId ? { provider: "vndb" as const, externalId: initialVndbId }
+          : initialProvider ? { provider: initialProvider, externalId: initialExternalId } : {}),
+      },
     )
       .then((detail) => {
         if (active) setBangumi(detail);
@@ -142,6 +143,7 @@ export function useDetailEditor({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [item]);
   const mediaType = draft.mediaType || "anime";

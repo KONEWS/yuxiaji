@@ -508,6 +508,7 @@ screens("reload and Forward select the right work and Back aborts delayed reads"
   try {
     await page.goForward();
     await started.promise;
+    await page.getByText("正在读取收藏详情…", { exact: true }).waitFor();
     await page.goBack();
   } finally { release.resolve(); }
   await page.waitForLoadState("networkidle");
@@ -1041,5 +1042,45 @@ screens("calendar and collection dialogs trap Tab, handle Escape and return focu
     await dialog.waitFor({ state: "hidden" });
     await page.waitForFunction(el => document.activeElement === el, await trigger.elementHandle());
   }
+  assert.deepEqual(writes, []);
+});
+
+screens("a slow detail is dismissible immediately and a failed read can retry without adding history", async ({ page, control, writes, shot }) => {
+  await openLibrary(page);
+  const release = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  let attempt = 0;
+  control.before = async ({ path, method, url, route }) => {
+    if (path !== "/api/media" || method !== "GET" || !url.searchParams.has("id")) return;
+    attempt++;
+    if (attempt === 1) {
+      requested.resolve();
+      await release.promise;
+    } else if (attempt === 2) {
+      await route.fulfill({ status: 503, json: { error: "暂时无法读取" } });
+      return true;
+    }
+  };
+  const open = () => page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const pending = page.locator(".panel-notice");
+  await open();
+  try {
+    await requested.promise;
+    await pending.getByText("正在读取收藏详情…", { exact: true }).waitFor();
+    assert.equal(await page.locator(".detail-form").count(), 0);
+    await shot("detail-pending");
+    await page.keyboard.press("Escape");
+    await pending.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => history.state?.libraryDetail), undefined);
+  } finally { release.resolve(); }
+  await open();
+  await pending.getByRole("alert").waitFor();
+  const length = await page.evaluate(() => history.length);
+  await action(pending, "重试读取").click();
+  await page.locator("#detail-title").waitFor();
+  assert.equal(attempt, 3);
+  assert.equal(await page.evaluate(() => history.length), length);
+  await page.goBack();
+  await page.locator("#detail-title").waitFor({ state: "hidden" });
   assert.deepEqual(writes, []);
 });

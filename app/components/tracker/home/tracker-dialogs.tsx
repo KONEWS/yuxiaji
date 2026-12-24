@@ -13,7 +13,7 @@ import {
   SyncModal,
 } from "../lazy-dialogs";
 import { SettingsModal } from "../settings-modal";
-import { LazyPanel } from "../lazy-panel";
+import { LazyPanel, PanelNotice } from "../lazy-panel";
 import type { Notify } from "./use-toast";
 import type { LibraryData } from "./use-library-data";
 import type { DialogState } from "./use-dialog-state";
@@ -129,7 +129,15 @@ export function TrackerDialogs({
             confirm={actions.confirmCompletion}
           />
         )}
-        {detailItem && (
+        {details.opening && (
+          <PanelNotice
+            close={details.closeOpening}
+            message={details.opening.error || "正在读取收藏详情…"}
+            failed={Boolean(details.opening.error)}
+            retry={() => { if (details.opening) details.openDetails(details.opening.id, true); }}
+          />
+        )}
+        {!details.opening && detailItem && (
           <DetailDrawer
             {...media.detailEditor}
             {...preferences.editor}
