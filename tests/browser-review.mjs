@@ -789,7 +789,7 @@ screens("the gallery editor repairs an overlong legacy cover without changing pr
   await shot("broken-cover");
   await details.click();
   const info = page.locator(".photo-details");
-  await info.getByText("百度网盘 · 已关联").click();
+  await info.getByText("百度网盘 · 已关联", { exact: true }).click();
   await info.getByText("/fixtures/art").waitFor();
   assert.equal(await info.locator("input,textarea,[role=radio]").count(), 0);
   await action(page, "编辑作品").click();
