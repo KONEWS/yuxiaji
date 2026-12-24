@@ -4,11 +4,11 @@
 
 ## 原图网盘归档
 
-网站不会直接登录 MEGA，也不会保存 rclone remote、网盘账号、密码或 token。OpenClaw 在自己的
+网站不会直接登录 MEGA，也不会保存 rclone remote、网盘账号、密码或 token。Hermes 在自己的
 主机上通过 rclone 完成不可覆盖上传和完整校验，然后只把 provider、分享 URL、远端归档路径、
 校验状态和摘要写入 `/api/agent/storage`。浏览器使用 `/api/media/storage` 管理同一组私有链接。
 
-上线顺序：先应用 `drizzle/0023_classy_jetstream.sql` 与后续迁移，再部署 Worker；随后在 OpenClaw
+上线顺序：先应用 `drizzle/0023_classy_jetstream.sql` 与后续迁移，再部署 Worker；随后在 Hermes
 主机交互式配置 rclone/MEGA，并用独立的 Agent token 回填链接。不要把 rclone 配置或 MEGA
 凭据放进 Wrangler vars/secrets、D1、源代码或 API 请求。
 
@@ -37,18 +37,20 @@
 - `GET /api/media/storage?mediaId=`：读取媒体的全部存储位置。
 - `POST/PATCH/DELETE /api/media/storage`：管理媒体存储位置；可保存多个 provider、分享 URL、路径、验证状态和清单摘要。
 
-浏览器端的调用集中在 `app/lib/client-api.ts`，Bangumi 账户相关调用另见 `app/components/security-panel.tsx`。本节列出迁移时必须保持契约的核心接口；完整接口以 `app/api/` 路由为准。迁移时应保持这些接口的输入输出不变。
+浏览器端接口按业务放在 `app/lib/client/`，Bangumi 账户相关调用另见 `app/components/security/use-security-panel.ts`。本节列出迁移时必须保持契约的核心接口；完整接口以 `app/api/` 路由为准。迁移时应保持这些接口的输入输出不变。
 
 Bangumi Access Token 由管理员绑定接口接收，并使用 Worker 加密密钥加密后保存在 D1；明文不会返回浏览器或写入日志。
 
-存储关联是 provider-neutral 的 `storage.v1` 交接边界。网站端不接受访问码、密码、token、Cookie 或 rclone 配置字段，也不直接上传/读取 MEGA 原图。OpenClaw 下载 Skill 在完成 rclone + MEGA 上传和完整校验后，通过 `/api/agent/storage` 写回 `provider`、`url`、`path`、`state`、`operationKey`、对象数量/字节数和 manifest SHA-256。未填写存储地址时，详情页将该区域保持折叠。
+现行下载和归档服务运行在 Hermes 上。旧接口的 `source`、`managedBy` 值以及脚本路径保留原有拼写，便于旧客户端继续工作。
+
+存储关联是 provider-neutral 的 `storage.v1` 交接边界。网站端不接受访问码、密码、token、Cookie 或 rclone 配置字段，也不直接上传/读取 MEGA 原图。Hermes 下载 Skill 在完成 rclone + MEGA 上传和完整校验后，通过 `/api/agent/storage` 写回 `provider`、`url`、`path`、`state`、`operationKey`、对象数量/字节数和 manifest SHA-256。未填写存储地址时，详情页将该区域保持折叠。
 
 归档生命周期字段需要先应用 `0024_salty_nightshade.sql`，再部署对应 Worker。`state` 支持
 `linked/verified/uncertain/failed`；`objectCount/totalBytes` 是非负安全整数，未知时为 null。
 `verifiedAt` 接受带时区的 ISO 8601 时间或 Unix 毫秒整数，GET 统一返回 Unix 毫秒或 null。
 `manifestSha256` 是 64 位十六进制摘要或空字符串；PATCH 省略字段会保留原值。
 `verified` 表示归档校验状态；分享 URL 是否存在/可用是独立条件。通用存储接口允许仅有
-path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 active 分享，不能仅凭 state 判断可下载。
+path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 分享，不能仅凭 state 判断可下载。
 旧链接只标记为 `linked`，不自动补造验证证据。旧 CLI 2.5.0 按字符串原值核对时间，需同步应用
 [CLI 时间回读补丁](docs/patches/openclaw-storage-readback.patch)，否则 ISO 输入会与毫秒回读产生误报。
 
@@ -99,8 +101,8 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 - `db/index.ts`
 - `db/schema.ts`
 - `app/api/state/route.ts`
-- `app/api/media/route.ts`
-- `app/api/devices/route.ts`
+- `app/api/media/route.ts`、`app/lib/browser-media-store.ts`、`app/lib/media-subject.ts`、`app/lib/media-tags.ts`
+- `app/api/devices/route.ts`、`app/lib/device-record.ts`
 - `app/api/background/route.ts`
 - `app/lib/admin-auth.ts`
 - `app/lib/agent-auth.ts`
@@ -112,7 +114,8 @@ path 的私有归档；OpenClaw 的 MEGA 完整交付流程会另外要求 activ
 - `app/lib/media-storage-link-store.ts`
 - `app/lib/media-storage-links.ts`
 - `app/api/media/storage/route.ts`
-- `worker/index.ts`
+- `app/lib/backup-archive.ts`、`app/lib/backup/`
+- `worker/index.ts`、`worker/gallery-request.ts`、`worker/response-headers.ts`
 
 更换这些实现并保留接口契约后，`app/page.tsx`、响应式样式和用户数据结构可以继续使用。
 

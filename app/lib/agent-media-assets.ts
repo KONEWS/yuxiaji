@@ -133,7 +133,7 @@ async function findGalleryDuplicate(
 }
 
 /**
- * OpenClaw callers use both the media API names and video-oriented aliases.
+ * Hermes callers use both the media API names and video-oriented aliases.
  * Normalize those aliases before the shared media sanitizer runs so a video
  * request can never silently become an anime record.
  */

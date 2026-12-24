@@ -1,29 +1,23 @@
-# 月下集代码与 OpenClaw 接入说明
+# 月下集代码与 Hermes 接入说明
 
-检查日期：2026-10-02（Asia/Hong_Kong）。本文是本地源码检查快照，供本项目后续会话快速接手；接口和部署状态应再次以当前代码与运行环境核对。
+代码地图于 2026-12-24 更新。本文涵盖月下集网站及其 Hermes 接口、Skill、下载和归档链路。外部主机的独立环境由主机侧维护。后文按日期保留历史联调记录。
 
-用户明确的当前范围：仅处理月下集网站与其 OpenClaw 接口、Skill、下载和归档链路；OpenClaw 独立功能的维护资料不保存在本仓库。
+## 1. 仓库与上线
 
-## 1. 项目位置与初始状态
-
-- 外层工作区：`G:\AI\yuexiaji-source-2026-08-21`。
-- 实际应用/Git 根目录：`G:\AI\yuexiaji-source-2026-08-21\yuexiaji-source`。
-- 检查开始时：分支 `master`，HEAD `fa49930`（2026-09-26，完善 README 功能与部署说明），工作树干净。
-- 上一个功能提交：`be95c0d`（同步媒体库、画廊及存储功能更新）。文件夹名称中的 2026-08-21 不代表当前代码版本。
-- Git origin：`https://github.com/KONEWS/yuxiaji.git`。这只是本地配置，本次未拉取或核对远端。
-- 外层三个 RAR 分卷不参与当前开发；`dist/`、`node_modules/`、`.wrangler/`、`.sites-runtime/` 是已有产物或本地运行目录。
-- 用户意图：这个项目继续更新网站；另一个本项目会话处理月下集错误及 OpenClaw 连接错误。本次仅了解代码、记录上下文和运行基础检查，没有修改业务代码或进行线上操作。
+- 应用位于 [KONEWS/yuxiaji](https://github.com/KONEWS/yuxiaji) 仓库根目录。生产分支是 `master`。检查 `git status` 和差异后再开始编辑，避免覆盖其他会话的修改。
+- 生产部署按 [GitHub 与 Cloudflare](GITHUB_CLOUDFLARE.md) 执行。用同一轮 Actions 的测试、发布记录和在线回读核对生产版本。`dist/`、`node_modules/`、`.wrangler/`、`.sites-runtime/` 均为本地运行或构建目录。
+- 现行外部环境名为 Hermes。接口返回的 `source` 和 `managedBy` 保留 `"openclaw"`，旧字段名和脚本路径保持兼容。调用者身份由服务端认证决定。
 
 ## 2. 应用架构
 
-调用链：浏览器组件 → `app/lib/client-api.ts` 同源 `/api` → Worker 路由保护 → App Router API → 业务辅助函数 → D1/R2/外部目录。
+浏览器组件 → `app/lib/client/` 的同源请求 → Worker 路由保护 → App Router API → 业务模块 → D1、R2 或外部目录。
 
-OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证/权限 → 幂等审计 → 同一组媒体/设备/图片存储。
+Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证与权限检查 → 幂等审计 → 媒体、设备和图片存储。
 
 - `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.4、Drizzle ORM 0.45.2 和 Wrangler 4.176.0。Node 最低版本为 22.19.0，CI 使用 22.22.2。
 - 开发和构建均通过 Vite 加载 Vinext 与 Cloudflare 插件。`scripts/build-verified.mjs` 使用当前 Node 运行本地 Vite，保持临时文件和工具缓存位于项目内。
 - `vite.config.ts` 将 Vinext 与 Cloudflare Vite plugin 组合，并把开发 Worker 入口指定为 `worker/index.ts`。
-- `worker/index.ts` 负责管理员登录保护、写请求 CSRF、临时密码强制修改、图片优化及 favicon 转发。
+- `worker/index.ts` 保留登录、强制改密、CSRF 和 Agent 路径隔离。`worker/gallery-request.ts` 对声明长度和实收字节执行相同的 21 MiB 限制。`worker/response-headers.ts` 负责安全响应头及 MCP 的专用响应头边界。
 - `wrangler.jsonc`：Worker 名 `tsuki-anime-rebuild`，入口 `dist/server/index.js`，静态资源 `dist/client`；D1 绑定 `DB`（数据库 `yuexiaji-db`）、R2 绑定 `BUCKET`（桶 `yuexiaji-assets`）、Images 绑定 `IMAGES`。
 - `db/index.ts` 直接从 `cloudflare:workers` 取绑定，再创建 Drizzle D1 客户端。依赖 Worker 运行时的模块不能随意放到普通 Node 测试中执行。
 - `.openai/hosting.json` 也保留了 Sites 项目关联。配置存在不证明 Sites 或 Cloudflare 线上目前运行的就是本地 HEAD。
@@ -32,20 +26,25 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 
 | 功能 | 主要文件 |
 | --- | --- |
-| 主页面、状态协调、加载缓存、保存队列、搜索与筛选 | `app/page.tsx` |
+| 首页与导航 | `app/page.tsx`、`app/components/tracker/home/` 的 `tracker-header.tsx`、`tracker-dialogs.tsx`、`use-library-navigation.ts` |
+| 读取、偏好和写入 | `home/use-library-data.ts`、`home/use-preferences.ts`、`home/use-media-writes.ts`、`home/use-media-deletion.ts`、`app/lib/client/media-save-queue.ts` |
+| 搜索与筛选 | `home/use-media-filters.ts`、`home/use-device-filters.ts`、`app/lib/collection-number.ts`、`app/lib/library-filters.ts` |
 | 整体外观和主题 | `app/globals.css`、`app/layout.tsx` |
-| 媒体网格/列表、统计 | `app/components/tracker/media-library.tsx`、`collection-summary.tsx` |
+| 媒体网格、列表和统计 | `app/components/tracker/media-library.tsx`、`library/`、`collection-summary.tsx`、`organize-media.tsx` |
 | 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
-| 媒体添加、详情、画廊图片管理、存储关联、画廊与视频子分类 | `app/components/tracker/media-modals.tsx` |
-| 放送预览与日历 | `app/components/tracker/media-library.tsx`、`media-modals.tsx` 共用 `common.tsx` 的 `CalendarPoster` 和 `app/lib/calendar-tracking.ts` 的 `calendarEntries` |
+| 添加、详情、画廊图片与存储关联 | `app/components/tracker/dialogs/` 的 `add-modal.tsx`、`detail-drawer.tsx`、`use-add-form.ts`、`use-detail-editor.ts` 和 `storage-links.tsx` |
+| 放送预览与日历 | `library/weekly-calendar.tsx`、`dialogs/calendar-modal.tsx` 共用 `common.tsx` 的 `CalendarPoster` 和 `app/lib/calendar-tracking.ts` 的 `calendarEntries` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
-| 登录与安全设置 | `app/login/page.tsx`、`app/components/security-panel.tsx`（两步验证下方直接显示登录会话，列表在卡片内滚动） |
-| Bangumi 账户与来源同步设置 | 首页「设置 → 数据源与同步」中的 `app/components/security-panel.tsx` |
+| 登录与安全 | `app/login/page.tsx`、`app/components/security-panel.tsx`、`app/components/security/` 下的双重验证、登录会话与凭据组件 |
+| Bangumi 账户与资料刷新 | `app/components/security/integration-cards.tsx`、`app/components/security/use-integrations.ts`、`home/use-sync-dialog.ts`、`app/lib/client/refresh-bangumi.ts` |
+| 备份与恢复 | `app/components/backup-panel.tsx`、`app/components/backup/`、`app/lib/client/backup-upload.ts`、`app/lib/backup-archive.ts` 和 `app/lib/backup/` |
+| 服务端媒体与藏品 | `app/lib/media-subject.ts`、`media-tags.ts`、`browser-media-store.ts`、`device-record.ts` |
 | 前端类型、枚举和规范化 | `app/lib/tracker-types.ts`、`constants.ts`、`tracker-data.ts` |
 | Agent 画廊上传、WebP 校验与入库 | `app/api/agent/gallery/upload/route.ts`、`app/lib/gallery-upload-input.ts`、`gallery-webp.ts`、`gallery-upload-storage.ts`、`gallery-upload-attachment.ts` |
-| ChatGPT、Claude 及桌面 MCP 内容连接、OAuth 与撤销 | `app/lib/mcp-server.ts`、`mcp-rpc.ts`、`mcp-dispatch.ts`、`mcp-content-tools.ts`、`mcp-oauth.ts`、`docs/CHATGPT_CONTENT_PLUGIN.md` |
+| ChatGPT、Claude 及桌面 MCP 内容连接、OAuth 与撤销 | `app/lib/mcp-server.ts`、`mcp-rpc.ts`、`mcp-dispatch.ts`、`mcp-content-tools.ts`、`mcp-tool-validation.ts`、`mcp-tool-results.ts`、`mcp-oauth.ts`、`docs/CHATGPT_CONTENT_PLUGIN.md` |
 | ChatGPT 音乐封面附图上传 | `app/lib/mcp-file-image.ts`、`mcp-music-cover.ts`；经 OAuth 内部调用，未增加公开 Agent 入口 |
+表中的 `home/`、`library/`、`dialogs/` 相对于 `app/components/tracker/`。新增和编辑分别使用 `app/lib/client/media-draft.ts` 和 `app/lib/client/detail-record.ts` 构造记录。路由直接调用共享业务模块，浏览器、Agent 与备份模块无需相互导入路由文件。MCP 工具白名单和权限校验仍在 `mcp-content-tools.ts`。
 
 媒体类型：`anime`、`movie`、`tv`、`game`、`light_novel`、`manga`、`music`、`visual`、`video`。`book`/`novel` 在部分 API 中归一为 `light_novel`。`Anime` 是历史类型名，实际承载多种媒体。`visual` 表示画廊。
 
@@ -63,11 +62,13 @@ OpenClaw 调用链：外部 OpenClaw 主机 → `Authorization: Bearer …` → 
 
 存储关联独立保存，变更时作品版本号可能不变。核对通过后，存储编辑区以本次详情返回的关联为准，作品草稿保持原样。取消编辑返回详情，右上角关闭整个大图，两者都检查未保存的修改、待添加的图片地址、独立存储编辑和进行中的写入。关闭会中止核对。保存后只更新当前组，按图片地址恢复所选图片。画廊新增与编辑不提供封面定位。媒体表没有独立创建时间，「最新添加」和「最早添加」按 user_subjects 自增 ID 排序，避免编辑资料改变入库顺序。
 
-主页面从同一会话的 IndexedDB 恢复媒体、偏好、设备和放送计划，同时请求版本。版本一致时复用，变化时按组并行下载，服务端成功响应具有最终优先级。偏好以约 450ms 防抖保存，媒体保存按本地条目排队并映射服务端 ID。排查“保存后回退”“刷新才显示”“Agent 写了但页面没变”时，需要同时检查服务端结果、页面内存及缓存；当前未发现媒体自动轮询或针对 OpenClaw 的实时推送。
+主页面从同一会话的 IndexedDB 恢复媒体、偏好、设备和放送计划，同时请求版本。版本一致时复用，变化时按组并行下载，服务端成功响应具有最终优先级。偏好以约 450ms 防抖保存，媒体保存按本地条目排队并映射服务端 ID。排查“保存后回退”“刷新才显示”“Agent 写了但页面没变”时，需要同时检查服务端结果、页面内存及缓存；当前未发现媒体自动轮询或针对 Hermes 的实时推送。
+
+`MediaSaveQueue` 按条目串行写入。新建请求保留幂等键，正式编号回执与临时编号使用同一队列。失败的部分修改保留至确认成功，详情草稿按打开时的版本检查冲突。删除先等待该条目的在途写入。缓存只写入已确认的快照，浏览器预览和 `/api/state` 偏好不能覆盖媒体表。
 
 ## 4. 数据模型
 
-Schema：`db/schema.ts`；SQL 迁移：`drizzle/0000` 至 `0027`。
+数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0032`。
 
 | 表 | 用途 |
 | --- | --- |
@@ -101,13 +102,13 @@ Schema：`db/schema.ts`；SQL 迁移：`drizzle/0000` 至 `0027`。
 - `/api/search`、`/api/subject`：搜索/详情；来源分派位于 `media-provider.ts`。
 - `/api/bangumi/sync`：公开目录刷新/相关导入逻辑；`/api/bangumi/account` 和 `/api/bangumi/account/sync` 是绑定账户与收藏拉取/推送的不同路径。
 - `/api/anime/airing`、`/sync`、`/custom`：放送计划；同步支持 SSE 进度。
-- `/api/health`：D1 与多个外部来源检查，受管理员保护；它没有验证 OpenClaw Token 或 OpenClaw 主机。
+- `/api/health`：D1 与多个外部来源检查，受管理员保护；它没有验证 Hermes Token 或 Hermes 主机。
 
 来源：动画/音乐用 Bangumi；游戏用 Bangumi/VNDB；漫画用 Bangumi/AniList/MangaDex；书籍用 Bangumi/AniList/NDL/Google Books/Open Library；电影/电视剧用 TMDB。放送日历有 Bangumi、AniList、AnimeSchedule 和自定义数据，与媒体目录搜索分开。Tokyo 是放送时间计算的主要时区，主界面时钟显示北京时间。
 
 浏览器读取完整收藏库或指定 ID 时，媒体快照与同用户的存储关联在一个 D1 批次内读取。其他筛选查询按匹配的媒体 ID 分批读取关联，每批最多 90 个 ID。分批逻辑见 `media-storage-link-batches.ts` 和 `gallery-image-batches.ts`，测试覆盖顺序执行和异常传播。
 
-## 6. OpenClaw 契约
+## 6. Hermes 契约
 
 ### 认证与权限
 
@@ -142,7 +143,7 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 - `prepared-v1` 提交原图的 `sourceSha256`、最多 5 MiB 的 `display` 和最多 1 MiB 的 `wallPreview`。服务端检查两份静态 WebP 的结构、尺寸和比例，直接写入 R2，无需 Images。
 - 缺少模式、指定 `legacy` 或包含原图字段 `image` 时返回 400。校验早于操作预留和图片写入。
 
-复用外链时 `thumbnailUrl` 保留原地址。站内图片的 `thumbnailUrl` 是 `/api/media-assets?v=…` 相对 URL。普通图片读取受网站登录保护，OpenClaw 无 Cookie 读取可能得到 401，需另行核对上传回执。
+复用外链时 `thumbnailUrl` 保留原地址。站内图片的 `thumbnailUrl` 是 `/api/media-assets?v=…` 相对 URL。普通图片读取受网站登录保护，Hermes 无 Cookie 读取可能得到 401，需另行核对上传回执。
 
 存储 POST 需要 `mediaId`、非空 `provider`、`url`/`path` 至少一项；PATCH/DELETE 还要链接 `id`。URL 仅 http/https，不能嵌用户名密码；递归拒绝访问码、密码、Token、Cookie 等凭据字段。provider 不限 MEGA。首个链接自动成为主存储，多个链接仍只允许一个主存储。
 
@@ -159,20 +160,20 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 - 操作占位时 `statusCode=102`；处理中重复调用返回 409；完成后重放此前的状态和 JSON，带 `x-idempotent-replay: true`。
 - 当前已增加请求摘要和安全重试标记，详见第 12 节。写入成功而审计失败时仍需核对实际资源；超时不会自动重跑，不能盲目换键重复创建。
 
-## 7. 已确认的实现差异与待核查线索
+## 7. 接口兼容与现状
 
-以下保留最初检查时的线索。第 1、5 项及测试覆盖不足已在本轮修复；当前执行结果以第 10 节和诊断记录为准。
+历史联调曾发现归档字段丢失和画廊、视频专用响应缺少存储关联，两项均已修复。历史环境和修复细节见第 10 节。
 
-1. **归档扩展字段未落库。** README、SELF_HOSTING 与 `client-api.ts` 类型描述 `state/operationKey/objectCount/totalBytes/manifestSha256/verifiedAt`，但 schema、0023 迁移、sanitizer、store、presenter 都没有这些字段。请求额外传入会被丢弃。`storage.v1` 目前仅见于说明文档，没有实际版本协商。
-2. **OpenClaw URL 是遗留字段。** schema 有 `openClawUrl/openClawAgent`，目前 app 中没有消费它们的路径，`/api/state` 也不读写它们。现有网站实现是接受 Agent 调用，并没有调用 OpenClaw Gateway 的流程。`agent-hikari.ts` 的名字容易误导：它实际是网页端 Bangumi 刷新辅助函数。
-3. **文档部分旧接口说明落后。** SELF_HOSTING 的稳定接口列表未完整反映 video 与新增外部目录来源；维护或联调时用代码确认。
+1. 归档字段由 `app/lib/media-storage-links.ts` 和对应存储模块校验、保存与回读。`storage.v1` 的交接规则见 [SELF_HOSTING.md](../SELF_HOSTING.md)。
+2. `openClawUrl` 和 `openClawAgent` 是遗留数据库字段。网站接受 Hermes 的认证请求，`/api/state` 不读写这两个字段。浏览器刷新助手已改名为 `app/lib/client/refresh-bangumi.ts`。
+3. 对照具体路由确认接口细节。`SELF_HOSTING.md` 仅列出自托管时需要保留的核心契约。
 4. **页面可能需重新加载。** 主页面初始加载和自身操作会更新媒体；未见媒体实时推送/定时同步。Agent 成功写入不代表已打开的页面会立即刷新。
-5. **专用资产响应没有存储关联装配。** `agent-media-assets.ts` 调用 `presentSubject(row, images)`，未像通用 `/api/agent/media` 那样读取 storage map，因此画廊/视频专用响应里的 `storageLinks` 默认空数组。实际关联应通过 storage 端点或通用媒体端点核对。
-6. **现有测试范围有限。** 存储单元测试验证基本字段和分批查询，Worker 测试只覆盖登录 HTML 与未登录跳转；没有覆盖生产 Token、Agent 写入、归档扩展字段或真实 OpenClaw 主机。
+5. 专用资产与通用媒体接口都通过 `presentSubject` 返回存储关联。核对归档时可独立查询存储接口。
+6. 本地测试覆盖编译后的 Worker、Agent 权限、幂等与冲突、OAuth、备份恢复和上传限额。真实 Hermes 主机、生产 Token 和第三方账号需另行核验。
 
 ## 8. 后续连接问题的排查顺序
 
-1. 确认实际网站域名、Worker 部署版本、失败操作、HTTP 状态与脱敏响应，并取得 OpenClaw 调用端对应 Skill/配置/日志。当前工作区没有 OpenClaw 主机源码或下载 Skill。
+1. 确认实际网站域名、Worker 部署版本、失败操作、HTTP 状态与脱敏响应，并取得 Hermes 调用端对应 Skill/配置/日志。当前工作区没有 Hermes 主机源码或下载 Skill。
 2. 只读 `GET /api/agent`，确认请求确实到了 JSON Agent API、Token 身份、用户归属与权限；不要用浏览器是否已登录判断 Agent 认证。
 3. 用 `GET /api/agent/media?id=…` 或 `/api/agent/storage?mediaId=…` 核对内部 ID、归属与数据库可用性。
 4. 核对实际目标 D1 是否已应用相应迁移，尤其 `0013` 操作审计、`0020` 多图、`0023` 存储关联。migration 文件存在不等于远端已执行。
@@ -180,6 +181,8 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 6. 对“写入成功但网页不显示”分别检查 GET 返回、响应形状、浏览器刷新/缓存、图片 Session 保护以及本说明第 7 节的字段差异。
 
 ## 9. 本地命令与检查基线
+
+[分模块重构的本机回归记录](qa/2026-12-24/refactor/README.md)含桌面与手机截图、界面对比结果和检查范围。
 
 所有命令在应用根目录运行。当前本地 Node `v22.22.2`，npm `10.9.7`，已有依赖。
 
@@ -190,14 +193,16 @@ npx tsc --noEmit
 npm run lint
 npm run test:storage
 npm test
-npm run build
+npm run test:browser
 ```
 
 `npm test` 自带构建，依次运行 `package.json` 列出的所有测试。默认构建超时 180 秒，产物位于 `dist/client` 与 `dist/server`，成功后生成 `dist/verified-release.json`。
 
+`npm run test:browser` 需要本地 Playwright 和对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。
+
 `npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 
-本地 Worker 配置放在忽略的 `.dev.vars`；本次没有读取其内容。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、两个 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
+本地 Worker 配置放在忽略的 `.dev.vars`，不得提交。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、三个独立 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
 
 更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 和 0032 的迁移记录与列定义须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
 
