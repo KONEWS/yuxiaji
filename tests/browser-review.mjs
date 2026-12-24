@@ -1127,7 +1127,7 @@ screens("batch removal can preview and recover original numbers only after proof
   assert.equal(requests.filter(r => r.path === "/api/deletions" && r.method === "POST").length, 0);
   await action(recent, "全选本页").click();
   const restore = action(recent, "恢复选中（4）");
-  await restore.scrollIntoViewIfNeeded();
+  await recent.evaluate(element => element.scrollIntoView({ block: "center" }));
   await shot("recent-deletions");
   await restore.click();
   const prompt = page.locator(".sensitive-dialog");
@@ -1142,3 +1142,59 @@ screens("batch removal can preview and recover original numbers only after proof
   assert.deepEqual(await read(), before);
   assert.equal(requests.filter(r => r.path === "/api/deletions" && r.method === "POST").length, 1);
 });
+
+screens("ratings keep one Tab stop per card and selects support keyboard and pointer", async ({ db, page, writes }) => {
+  await db.prepare("UPDATE user_subjects SET score=NULL WHERE id=65").run();
+  await page.goto("/?media=anime&status=all");
+  const groups = page.locator(".anime-card .rating-stars");
+  await groups.nth(59).waitFor({ state: "attached" });
+  assert.equal(await groups.count(), 60);
+  assert.equal(await groups.locator('button[role="radio"]').count(), 600);
+  assert.equal(await groups.locator('button[tabindex="0"]').count(), 60);
+  assert.ok(await groups.evaluateAll(nodes => nodes.every(group =>
+    group.querySelectorAll('button[tabindex="0"]').length === 1 &&
+    group.querySelector('button[tabindex="0"]') ===
+      (group.querySelector('button[aria-checked="true"]') || group.firstElementChild)
+  )));
+  const card = page.locator(".anime-card").filter({ hasText: "作品 65" });
+  // Compact mobile cards omit inline scoring. The editor covers their keyboard path.
+  if (page.viewportSize().width === 390) {
+    assert.equal(await card.getByRole("radio").count(), 0);
+  } else {
+    const first = card.getByRole("radio").first();
+    await first.focus();
+    await page.keyboard.press("ArrowLeft");
+    await card.locator('[role="radio"][aria-checked="true"][aria-label^="10分"]:focus').waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await card.locator('.rating-stars :focus').count(), 0);
+    await page.waitForLoadState("networkidle");
+    assert.equal((await db.prepare("SELECT score FROM user_subjects WHERE id=65").first()).score, 10);
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].body.expectedRevision);
+  }
+  const sort = page.getByRole("combobox", { name: "排序方式" });
+  const original = await sort.innerText();
+  await sort.focus();
+  await page.keyboard.press("ArrowDown");
+  const options = page.getByRole("option");
+  await options.first().waitFor();
+  assert.equal(await options.evaluateAll(nodes => nodes.filter(n => n.tabIndex >= 0).length), 0);
+  await page.keyboard.press("End");
+  assert.equal(await sort.getAttribute("aria-activedescendant"), await options.last().getAttribute("id"));
+  await page.keyboard.press("Escape");
+  assert.equal(await sort.getAttribute("aria-expanded"), "false");
+  assert.equal(await sort.innerText(), original);
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  const next = await options.nth(1).innerText();
+  await page.keyboard.press("Enter");
+  assert.equal(await sort.innerText(), next);
+  await sort.click();
+  await options.first().click();
+  assert.equal(await sort.innerText(), original);
+  await sort.press("Enter");
+  await page.keyboard.press("Tab");
+  assert.equal(await sort.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator(".sort-select :focus").count(), 0);
+}, 65);

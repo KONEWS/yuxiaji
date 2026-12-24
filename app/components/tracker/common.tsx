@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scoreLabels } from "../../lib/tracker-data";
 import { highResCoverUrl } from "../../lib/client/catalog";
 import type { CalendarEntry, View } from "../../lib/tracker-types";
@@ -37,8 +37,42 @@ export function CalendarPoster({ item }: { item: CalendarEntry }) {
 export function Rating({ score = 0, onRate }: { score?: number; onRate: (score: number) => void }) {
   const [hover, setHover] = useState(0);
   const preview = hover || score;
-  return <div className="rating" aria-label="我的评分" onMouseLeave={() => setHover(0)}>
-    <div className="rating-stars">{Array.from({ length: 10 }, (_, index) => <button type="button" key={index} className={preview > index ? "on" : ""} onMouseEnter={() => setHover(index + 1)} onFocus={() => setHover(index + 1)} onBlur={() => setHover(0)} onClick={() => onRate(index + 1)} aria-label={`${index + 1}分：${scoreLabels[index + 1]}`}>★</button>)}</div>
+  const checked = Math.round(score);
+  return <div className="rating" onMouseLeave={() => setHover(0)}>
+    <div className="rating-stars" role="radiogroup" aria-label="我的评分">
+      {Array.from({ length: 10 }, (_, index) => {
+        const value = index + 1;
+        return (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={checked === value}
+            tabIndex={(checked || 1) === value ? 0 : -1}
+            className={preview > index ? "on" : ""}
+            onMouseEnter={() => setHover(value)}
+            onBlur={() => setHover(0)}
+            onClick={() => onRate(value)}
+            onKeyDown={(event) => {
+              if (event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return;
+              let next: number;
+              switch (event.key) {
+                case "ArrowRight": case "ArrowDown": next = (index + 1) % 10; break;
+                case "ArrowLeft": case "ArrowUp": next = (index + 9) % 10; break;
+                case "Home": next = 0; break;
+                case "End": next = 9; break;
+                default: return;
+              }
+              event.preventDefault();
+              setHover(0);
+              event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+              if (checked !== next + 1) onRate(next + 1);
+            }}
+            aria-label={`${value}分：${scoreLabels[value]}`}
+          >★</button>
+        );
+      })}
+    </div>
     <span><small>我的评分</small><b>{preview ? `${preview} · ${scoreLabels[preview]}` : "未评分"}</b></span>
   </div>;
 }
@@ -46,35 +80,92 @@ export function Rating({ score = 0, onRate }: { score?: number; onRate: (score: 
 type RoundedSelectOption<T extends string | number> = { value: T; label: string };
 
 export function RoundedSelect<T extends string | number>({ value, options, onChange, ariaLabel, className = "", closeOnScroll = true }: { closeOnScroll?: boolean; value: T; options: RoundedSelectOption<T>[]; onChange: (value: T) => void; ariaLabel: string; className?: string }) {
-  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const [cursor, setCursor] = useState<number | null>(null);
+  const open = cursor !== null && options.length > 0;
+  const active = Math.min(cursor ?? 0, options.length - 1);
+  const selectedIndex = Math.max(0, options.findIndex(option => String(option.value) === String(value)));
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const pointerGesture = useRef<{ id: number; x: number; y: number } | null>(null);
   const suppressNextClick = useRef(false);
-  const selected = options.find((option) => String(option.value) === String(value)) || options[0];
+  const select = (option: RoundedSelectOption<T>) => {
+    setCursor(null);
+    trigger.current?.focus({ preventScroll: true });
+    onChange(option.value);
+  };
+  const handleKey = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!options.length || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) return;
+    switch (event.key) {
+      case "Tab": setCursor(null); return;
+      case "Escape":
+        if (!open) return;
+        event.stopPropagation();
+        setCursor(null);
+        break;
+      case "Enter": case " ":
+        if (open) select(options[active]);
+        else setCursor(selectedIndex);
+        break;
+      case "ArrowDown": setCursor(open ? Math.min(active + 1, options.length - 1) : selectedIndex); break;
+      case "ArrowUp": setCursor(open ? Math.max(0, active - 1) : selectedIndex); break;
+      case "Home": setCursor(0); break;
+      case "End": setCursor(options.length - 1); break;
+      default: return;
+    }
+    event.preventDefault();
+  };
   useEffect(() => {
-    const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
-    const closeOnResize = () => setOpen(false);
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const list = menu.current;
+    const option = list?.children[active];
+    if (!list || !(option instanceof HTMLElement)) return;
+    // Only scroll the list. Scrolling the enclosing drawer would dismiss it.
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+    }
+  }, [open, active]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setCursor(null); };
+    const closeOnResize = () => setCursor(null);
     const handleScroll = (event: Event) => {
       const target = event.target;
-      if (!(target instanceof Node) || !root.current?.contains(target)) setOpen(false);
+      if (!(target instanceof Node) || !root.current?.contains(target)) setCursor(null);
     };
     document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", closeOnEscape);
     window.addEventListener("resize", closeOnResize);
     if (closeOnScroll) window.addEventListener("scroll", handleScroll, true);
     return () => {
       document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", closeOnEscape);
       window.removeEventListener("resize", closeOnResize);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [closeOnScroll]);
-  return <div ref={root} onKeyDown={event => {
-    if (open && event.key === "Escape") { event.preventDefault(); setOpen(false); }
-  }} className={`rounded-select ${className}`}>
-    <button type="button" className="rounded-select-trigger" aria-haspopup="listbox" aria-expanded={open} aria-label={ariaLabel} onClick={() => setOpen((current) => !current)}><span>{selected?.label || "请选择"}</span><i className="rounded-select-chevron" aria-hidden="true" /></button>
+  }, [open, closeOnScroll]);
+  return <div ref={root} className={`rounded-select ${className}`}>
+    <button
+      ref={trigger}
+      type="button"
+      role="combobox"
+      className="rounded-select-trigger"
+      aria-haspopup="listbox"
+      aria-controls={open ? listId : undefined}
+      aria-activedescendant={open ? `${listId}-${active}` : undefined}
+      aria-expanded={open}
+      aria-label={ariaLabel}
+      disabled={!options.length}
+      onKeyDown={handleKey}
+      onBlur={() => setCursor(null)}
+      onClick={() => setCursor(open ? null : selectedIndex)}
+    >
+      <span>{options[selectedIndex]?.label || "请选择"}</span>
+      <i className="rounded-select-chevron" aria-hidden="true" />
+    </button>
     {open && <div
+      ref={menu}
+      id={listId}
+      onMouseDown={event => event.preventDefault()}
       className="rounded-select-menu"
       role="listbox"
       aria-label={ariaLabel}
@@ -102,15 +193,26 @@ export function RoundedSelect<T extends string | number>({ value, options, onCha
           pointerGesture.current = null;
         }
       }}
-    >{options.map((option) => <button type="button" role="option" aria-selected={String(option.value) === String(value)} key={String(option.value)} className={String(option.value) === String(value) ? "active" : ""} onClick={(event) => {
-      if (event.detail > 0 && suppressNextClick.current) {
-        suppressNextClick.current = false;
-        event.preventDefault();
-        return;
-      }
-      suppressNextClick.current = false;
-      onChange(option.value);
-      setOpen(false);
-    }}>{option.label}</button>)}</div>}
+    >{options.map((option, index) => (
+      <button
+        type="button"
+        role="option"
+        tabIndex={-1}
+        id={`${listId}-${index}`}
+        aria-selected={String(option.value) === String(value)}
+        key={String(option.value)}
+        data-cursor={index === active || undefined}
+        className={String(option.value) === String(value) ? "active" : ""}
+        onClick={(event) => {
+          if (event.detail > 0 && suppressNextClick.current) {
+            suppressNextClick.current = false;
+            event.preventDefault();
+            return;
+          }
+          suppressNextClick.current = false;
+          select(option);
+        }}
+      >{option.label}</button>
+    ))}</div>}
   </div>;
 }

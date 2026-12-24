@@ -145,6 +145,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .rounded-select-menu { position: absolute; z-index: 80; top: calc(100% + 6px); left: 0; min-width: 100%; max-height: 240px; overflow: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: white; box-shadow: 0 16px 36px rgba(34,45,50,.16); animation: popover-enter .16s both ease-out; }
 .rounded-select-menu button { width: 100%; min-height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); padding: 0 9px; font-size: 9px; text-align: left; white-space: nowrap; }
 .rounded-select-menu button:hover, .rounded-select-menu button.active { background: var(--tint); color: var(--ink); }
+.rounded-select-trigger:focus-visible + .rounded-select-menu button[data-cursor],
+.rating-stars button:focus-visible {
+  outline: 2px solid var(--ink); outline-offset: -2px;
+}
 .status-more.rounded-select { min-width: 104px; height: 34px; align-self: center; border: 0; background: transparent; padding: 0; box-shadow: none; }
 .status-more.rounded-select .rounded-select-trigger { height: 34px; font-size: 11px; }
 .sort-filter-bar .rounded-select { min-width: 138px; }
