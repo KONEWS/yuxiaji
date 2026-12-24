@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { getDb } from "../../db";
-import { userDevices, userSubjectImages, userSubjects } from "../../db/schema";
+import { agentOperations, mediaStorageLinks, userDevices, userSubjectImages, userSubjects } from "../../db/schema";
+import { deletedAssets, protectMentions } from "./deletion-assets";
 import { removeOwnedAsset, assetIdentity } from "./media-storage";
 import { groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "./gallery-image-batches";
 import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
@@ -142,6 +143,26 @@ async function removeUnusedAssets(db: Database, userKey: string, candidates: str
   // A restored object may have several URLs differing by ref or query order.
   // Parse with the same rules as deletion. A failed check must retain the object.
   try {
+    // Check recovery data first. Any later restore moves references into
+    // the live tables, which are checked below as well.
+    const protectSnapshots = async () => {
+      let cursor = 0;
+      for (;;) {
+        const snapshots = await db.select({ id: agentOperations.id, value: agentOperations.deletionSnapshot })
+          .from(agentOperations).where(and(eq(agentOperations.userKey, userKey), gt(agentOperations.id, cursor),
+            isNotNull(agentOperations.deletionSnapshot), sql`instr(${agentOperations.deletionSnapshot}, '/api/') > 0`))
+          .orderBy(asc(agentOperations.id)).limit(25);
+        for (const { id, value } of snapshots) {
+          cursor = id;
+          if (!value) continue;
+          for (const url of deletedAssets(JSON.parse(value))) remaining.delete(assetIdentity(url) ?? "");
+          protectMentions(remaining, value);
+        }
+        if (!remaining.size || snapshots.length < 25) break;
+      }
+    };
+    await protectSnapshots();
+    if (!remaining.size) return;
     const referenceColumns = [
       [userSubjectImages, userSubjectImages.userKey, userSubjectImages.thumbnail],
       [userSubjects, userSubjects.userKey, userSubjects.thumbnail],
@@ -156,6 +177,22 @@ async function removeUnusedAssets(db: Database, userKey: string, candidates: str
       for (const { url } of refs) remaining.delete(assetIdentity(url) ?? "");
       if (!remaining.size) return;
     }
+    const mentions = [
+      [userSubjects, userSubjects.userKey, userSubjects.note],
+      [userDevices, userDevices.userKey, userDevices.review],
+      [mediaStorageLinks, mediaStorageLinks.userKey, mediaStorageLinks.note],
+      [mediaStorageLinks, mediaStorageLinks.userKey, mediaStorageLinks.url],
+      [mediaStorageLinks, mediaStorageLinks.userKey, mediaStorageLinks.path],
+    ] as const;
+    for (const [table, owner, field] of mentions) {
+      const refs = await db.select({ value: field }).from(table)
+        .where(and(eq(owner, userKey), sql`instr(${field}, '/api/') > 0`));
+      for (const { value } of refs) protectMentions(remaining, value);
+      if (!remaining.size) return;
+    }
+    // A deletion can move a live reference into a reserved receipt
+    // while the live tables are being examined.
+    await protectSnapshots();
   } catch {
     return;
   }
@@ -317,12 +354,6 @@ export async function removeGalleryImage(db: Database, userKey: string, imageId:
   const remaining = current.rows.filter(row => row.id !== imageId);
   if (remaining.length === current.rows.length) return null;
   return { subjectId: existing.subjectId, images: await applyImages(db, userKey, existing.subjectId, current, remaining) };
-}
-
-/** Read cleanup candidates only. Foreign keys cascade when the parent DELETE commits. */
-export async function galleryDeletionCandidates(db: Database, userKey: string, subjectIds: number[]) {
-  const grouped = await galleryImagesBySubjectIds(db, userKey, subjectIds);
-  return Array.from(grouped.values()).flat().map(row => row.thumbnail);
 }
 
 export async function cleanupDeletedGalleryAssets(db: Database, userKey: string, urls: string[]) {

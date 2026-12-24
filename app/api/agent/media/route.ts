@@ -7,7 +7,7 @@ import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
 import { agentSubjectInput, presentSubject, sanitizeSubject } from "../../../lib/media-subject";
-import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../../lib/media-storage-link-store";
 
 const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
@@ -92,7 +92,7 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
   if (reservation.kind !== "reserved") return reservation.response;
   try {
     const db = getDb();
-    let row: typeof userSubjects.$inferSelect;
+    let row: typeof userSubjects.$inferSelect & { snapshot: string };
     let status = 201;
     if (id) {
       const [existing] = await db.select(mediaSnapshotSelection).from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
@@ -104,7 +104,7 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
       }
       const next = sanitizeSubject(mergeMediaPatch(existing, body), body);
       await updateAgentSubject(db, identity, existing, next, body);
-      [row] = await db.select().from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
+      [row] = await db.select(mediaSnapshotSelection).from(userSubjects).where(mediaScope(id, identity.userKey)).limit(1);
       if (!row) throw new Error("保存后的媒体记录无法读取");
       status = 200;
     } else {
@@ -112,18 +112,21 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
       const next = sanitizeSubject(body);
       const subject = { ...next, userKey: identity.userKey };
       const created = await createWithGallery(db, subject, initialGalleryImages(subject, body.images));
-      [row] = await db.select().from(userSubjects).where(mediaScope(created.id, identity.userKey)).limit(1);
+      [row] = await db.select(mediaSnapshotSelection).from(userSubjects).where(mediaScope(created.id, identity.userKey)).limit(1);
       if (!row) throw new Error("写入后的媒体记录无法读取");
     }
-    const imageMap = await galleryImagesBySubjectIds(db, identity.userKey, row.type === "visual" ? [row.id] : []);
+    const { snapshot, ...fields } = row;
     const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, [row.id]);
-    const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, subject: agentSubject(row, imageMap.get(row.id), storageMap.get(row.id)) };
+    const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, subject: {
+      ...agentSubject(fields, snapshotGalleryImages(snapshot), storageMap.get(row.id)), revision: await mediaRevision(snapshot),
+    } };
     const finishError = await finishOperation(reservation.id, status, payload);
     if (finishError) return errorJson(finishError, "媒体已写入，但操作记录失败");
     return agentJson(payload, status);
   } catch (error) {
     const status = agentWriteStatus(error);
-    const payload = { error: status !== 500 && error instanceof Error ? error.message : "保存媒体记录失败", details: errorDetails(error) };
+    const payload = { error: status !== 500 && error instanceof Error ? error.message : "保存媒体记录失败", details: errorDetails(error),
+      ...(error instanceof MediaConflictError ? { code: "media_conflict" } : {}) };
     await finishOperation(reservation.id, status, payload);
     return agentJson(payload, status);
   }
@@ -219,7 +222,6 @@ export async function DELETE(request: Request) {
       if (finishError) return errorJson(finishError, "媒体操作记录失败");
       return agentJson(payload, 404);
     }
-    const imageUrls = existing.type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
     const [, deleted] = await db.batch([
       captureDeletion(db, reservation.id, identity.userKey, id, "media"),
       db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey))).returning({ id: userSubjects.id }),
@@ -230,9 +232,6 @@ export async function DELETE(request: Request) {
       if (finishError) return errorJson(finishError, "媒体操作记录失败");
       return agentJson(payload, 404);
     }
-    if (existing.image) imageUrls.push(existing.image);
-    if (existing.thumbnail) imageUrls.push(existing.thumbnail);
-    if (imageUrls.length) await cleanupDeletedGalleryAssets(db, identity.userKey, imageUrls);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id } };
     const finishError = await finishOperation(reservation.id, 200, payload);
     if (finishError) return errorJson(finishError, "媒体已删除，但操作记录失败");

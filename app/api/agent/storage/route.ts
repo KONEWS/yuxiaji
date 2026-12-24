@@ -130,8 +130,9 @@ async function writeStorage(request: Request, identity: AgentIdentity, action: "
     if (finishError) return failure(finishError, "存储链接已写入，但操作记录失败");
     return agentJson(payload, status);
   } catch (error) {
-    const payload = { error: error instanceof Error ? error.message : "存储链接写入失败", details: details(error) };
     const status = storageErrorStatus(error);
+    const payload = { error: error instanceof Error ? error.message : "存储链接写入失败", details: details(error),
+      ...(action === "update" && status === 409 ? { code: "storage_conflict" } : {}) };
     const finishError = await finish(reservation.id, status, payload);
     if (finishError) payload.details = `${payload.details}; 操作记录更新失败: ${details(finishError)}`.slice(0, 2000);
     return agentJson(payload, status);

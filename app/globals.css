@@ -145,6 +145,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .rounded-select-menu { position: absolute; z-index: 80; top: calc(100% + 6px); left: 0; min-width: 100%; max-height: 240px; overflow: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: white; box-shadow: 0 16px 36px rgba(34,45,50,.16); animation: popover-enter .16s both ease-out; }
 .rounded-select-menu button { width: 100%; min-height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); padding: 0 9px; font-size: 9px; text-align: left; white-space: nowrap; }
 .rounded-select-menu button:hover, .rounded-select-menu button.active { background: var(--tint); color: var(--ink); }
+.rounded-select-trigger:focus-visible + .rounded-select-menu button[data-cursor],
+.rating-stars button:focus-visible {
+  outline: 2px solid var(--ink); outline-offset: -2px;
+}
 .status-more.rounded-select { min-width: 104px; height: 34px; align-self: center; border: 0; background: transparent; padding: 0; box-shadow: none; }
 .status-more.rounded-select .rounded-select-trigger { height: 34px; font-size: 11px; }
 .sort-filter-bar .rounded-select { min-width: 138px; }
@@ -556,6 +560,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .toast::before { content: "✦"; position: absolute; left: 13px; top: 50%; color: var(--primary); transform: translateY(-50%); }
 .mobile-nav { display: none; }
 .mobile-view-tabs { display: none; }
+/* The two mobile tabs share the row equally. Size their highlight from the
+   current container, so a resize never interpolates from the previous width. */
+.theme-yuehua .mobile-view-tabs.yuehua-sliding::before {
+  width: calc(50% - 7px); /* 5px inset and half of the 4px gap */
+  transform: translate3d(5px, 5px, 0);
+  transition-property: transform, opacity;
+}
+.theme-yuehua .mobile-view-tabs.yuehua-sliding:has(> button:last-child.active)::before {
+  transform: translate3d(calc(100% + 9px), 5px, 0);
+}
 
 .device-library { min-width: 0; }
 .device-filter-bar { min-height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--line); }
@@ -777,7 +791,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  /* Any positive duration activates the default transition-property: all.
+     Keep grid order, widths and flex sizing synchronous across breakpoints. */
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+  }
 }
 
 @media (max-width: 680px) {
@@ -931,7 +952,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .backup-panel .backup-details[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
 .backup-panel .backup-details > summary small { color: var(--muted); font-size: 10px; font-weight: 400; }
 .backup-panel .backup-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
-.backup-panel .backup-details-body { display: grid; gap: 12px; padding-top: 13px; }
+.backup-panel .backup-details-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding-top: 13px; }
+.backup-panel .deleted-list { max-height: 42vh; overflow-y: auto; overscroll-behavior: contain; }
+.backup-panel .deleted-list label { display: flex; gap: 10px; align-items: flex-start; padding: 12px 4px; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--ink); font-size: 12px; }
+.backup-panel .deleted-list input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
+.backup-panel .deleted-list label > span { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.backup-panel .deleted-list small { color: var(--muted); font-size: 11px; }
+.backup-panel .deleted-list span > span { white-space: pre-wrap; }
 .backup-panel .backup-provider { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 11px; }
 .backup-panel .backup-provider > span { color: var(--muted); font-size: 10px; }
 .backup-panel .backup-provider .yuehua-button { margin-inline-start: auto; }

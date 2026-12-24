@@ -7,7 +7,7 @@ import { userSubjects } from "../../db/schema";
 import { agentSubjectInput, parseMetadata, parseMetadataPatch, presentSubject, sanitizeSubject } from "./media-subject";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity, type AgentPermission } from "./agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "./agent-operations";
-import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "./gallery-images";
+import { createWithGallery, initialGalleryImages, type GalleryImageRow } from "./gallery-images";
 import { mediaStorageLinksByMediaIds } from "./media-storage-link-store";
 
 export type AgentAssetType = "visual" | "video";
@@ -198,32 +198,36 @@ async function writeAsset(request: Request, identity: AgentIdentity, type: Agent
         return agentJson(payload, 409);
       }
     }
-    let row: typeof userSubjects.$inferSelect;
+    let row: typeof userSubjects.$inferSelect & { snapshot: string };
     let status = 201;
     if (existing && id) {
       await updateAgentSubject(db, identity, existing, next, body);
-      [row] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
+      [row] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
       if (!row) throw new Error("保存后的画廊记录无法读取");
       status = 200;
     } else {
       const subject = { ...next, userKey: identity.userKey };
       const created = await createWithGallery(db, subject, initialGalleryImages(subject, body.images));
-      [row] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, created.id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
+      [row] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(eq(userSubjects.id, created.id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
       if (!row) throw new Error("写入后的记录无法读取");
     }
-    const imageMap = await galleryImagesBySubjectIds(db, identity.userKey, type === "visual" ? [row.id] : []);
+    const { snapshot, ...fields } = row;
     const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, [row.id]);
     const payload = {
       ok: true,
       source: "openclaw",
       agent: identity.agent,
       idempotencyKey: reservation.idempotencyKey,
-      [config.singular]: assetWithAgent(row, type, identity.agent, imageMap.get(row.id), storageMap.get(row.id)),
+      [config.singular]: {
+        ...assetWithAgent(fields, type, identity.agent, snapshotGalleryImages(snapshot), storageMap.get(row.id)),
+        revision: await mediaRevision(snapshot),
+      },
     };
     await finishAgentOperation(reservation.id, status, payload);
     return agentJson(payload, status);
   } catch (error) {
-    const payload = { error: error instanceof Error ? error.message : "保存记录失败" };
+    const payload = { error: error instanceof Error ? error.message : "保存记录失败",
+      ...(error instanceof MediaConflictError ? { code: "media_conflict" } : {}) };
     const status = agentWriteStatus(error);
     await finishAgentOperation(reservation.id, status, payload);
     return agentJson(payload, status);
@@ -305,7 +309,6 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
-    const imageUrls = type === "visual" ? await galleryDeletionCandidates(db, identity.userKey, [id]) : [];
     const [, deleted] = await db.batch([
       captureDeletion(db, reservation.id, identity.userKey, id, "media"),
       db.delete(userSubjects).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).returning({ id: userSubjects.id }),
@@ -315,9 +318,6 @@ async function deleteAsset(request: Request, identity: AgentIdentity, type: Agen
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
-    if (existing.image) imageUrls.push(existing.image);
-    if (existing.thumbnail) imageUrls.push(existing.thumbnail);
-    if (imageUrls.length) await cleanupDeletedGalleryAssets(db, identity.userKey, imageUrls);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id, type } };
     await finishAgentOperation(reservation.id, 200, payload);
     return agentJson(payload);

@@ -151,9 +151,13 @@ export function useMediaWrites(library: LibraryData, dialogs: DialogState, setTo
     const queueId = queue.keyFor(id);
     if (mediaSaveStates[queueId] !== undefined)
       throw new Error("这条收藏还有未确认的修改，请先重试保存，或刷新核对云端内容。");
+    const version = queue.current(id)?.revision;
     const requestId = ++detailRequest.current;
     const payload = await loadMedia({ id: String(id) }, signal);
     if (signal?.aborted || requestId !== detailRequest.current) return;
+    if (queue.hasChanges(id) || version !== queue.current(id)?.revision) {
+      throw new Error("读取期间收藏发生了变化，请重新打开核对。");
+    }
     const raw = payload.subjects[0];
     if (!raw) throw new Error("此收藏已被删除，请刷新收藏库。");
     const current = normalizeLoadedAnime(raw);

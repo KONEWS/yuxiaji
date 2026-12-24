@@ -69,7 +69,7 @@ export function useMediaDeletion(
     const libraryIds = new Set(anime.map((item) => item.id));
     const uniqueIds = Array.from(new Set(ids)).filter((id) => libraryIds.has(id));
     if (!uniqueIds.length) return false;
-    if (!window.confirm(`确定删除选中的 ${uniqueIds.length} 个收藏吗？删除后无法恢复。`)) return false;
+    if (!window.confirm(`确定删除选中的 ${uniqueIds.length} 个收藏吗？可在数据备份的“最近删除”中恢复，保留 30 天。`)) return false;
     const results = await Promise.allSettled(uniqueIds.map((id) => queue.remove(id, status)));
     const deleted = new Set<number>();
     let succeeded = 0;

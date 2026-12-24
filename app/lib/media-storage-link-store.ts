@@ -1,5 +1,5 @@
 import { captureDeletion } from "./deletion-snapshot";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { mediaStorageLinks, userSubjects } from "../../db/schema";
 import {
@@ -27,8 +27,13 @@ function normalizeStoreError(error: unknown): never {
   throw error;
 }
 
+function staleLink() {
+  return new MediaStorageLinkStoreError("存储关联已变化，请重新读取并核对后再保存", 409);
+}
+
 function normalizeDatabaseError(error: unknown): never {
-  const message = error instanceof Error ? error.message : String(error || "");
+  const message = error instanceof Error ? error.message + " " + String(error.cause ?? "") : String(error || "");
+  if (/malformed JSON/i.test(message)) throw staleLink();
   if (message.includes("media storage link limit exceeded")) {
     throw new MediaStorageLinkStoreError(`每条媒体最多保存 ${MEDIA_STORAGE_LINK_LIMITS.maxPerMedia} 个存储链接`);
   }
@@ -60,6 +65,16 @@ async function rawLinks(db: Database, userKey: string, mediaId: number) {
     eq(mediaStorageLinks.userKey, userKey),
     eq(mediaStorageLinks.mediaId, mediaId),
   )).orderBy(desc(mediaStorageLinks.isPrimary), asc(mediaStorageLinks.id));
+}
+
+// A primary-link change can affect more than the target. Check every
+// sibling before any demotion or promotion, in the same D1 transaction.
+function ensureCurrentLinks(db: Database, user: string, mediaId: number, rows: Awaited<ReturnType<typeof rawLinks>>) {
+  const versions = JSON.stringify(Object.fromEntries(rows.map(row => [row.id, row.updatedAt.getTime()])));
+  return db.select({ checked: sql`CASE WHEN count(*)=${rows.length}
+      AND count(*) FILTER (WHERE json_extract(${versions}, '$."' || ${mediaStorageLinks.id} || '"') IS NOT ${mediaStorageLinks.updatedAt})=0
+      THEN 1 ELSE json('storage_conflict') END` })
+    .from(mediaStorageLinks).where(and(eq(mediaStorageLinks.userKey, user), eq(mediaStorageLinks.mediaId, mediaId)));
 }
 
 export async function listMediaStorageLinks(db: Database, userKey: string, mediaId: number) {
@@ -110,7 +125,7 @@ export async function registerVerifiedArchive(db: Database, userKey: string, med
     input.note, input.state, input.operationKey, input.objectCount, input.totalBytes, input.manifestSha256,
     input.verifiedAt, now, now, userKey, mediaId, ...identity);
   const statements = input.isPrimary
-    ? [d1.prepare(`UPDATE media_storage_links SET is_primary=0, updated_at=? WHERE ${scope} AND is_primary=1 AND ${owner} AND ${missing}`)
+    ? [d1.prepare(`UPDATE media_storage_links SET is_primary=0, updated_at=max(updated_at+1, ?) WHERE ${scope} AND is_primary=1 AND ${owner} AND ${missing}`)
       .bind(now, userKey, mediaId, userKey, mediaId, ...identity), insert]
     : [insert];
   let id: number | undefined;
@@ -173,7 +188,7 @@ export async function createMediaStorageLink(db: Database, userKey: string, medi
   let created: typeof mediaStorageLinks.$inferSelect | undefined;
   try {
     const [, createdRows] = await db.batch([
-      db.update(mediaStorageLinks).set({ isPrimary: false, updatedAt: now }).where(and(
+      db.update(mediaStorageLinks).set({ isPrimary: false, updatedAt: sql`max(${mediaStorageLinks.updatedAt}+1, ${now.getTime()})` }).where(and(
         eq(mediaStorageLinks.userKey, userKey),
         eq(mediaStorageLinks.mediaId, mediaId),
       )),
@@ -187,11 +202,12 @@ export async function createMediaStorageLink(db: Database, userKey: string, medi
   return presentMediaStorageLink(created);
 }
 
-export async function updateMediaStorageLink(db: Database, userKey: string, mediaId: number, id: number, value: unknown) {
+export async function updateMediaStorageLink(db: Database, userKey: string, mediaId: number, id: number, value: Record<string, unknown>) {
   await requireOwnedMedia(db, userKey, mediaId);
   const links = await rawLinks(db, userKey, mediaId);
   const existing = links.find((row) => row.id === id);
   if (!existing) throw new MediaStorageLinkStoreError("存储链接不存在或无权修改", 404);
+  if (value.expectedUpdatedAt !== existing.updatedAt.getTime()) throw staleLink();
   const fallback: MediaStorageLinkInput = {
     provider: existing.provider,
     label: existing.label,
@@ -213,33 +229,32 @@ export async function updateMediaStorageLink(db: Database, userKey: string, medi
     normalizeStoreError(error);
   }
   const replacement = links.find((row) => row.id !== id);
-  const next = { ...input, verifiedAt: input.verifiedAt === null ? null : new Date(input.verifiedAt), isPrimary: input.isPrimary || !replacement, updatedAt: new Date() };
-  if (next.isPrimary) {
-    const [, updatedRows] = await db.batch([
-      db.update(mediaStorageLinks).set({ isPrimary: false, updatedAt: next.updatedAt }).where(and(
-        eq(mediaStorageLinks.userKey, userKey),
-        eq(mediaStorageLinks.mediaId, mediaId),
-      )),
-      db.update(mediaStorageLinks).set(next).where(linkScope(userKey, mediaId, id)).returning(),
-    ] as const);
-    const [updated] = updatedRows;
-    if (!updated) throw new MediaStorageLinkStoreError("存储链接不存在或无权修改", 404);
-    return presentMediaStorageLink(updated);
+  const now = new Date(Math.max(Date.now(), ...links.map(link => link.updatedAt.getTime() + 1)));
+  const next = {
+    ...input, verifiedAt: input.verifiedAt === null ? null : new Date(input.verifiedAt),
+    isPrimary: input.isPrimary || !replacement, updatedAt: now,
+  };
+  const guard = ensureCurrentLinks(db, userKey, mediaId, links);
+  const update = db.update(mediaStorageLinks).set(next).where(linkScope(userKey, mediaId, id)).returning();
+  try {
+    let rows: (typeof mediaStorageLinks.$inferSelect)[];
+    if (next.isPrimary && !existing.isPrimary) {
+      const demote = db.update(mediaStorageLinks).set({ isPrimary: false, updatedAt: now }).where(and(
+        eq(mediaStorageLinks.userKey, userKey), eq(mediaStorageLinks.mediaId, mediaId), eq(mediaStorageLinks.isPrimary, true),
+      ));
+      [, , rows] = await db.batch([guard, demote, update] as const);
+    } else if (!next.isPrimary && existing.isPrimary && replacement) {
+      const promote = db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: now })
+        .where(linkScope(userKey, mediaId, replacement.id));
+      [, rows] = await db.batch([guard, update, promote] as const);
+    } else {
+      [, rows] = await db.batch([guard, update] as const);
+    }
+    if (!rows[0]) throw staleLink();
+    return presentMediaStorageLink(rows[0]);
+  } catch (error) {
+    normalizeDatabaseError(error);
   }
-
-  if (existing.isPrimary && replacement) {
-    const [updatedRows] = await db.batch([
-      db.update(mediaStorageLinks).set(next).where(linkScope(userKey, mediaId, id)).returning(),
-      db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: next.updatedAt }).where(linkScope(userKey, mediaId, replacement.id)),
-    ] as const);
-    const [updated] = updatedRows;
-    if (!updated) throw new MediaStorageLinkStoreError("存储链接不存在或无权修改", 404);
-    return presentMediaStorageLink(updated);
-  }
-
-  const [updated] = await db.update(mediaStorageLinks).set(next).where(linkScope(userKey, mediaId, id)).returning();
-  if (!updated) throw new MediaStorageLinkStoreError("存储链接不存在或无权修改", 404);
-  return presentMediaStorageLink(updated);
 }
 
 export async function deleteMediaStorageLink(db: Database, userKey: string, mediaId: number, id: number, operation?: number) {
@@ -249,12 +264,20 @@ export async function deleteMediaStorageLink(db: Database, userKey: string, medi
   if (!existing) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
   const replacement = links.find((row) => row.id !== id);
   const remove = db.delete(mediaStorageLinks).where(linkScope(userKey, mediaId, id)).returning({ id: mediaStorageLinks.id });
-  const promote = existing.isPrimary && replacement
-    ? [db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: new Date() }).where(linkScope(userKey, mediaId, replacement.id))]
+  const promoted = existing.isPrimary && replacement
+    ? { id: replacement.id, at: new Date(Math.max(Date.now(), replacement.updatedAt.getTime() + 1)) } : undefined;
+  const promote = promoted
+    ? [db.update(mediaStorageLinks).set({ isPrimary: true, updatedAt: promoted.at }).where(linkScope(userKey, mediaId, promoted.id))]
     : [];
-  const deletedRows = operation
-    ? (await db.batch([captureDeletion(db, operation, userKey, id, "storage"), remove, ...promote]))[1]
-    : (await db.batch([remove, ...promote]))[0];
-  if (!deletedRows.length) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
-  return { id, mediaId };
+  try {
+    const [, , deletedRows] = await db.batch([
+      ensureCurrentLinks(db, userKey, mediaId, links),
+      captureDeletion(db, operation, userKey, id, "storage", mediaId, promoted),
+      remove, ...promote,
+    ] as const);
+    if (!deletedRows.length) throw new MediaStorageLinkStoreError("存储链接不存在或无权删除", 404);
+    return { id, mediaId };
+  } catch (error) {
+    normalizeDatabaseError(error);
+  }
 }

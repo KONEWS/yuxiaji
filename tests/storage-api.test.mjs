@@ -90,13 +90,13 @@ test("Agent storage POST, GET, media/gallery reads, PATCH and replay preserve li
     assert.equal(links.length, 1);
     checkLifecycle(links[0]);
   }
-  const edited = await api("/api/media/storage", "PATCH", { mediaId: 1, id, note: "browser edit" });
+  const edited = await api("/api/media/storage", "PATCH", { mediaId: 1, id, expectedUpdatedAt: created.body.storageLink.updatedAt, note: "browser edit" });
   assert.equal(edited.status, 200);
   checkLifecycle(edited.body.storageLink);
-  const updatedGallery = await api("/api/agent/gallery", "PATCH", { id: 1, title: "edited gallery" }, undefined, "edit-gallery");
+  const updatedGallery = await api("/api/agent/gallery", "PATCH", { id: 1, expectedRevision: (await api("/api/agent/media?id=1")).body.subject.revision, title: "edited gallery" }, undefined, "edit-gallery");
   assert.equal(updatedGallery.status, 200);
   checkLifecycle(updatedGallery.body.gallery.storageLinks[0]);
-  const cleared = await api("/api/agent/storage", "PATCH", { mediaId: 1, id, objectCount: null, totalBytes: 0, verifiedAt: null, state: "uncertain" }, undefined, "clear-evidence");
+  const cleared = await api("/api/agent/storage", "PATCH", { mediaId: 1, id, expectedUpdatedAt: edited.body.storageLink.updatedAt, objectCount: null, totalBytes: 0, verifiedAt: null, state: "uncertain" }, undefined, "clear-evidence");
   assert.equal(cleared.status, 200);
   assert.equal(cleared.body.storageLink.objectCount, null);
   assert.equal(cleared.body.storageLink.totalBytes, 0);
@@ -190,7 +190,7 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   const read = await api(`/api/agent/devices?id=${id}`, "GET", undefined, codex);
   assert.equal(read.status, 200);
   assert.equal(read.body.device.name, "Codex test device");
-  const updated = await api("/api/agent/devices", "PATCH", { id, name: "Edited device" }, codex, "codex-device-update");
+  const updated = await api("/api/agent/devices", "PATCH", { id, expectedUpdatedAt: read.body.device.updatedAtMs, name: "Edited device" }, codex, "codex-device-update");
   assert.equal(updated.status, 200);
   assert.equal(updated.body.device.name, "Edited device");
   assert.deepEqual(updated.body.device.tags, ["kept"]);
@@ -209,7 +209,7 @@ test("Codex manages owned devices and tags without granting Hikari access", asyn
   assert.deepEqual((await api("/api/agent/devices", "GET", undefined, codex)).body.devices, []);
 
   await sql(["UPDATE user_subjects SET character_tags=json_array('legacy-role') WHERE id=4"]);
-  const tagged = await api("/api/agent/tags", "POST", { id: 4, tags: ["codex-management"] }, codex, "codex-tags-replace");
+  const tagged = await api("/api/agent/tags", "POST", { id: 4, expectedRevision: (await api("/api/agent/media?id=4")).body.subject.revision, tags: ["codex-management"] }, codex, "codex-tags-replace");
   assert.equal(tagged.status, 200);
   assert.equal(tagged.body.agent, "codex");
   assert.deepEqual(tagged.body.tags, ["codex-management"]);
@@ -242,7 +242,7 @@ test("video reads and writes include storage associations", async () => {
     assert.equal(result.status, 200);
     checkLifecycle((result.body.video ?? result.body.videos[0]).storageLinks[0]);
   }
-  const updated = await api("/api/agent/video", "PATCH", { id: 900, title: "edited video" }, undefined, "edit-video");
+  const updated = await api("/api/agent/video", "PATCH", { id: 900, expectedRevision: (await api("/api/agent/video?id=900")).body.video.revision, title: "edited video" }, undefined, "edit-video");
   assert.equal(updated.status, 200);
   checkLifecycle(updated.body.video.storageLinks[0]);
 });

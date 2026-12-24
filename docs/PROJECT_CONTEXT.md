@@ -32,7 +32,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 | 整体外观和主题 | `app/globals.css`、`app/yuehua*.css`、`app/ziye.css`、`app/preferences.css`、`app/layout.tsx` |
 | 媒体网格、列表和统计 | `app/components/tracker/media-library.tsx`、`library/`、`collection-summary.tsx`、`organize-media.tsx` |
 | 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
-| 添加、详情、画廊图片与存储关联 | `app/components/tracker/dialogs/` 的 `add-modal.tsx`、`detail-drawer.tsx`、`use-add-form.ts`、`use-detail-editor.ts` 和 `storage-links.tsx` |
+| 添加、详情、画廊图片与存储关联 | `app/components/tracker/dialogs/` 的 `add-modal.tsx`、`detail-drawer.tsx`、`detail-reader.tsx`、`use-add-form.ts`、`use-detail-editor.ts` 和 `storage-links.tsx` |
 | 放送预览与日历 | `library/weekly-calendar.tsx`、`dialogs/calendar-modal.tsx` 共用 `common.tsx` 的 `CalendarPoster` 和 `app/lib/calendar-tracking.ts` 的 `calendarEntries` |
 | 设备库/设备编辑/凭证 | `app/components/tracker/device-library.tsx`、`device-modals.tsx` |
 | 外观设置、同步、连通性 | `app/components/tracker/settings-modal.tsx`、`app/components/tracker/integration-modals.tsx` |
@@ -133,7 +133,7 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 | `/api/agent/devices` | 设备读写，Hikari 无权使用 |
 | `/api/agent/tags` | 标签读取和管理；Hikari 只读 |
 | `/api/agent/storage` | 按 `mediaId` 读写媒体的存储地址 |
-| `/api/agent/sync` | POST Bangumi 同步，包装已有同步路由并加幂等审计 |
+| `/api/agent/sync` | POST 仅读取网站绑定的 Bangumi 账号，独立验证 Agent 身份和幂等键。与网页共用 `app/lib/bangumi-sync.ts` 的字段限制 |
 | `/api/agent/anime/airing` | Nova/Hikari/Codex 的 `airing:read` 权限；复用网站加密 AnimeSchedule 凭据；只返回日程字段 |
 
 `id`、`mediaId`、`galleryId` 对应月下集数据库内部主键；不能将 Bangumi ID、Pixiv PID、VNDB ID 或上传返回的 `assetId` 当作媒体 ID。`/api/agent/gallery/upload` 的 `assetId` 来自操作记录 ID，已有画廊附图时另有 `galleryImage.id`。
@@ -198,7 +198,7 @@ npm run test:browser
 
 `npm test` 自带构建，依次运行 `package.json` 列出的所有测试。默认构建超时 180 秒，产物位于 `dist/client` 与 `dist/server`，成功后生成 `dist/verified-release.json`。
 
-`npm run test:browser` 需要本地 Playwright 和对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。浏览器回归通过 Chromium 的 `:autofill` 伪类复现搜索框的自动填充底色，不保存登录凭据。另检查缓存预取说明与统计卡片间距、首页统计卡片内边距、选中合集后的画廊分页间距与翻页操作，以及 320 至 1440 像素下的收藏筛选按钮。首页概览使用 `.collection-summary`，选中合集的统计使用 `.collection-stats`，保持两者布局独立。
+`npm run test:browser` 已进入 PR 与 master 验证，使用锁定的 Playwright 和 Chromium。本地执行 `npx playwright install --only-shell chromium` 安装对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。浏览器回归通过 Chromium 的 `:autofill` 伪类复现搜索框的自动填充底色，不保存登录凭据。另检查缓存预取说明与统计卡片间距、首页统计卡片内边距、选中合集后的画廊分页间距与翻页操作，以及 320 至 1440 像素下的收藏筛选按钮。首页概览使用 `.collection-summary`，选中合集的统计使用 `.collection-stats`，保持两者布局独立。
 
 `npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 
@@ -277,7 +277,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 - 日历追更使用 `metadata.calendarTracking`，共享匹配在 `app/lib/calendar-tracking.ts`；旧记录无标记仍按来源关联识别，显式 false 停止追更，不删除条目。取消/恢复保留所有其他字段。
 - 电视剧使用 `media-progress.ts` 的进度规则；Bangumi 书籍导入与写回均使用 `vol_status`，新书总量优先 `volumes`，不修改历史记录或推测历史丢失进度。
-- 浏览器媒体 GET/POST 返回 `revision`，基于同次 SQL 快照内的媒体行和有序图片行生成 SHA-256。网页更新携带 `expectedRevision` 与字段补丁。D1 batch 首条断言检查完整快照，失败回滚；同毫秒或检查后追加图片也能发现冲突。无版本的旧网页图片整组替换返回 409；Agent/MCP 的认证、权限和接口契约保留。
+- 浏览器媒体 GET/POST 返回 `revision`，基于同次 SQL 快照内的媒体行和有序图片行生成 SHA-256。网页更新携带 `expectedRevision` 与字段补丁。D1 batch 首条断言检查完整快照，失败回滚；同毫秒或检查后追加图片也能发现冲突。旧网页、Agent 和 MCP 编辑已有媒体时都要提交版本，单字段修改也检查，冲突返回 409。Agent 仅保留不改旧图、顺序及其他字段的纯追加兼容。设备及存储关联的版本字段见 [MCP 接口说明](CHATGPT_CONTENT_PLUGIN.md)。
 - 浏览器带 `idempotencyKey` 的创建复用已有操作表，独立 `browser` 身份，不借用 Agent Token。成功回执重放；持久结果不确定保留 pending；已删除条目的旧创建键不能重建。无需数据库迁移。
 - 前端维护已确认记录、逐条保存队列和未确认字段补丁；后续编辑不会清掉此前失败修改。删除先恢复不确定创建的回执，再删除对应服务器 ID，成功后清理重试状态。详情打开时读取最新单条内容，保留编辑起始版本；关闭并确认放弃时移除该详情的失败补丁。
 - 偏好 `/api/state` POST 支持白名单顶层字段部分更新，空对象不落库；前端初次读取成功后初始化基线，初始化不触发写入，后续写入串行且失败保留重试。
@@ -353,7 +353,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 ### 删除记录与回执保留
 
-0031 仅新增可空列，不回填历史数据。Agent 删除媒体、藏品、存储关联或批量移除标签时，在同一事务保存仅供管理员离线核对的数据快照，不通过 API 返回。快照保留 30 天，不含 R2 文件内容，图片仍需从备份或原图重建。其他新增普通回执保留 90 天。每轮定时任务独立执行备份和回执清理，即使备份失败也照常处理到期回执，每次最多缩减 100 条，保留幂等键、请求摘要与原状态，过期重试返回 409。上传查重回执、待确认写入及原有历史回执不参与。回退旧 Worker 可保留这两列。
+0031 仅新增可空列，不回填历史数据。网页和 Agent 删除媒体、藏品、存储关联或 Agent 批量移除标签时，在同一事务保存 30 天数据快照。管理员可在「最近删除」查看摘要并验证身份后恢复。快照只记录 R2 引用，过期前保留相关对象。旧快照中的展示图若已清除，需要从完整备份找回。其他新增普通回执保留 90 天。每轮定时任务独立执行备份和回执清理，即使备份失败也照常处理到期回执，每次最多缩减 100 条，保留幂等键、请求摘要与原状态，过期重试返回 409。上传查重回执、待确认写入及原有历史回执不参与。回退旧 Worker 可保留这两列。
 
 0032 添加可空的已消费 TOTP 时间步。改密事务轮换当前凭据并撤销其他会话。会话连续 30 天未使用失效。会话列表按名义期限和闲置期限中更早者展示并排除已失效设备。关闭两步验证成功后立即清空本次显示的恢复码。登录及敏感操作按可信边缘 IP 和用户名在 15 分钟窗口预留次数，认证成功清除本来源已用计数。Agent 拒绝重复值和不足 12 字符的旧令牌，新配置建议至少 32 随机字节。兼容头保留，推荐 Bearer。未改变生产密钥。
 
@@ -368,3 +368,17 @@ npx wrangler deploy --config wrangler.jsonc
 未修改的标签列不参与媒体更新。同类型局部修改只写显式字段及依赖字段。批量追加在原数组上去重，整理与删除共享锁，离开整理、改变选择或切换筛选时停止派发。已读条目失去原 ID 时禁止转为创建。媒体缓存版本加入 v2 前缀，防止复用截断旧标签的快照。旧 JSON 备份保留两列的完整并集，导入超出单列容量的标签时保留分列。
 
 新增藏品响应丢失后，沿用原请求和幂等键找回 ID 及时间戳。新修改仅发送差异与 expectedUpdatedAt。原样重试或后续修改结果不明时，回读同一 ID，核对完整记录。客户端和服务端共用 `device-fields.ts` 的字段长度、金额及封面参数规则，核对时仅规范化实际发出的差异。仅当新版本与上次尝试写入的全部字段相符时才按该版本计算后续差异。记录缺失、无法读取或发现其他修改时保留草稿并停止写入。
+
+## 删除恢复
+
+[最近删除](RECENT_DELETIONS.md) 在备份面板提供 30 天只读预览和恢复。入口为 `/api/deletions`，快照、恢复和到期清理见 `deletion-snapshot.ts`、`deletion-recovery.ts`、`gallery-images.ts`。保留期内展示图仍受引用保护。
+
+## Bangumi 导入与刷新
+
+已核对 Hermes 在用的 Nova、Hikari 两份 `yuexiaji-manager` Skill、权限表、API 说明和 CLI 请求构造。两者都支持拉取，不能通过 Agent 写回。导入和刷新是不同操作。网页刷新由服务端写入后回读最新收藏，不再把客户端整库缓存传回。公开资料刷新只写允许的字段，使用读取时的媒体快照拦截并发编辑。已有记录导入只同步进度和状态，评分（含未打分）、个人备注、标签、系列与手动资料保留。新建可初始化远端的个人字段。Hikari 导入跳过已有记录，刷新只补空值。合成库用例见 `tests/preferences-sync.test.mjs`。
+
+## 收藏详情和键盘
+
+`use-detail-navigation.ts` 先打开加载提示，关闭、返回、切换条目或筛选时中止过期请求。普通收藏先展示 `detail-reader.tsx`，画廊沿用大图的只读详情。只有显式进入编辑后才加载表单控件。离开前使用 `useDialogBehavior` 和浏览器的未保存提示。独立保存的存储关联不算未提交草稿。
+
+评分每组一个 Tab 停靠点，下拉框借助 `aria-activedescendant` 保持触发器焦点。浏览器测试覆盖选项和抽屉分层 Esc、反向 Tab、手机与桌面草稿保留、窄屏布局，以及普通动画和减少动画两种设置下的快速缩放。

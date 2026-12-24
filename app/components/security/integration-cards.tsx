@@ -85,7 +85,7 @@ export function IntegrationCards({
         <div className="security-card-title">
           <div>
             <h2>Bangumi 同步</h2>
-            <p>双向同步收藏状态、评分与进度</p>
+            <p>同步状态和进度，导入保留本地评分</p>
           </div>
           <span className={bangumi ? "enabled" : ""}>{bangumi ? "已绑定" : "未绑定"}</span>
         </div>

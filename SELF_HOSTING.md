@@ -25,6 +25,8 @@
 - `DELETE /api/devices?id=`：删除设备。
 - `GET /api/search?q=&type=`：按媒体类型搜索；动画、音乐使用 Bangumi，游戏使用 Bangumi 与 VNDB，漫画使用 Bangumi、AniList 与 MangaDex，书籍使用 Bangumi、AniList、NDL、Google Books 与 Open Library，电影与电视剧使用 TMDB。
 - `GET /api/subject?id=&type=`：读取外部目录媒体详情；来源同搜索分派（Bangumi、TMDB、VNDB、AniList、MangaDex 及书籍来源）。
+- `POST /api/agent/sync` 只使用网站绑定的账号，未绑定或账号不符返回 403。旧版 Hermes 附带的用户令牌请求头会被忽略，禁止通过请求体改用其他令牌。支持 `anime`、`game`、`light_novel`、`manga`、`music`。刷新可指定最多 100 个外部 `subjectIds`，只处理已绑定的 `source=bangumi` 条目。请求中的 `syncSettings.bangumi` 只能缩小服务端允许的字段范围。导入需 `mode=import`、`types` 和匹配的 `username`，不接受指定条目或字段。两种操作都不会推送到 Bangumi。
+- 已有收藏导入只改进度和状态。Hikari 导入只新增，刷新只补缺失的公开字段。返回 `skipped` 表示跳过的条目。显式网页账号写回仍需单独操作。
 - `GET /api/bangumi/sync`：返回 Bangumi 同步能力与认证模式。
 - `POST /api/bangumi/sync`：按媒体类型刷新当前用户已绑定的 Bangumi 条目；默认使用公开 API，可通过 `x-bangumi-user-token` 或请求体中的 `userToken` 预留 user token。同一接口另支持 `mode: "import"` 按用户名导入 Bangumi 收藏；账户绑定与收藏拉取/推送见 `/api/bangumi/account` 与 `/api/bangumi/account/sync`。
 - `GET/POST /api/avatar`：读取或上传当前用户头像。
@@ -121,8 +123,8 @@ path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 
 
 受限 Agent 在通用媒体和画廊接口提交 images 时必须保留已有图片地址，可追加、调整顺序或选封面。删除或将画廊转出需 gallery:delete。仅改文字可省略 images。上传继续使用 prepared-v1。
 
-单条 Agent 媒体读取及 MCP get_media 返回 revision。更新可携带 expectedRevision，409 时先重读并人工核对差异，改变请求内容需新幂等键。浏览器完整表单必须提交版本，设备表单提交毫秒 expectedUpdatedAt。Agent 省略版本仍保留原有局部更新契约。
+修改已有条目时需要提交读取时的版本。网页单字段修改、Agent 媒体、视频、画廊及 MCP `update_media` 将单条详情的 `revision` 原样作为 `expectedRevision`。藏品的 Agent 和 MCP `update_device` 将 `get_device` 返回的 `updatedAtMs` 作为 `expectedUpdatedAt`，网页使用同一毫秒时间戳。存储关联和 MCP `update_storage_link` 将那条关联的数字 `updatedAt` 作为 `expectedUpdatedAt`。不能拿父媒体版本代替。MCP 缺少必填字段会在入参校验时被拒绝。接口版本缺失或过期返回 409，先重新读取并核对差异。改变内容或版本后用新幂等键，网络中断重试同一请求时沿用原键。旧版客户端须传入相应字段，禁止自动重读后强制覆盖。
 
-Agent 通过 `/api/agent/media` 或 `/api/agent/gallery` 提交 `images` 替换、重排、改旧图属性，清空历史单封面或转换已有画廊类型时，必须提交读取时的 `expectedRevision`。缺少或过期返回 409，受限身份仍不能删图或转换类型。兼容无版本的纯追加列表，要求所有旧图的地址、相对顺序及元数据保持原样，可将新图设为封面。上传仍用 `prepared-v1`。
+Agent 通过 `/api/agent/media` 或 `/api/agent/gallery` 提交 `images` 替换、重排、改旧图属性，清空历史单封面或转换已有画廊类型时，必须提交读取时的 `expectedRevision`。缺少或过期返回 409，受限身份仍不能删图或转换类型。兼容无版本的纯追加列表，要求所有旧图的地址、相对顺序及元数据保持原样，可将新图设为封面。纯追加不能夹带其他媒体字段。上传仍用 `prepared-v1`。
 
-`POST /api/agent/tags` 全量替换建议先读单条媒体的 `revision`，提交 `id`、`tags` 和 `expectedRevision`。版本过期返回 409。为兼容旧 Agent，省略版本时只核对服务端本次读取至事务提交期间的变更，无法识别更早的旧稿。显式标签列表最多 30 项、单项最多 80 字符，超限返回 400。删除标签时先从两列移除指定值，仍超过 30 项则保留分列。
+`POST /api/agent/tags` 全量替换须先读单条媒体的 `revision`，提交 `id`、`tags` 和 `expectedRevision`。缺少版本或版本过期返回 409。显式标签列表最多 30 项、单项最多 80 字符，超限返回 400。删除标签时先从两列移除指定值，仍超过 30 项则保留分列。

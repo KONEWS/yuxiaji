@@ -103,8 +103,8 @@ export function useDetailEditor({
   const { dialogRef, requestClose, canClose } = useDialogBehavior({ close, dirty, busy });
   useImperativeHandle(viewerGuard, () => canClose, [canClose]);
   useEffect(() => {
-    if (embedded && (dirty || busy)) return protectUnsavedChanges();
-  }, [embedded, dirty, busy]);
+    if (dirty || busy) return protectUnsavedChanges();
+  }, [dirty, busy]);
   useEffect(() => {
     let active = true;
     if (["movie", "tv", "visual", "video"].includes(item.mediaType || ""))
@@ -121,15 +121,16 @@ export function useDetailEditor({
         active = false;
       };
     }
+    const controller = new AbortController();
     fetchSubjectDetail<BangumiDetail>(
       initialSubjectId,
       undefined,
       item.mediaType || "anime",
-      initialVndbId
-        ? { provider: "vndb", externalId: initialVndbId }
-        : initialProvider
-          ? { provider: initialProvider, externalId: initialExternalId }
-          : {},
+      {
+        signal: controller.signal,
+        ...(initialVndbId ? { provider: "vndb" as const, externalId: initialVndbId }
+          : initialProvider ? { provider: initialProvider, externalId: initialExternalId } : {}),
+      },
     )
       .then((detail) => {
         if (active) setBangumi(detail);
@@ -142,6 +143,7 @@ export function useDetailEditor({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [item]);
   const mediaType = draft.mediaType || "anime";
@@ -404,6 +406,7 @@ export function useDetailEditor({
     setImageActivity,
     setStorageActivity,
     busy,
+    dirty,
     unfinished,
     blockWrite,
     dialogRef,

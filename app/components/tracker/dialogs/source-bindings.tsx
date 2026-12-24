@@ -1,4 +1,4 @@
-import { DETAIL_SOURCE_PROVIDERS, DETAIL_SOURCE_LABELS } from "../../../lib/client/detail-record";
+import { DETAIL_SOURCE_PROVIDERS, DETAIL_SOURCE_LABELS, supplementalSourceUrl } from "../../../lib/client/detail-record";
 import type { useDetailEditor } from "./use-detail-editor";
 
 export function SourceBindings({
@@ -74,17 +74,7 @@ export function SourceBindings({
             </a>
           ) : supplementalProvider && detailSupplementalId ? (
             <a
-              href={
-                supplementalProvider === "anilist"
-                  ? `https://anilist.co/${mediaType === "anime" ? "anime" : "manga"}/${detailSupplementalId}`
-                  : supplementalProvider === "mangadex"
-                    ? `https://mangadex.org/title/${detailSupplementalId}`
-                    : supplementalProvider === "google_books"
-                      ? `https://books.google.com/books?id=${encodeURIComponent(detailSupplementalId)}`
-                      : supplementalProvider === "open_library"
-                        ? `https://openlibrary.org/works/${encodeURIComponent(detailSupplementalId)}`
-                        : `https://ndlsearch.ndl.go.jp/books/${encodeURIComponent(detailSupplementalId)}`
-              }
+              href={supplementalSourceUrl(supplementalProvider, detailSupplementalId, mediaType)}
               target="_blank"
               rel="noreferrer"
             >

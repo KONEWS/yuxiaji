@@ -7,6 +7,7 @@ import "./music.css";
 import "./gallery.css";
 import "./ziye.css";
 import "./preferences.css";
+import "./details.css";
 import { YuehuaMotion } from "./components/tracker/yuehua-motion";
 
 export const metadata: Metadata = {

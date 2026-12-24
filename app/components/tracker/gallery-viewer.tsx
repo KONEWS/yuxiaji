@@ -11,14 +11,7 @@ import { checkGalleryEdit, type GalleryCheck, type GalleryLoader } from "../../l
 import { GalleryImage } from "./gallery-image";
 import { previewUrl } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
-
-function sourceLink(value?: string) {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url : null;
-  } catch { return null; }
-}
+import { StorageSummary, webLink } from "./storage-summary";
 
 function PhotoDetails({ photo, labels, resolution, edit, pending }: {
   photo: GalleryPhoto;
@@ -29,8 +22,8 @@ function PhotoDetails({ photo, labels, resolution, edit, pending }: {
 }) {
   const { item, title, image, count, position } = photo;
   const sources = [
-    sourceLink(image?.sourceUrl), sourceLink(item.sourceUrl), sourceLink(item.twitterSource),
-    item.pixivPid && /^\d+$/.test(item.pixivPid) ? sourceLink(`https://www.pixiv.net/artworks/${item.pixivPid}`) : null,
+    webLink(image?.sourceUrl), webLink(item.sourceUrl), webLink(item.twitterSource),
+    item.pixivPid && /^\d+$/.test(item.pixivPid) ? webLink(`https://www.pixiv.net/artworks/${item.pixivPid}`) : null,
   ].filter((url, i, all): url is URL => !!url && all.findIndex(entry => entry?.href === url.href) === i);
   const subtitle = title === item.title ? item.jp : item.title;
   return <aside className="photo-details" aria-label="图片详情">
@@ -43,13 +36,14 @@ function PhotoDetails({ photo, labels, resolution, edit, pending }: {
       <div><dt>类型</dt><dd>{labels[item.visualSubtype || "other"] || "画廊"}</dd></div>
       {resolution && <div><dt>展示尺寸</dt><dd>{resolution} px</dd></div>}
       {count > 1 && <div><dt>组内位置</dt><dd>第 {position + 1} 张，共 {count} 张{image?.isCover && " · 封面"}</dd></div>}
-      {item.collection && <div><dt>合集</dt><dd>{item.collection}</dd></div>}
+      {sources.length > 0 && <div><dt>来源</dt><dd className="reader-sources">
+        {sources.map(url => <a href={url.href} key={url.href} target="_blank" rel="noopener noreferrer">{url.host} ↗</a>)}
+      </dd></div>}
+      <div><dt>系列</dt><dd>{item.collection || "未加入合集"}</dd></div>
+      <div><dt>存储</dt><dd><StorageSummary links={item.storageLinks} /></dd></div>
     </dl>
     {item.tags.length > 0 && <div className="photo-tags">{item.tags.map(tag => <span key={tag}>#{tag}</span>)}</div>}
     {item.metadata?.overview && <p className="photo-overview">{item.metadata.overview}</p>}
-    {sources.length > 0 && <div className="photo-sources"><h3>来源</h3>
-      {sources.map(url => <a href={url.href} key={url.href} target="_blank" rel="noopener noreferrer">{url.host} ↗</a>)}
-    </div>}
     {item.note && item.note !== "手动加入月下集" && <details><summary>私人备注</summary><p>{item.note}</p></details>}
   </aside>;
 }

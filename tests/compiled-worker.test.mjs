@@ -268,7 +268,12 @@ test("library versions are private, bound to a session and track related edits e
   assert.equal((await worker.dispatchFetch(url, { headers: { cookie } })).status, 401);
 });
 
-test("restored references share a display asset and preview until final removal", async t => {
+async function expireDeletion(worker, db, key) {
+  await db.prepare("UPDATE agent_operations SET redact_after=1 WHERE idempotency_key=?").bind(key).run();
+  assert.equal((await (await worker.getWorker()).scheduled()).outcome, "ok");
+}
+
+test("restored references share a display asset and preview until final snapshot expires", async t => {
   const { db, worker, owner, nova } = await isolatedWorker(t);
   const r2 = await worker.getR2Bucket("BUCKET");
   const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/789";
@@ -284,7 +289,34 @@ test("restored references share a display asset and preview until final removal"
       method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "shared-delete-" + id },
     });
     assert.equal(response.status, 200);
+    for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await r2.head(key + suffix));
+  }
+  for (const id of [1, 2]) {
+    await expireDeletion(worker, db, "shared-delete-" + id);
     for (const suffix of ["", ".wall-v1.webp"]) assert.equal(Boolean(await r2.head(key + suffix)), id === 1);
+  }
+});
+
+test("expired snapshots retain media still referenced in notes or storage beside punctuation", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  const prefix = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/";
+  for (const version of ["123", "456"]) {
+    await r2.put(prefix + version, display);
+    await r2.put(prefix + version + ".wall-v1.webp", preview);
+  }
+  await db.batch([
+    db.prepare("INSERT INTO user_subjects(id,user_key,type,title,image,thumbnail,updated_at) VALUES(1,?,'anime','Deleted','/api/media-assets?v=123','/api/media-assets?v=456',1)").bind(owner),
+    db.prepare("INSERT INTO user_subjects(id,user_key,type,title,note,updated_at) VALUES(2,?,'anime','Keep','封面见 /api/media-assets?ref=1&v=123。',1)").bind(owner),
+    db.prepare("INSERT INTO media_storage_links(user_key,media_id,provider,path,is_primary,note,created_at,updated_at) VALUES(?,2,'nas','/fixtures/files',1,'附图 /api/media-assets?v=456.',1,1)").bind(owner),
+  ]);
+  const response = await worker.dispatchFetch("http://localhost/api/agent/media?id=1", {
+    method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "referenced-cover" },
+  });
+  assert.equal(response.status, 200);
+  await expireDeletion(worker, db, "referenced-cover");
+  for (const version of ["123", "456"]) for (const suffix of ["", ".wall-v1.webp"]) {
+    assert.ok(await r2.head(prefix + version + suffix), "retain " + version + suffix);
   }
 });
 
@@ -360,6 +392,10 @@ test("receipt cleanup retains shared device references and never deletes the oth
     const res = await worker.dispatchFetch("http://localhost/api/agent/devices?id=" + id,
       { method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "device-remove-" + id } });
     assert.equal(res.status, 200);
+    assert.ok(await bucket.head(prefix + "/receipt/999"));
+  }
+  for (const id of [1, 2]) {
+    await expireDeletion(worker, db, "device-remove-" + id);
     assert.equal(Boolean(await bucket.head(prefix + "/receipt/999")), id === 1);
     assert.ok(await bucket.head(prefix + "/cover/999"));
   }
@@ -553,9 +589,9 @@ test("tag replacement checks supplied media revision, including concurrent write
     assert.equal(stale.body.code, "media_conflict");
   }
   assert.deepEqual((await api("media?id=" + id)).body.subject.tags, latest);
-  assert.equal((await api("tags", "POST", { id, tags: ["legacy"] })).status, 200);
+  assert.equal((await api("tags", "POST", { id, tags: ["legacy"] })).status, 409);
   assert.equal((await api("tags", "POST", { id, tags: Array.from({ length: 31 }, (_, i) => String(i)) })).status, 400);
-  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, ["legacy"]);
+  assert.deepEqual((await api("media?id=" + id)).body.subject.tags, latest);
 });
 
 test("tag deletion filters both full columns before considering the 30 tag limit", async t => {
@@ -596,7 +632,9 @@ test("tag and provenance columns remain byte-identical during unrelated partial 
   const before = await inspect();
   await db.prepare("CREATE TRIGGER tags_untouched BEFORE UPDATE OF tags,character_tags ON user_subjects BEGIN SELECT RAISE(ABORT,'tag write'); END").run();
   for (const [id, route] of [[1,"media"],[2,"gallery"],[3,"video"]]) {
-    assert.equal((await api(route, "PATCH", { id, title: "edited" })).status, 200);
+    assert.equal((await api(route, "PATCH", { id, title: "without a version" })).status, 409);
+    const expectedRevision = (await api("media?id=" + id)).body.subject.revision;
+    assert.equal((await api(route, "PATCH", { id, expectedRevision, title: "edited" })).status, 200);
     const current = (await browser("/api/media?id=" + id)).body.subjects[0];
     assert.equal(current.tags.length, 31);
     assert.equal((await browser("/api/media", "POST", { id, collection: "New", expectedRevision: current.revision })).status, 200);
@@ -794,6 +832,7 @@ for (const path of ["media", "gallery"]) {
     assert.equal((await api(path, "PATCH", { id, images: urls, expectedRevision: current.revision })).status, 200);
     assert.deepEqual((await read()).images.map(item => item.imageHash), ["d".repeat(64), "c".repeat(64)]);
     const extra = ["/test/addition", ...urls];
+    assert.equal((await api(path, "PATCH", { id, images: extra, note: "hidden overwrite" })).status, 409);
     assert.equal((await api(path, "PATCH", { id, images: extra })).status, 200);
     const changed = [{ thumbnail: urls[0], sourceUrl: "/test/changed" }, urls[1]];
     assert.equal((await api(path, "PATCH", { id, images: ["/test/addition", ...changed, "/test/new"] })).status, 409);
@@ -854,7 +893,7 @@ test("a legacy gallery thumbnail is checked before clipping or reserving a creat
   const historical = valid + "legacy";
   await fixture.db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(99,?,'visual','Historical',?,1)")
     .bind(fixture.owner, historical).run();
-  assert.equal((await agentApi(fixture)("media", "PATCH", { id: 99, title: "Edited" })).status, 200);
+  assert.equal((await agentApi(fixture)("media", "PATCH", { id: 99, expectedRevision: (await browser("/api/media?id=99")).body.subjects[0].revision, title: "Edited" })).status, 200);
   assert.equal((await fixture.db.prepare("SELECT thumbnail FROM user_subjects WHERE id=99").first()).thumbnail, historical);
   assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM user_subject_images WHERE subject_id=99").first()).n, 0);
 });
@@ -1012,4 +1051,194 @@ test("backup and credential routes require password plus enabled TOTP even with 
   assert.equal(await db.prepare("SELECT 1 FROM bangumi_account").first(), null);
   assert.equal((await api(schedule, "DELETE", proof)).status, 401, "used TOTP cannot authorize a second operation");
   assert.equal((await db.prepare("SELECT token_ciphertext FROM external_service_credentials").first()).token_ciphertext, "old");
+});
+
+async function recoveryFixture(t) {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const { pbkdf2Sync } = await import("node:crypto");
+  const currentPassword = randomUUID(), salt = randomBytes(16);
+  const digest = pbkdf2Sync(currentPassword, salt, 100000, 32, "sha256").toString("base64url");
+  const hash = ["pbkdf2-sha256", 100000, salt.toString("base64url"), digest].join("$");
+  await fixture.db.prepare("UPDATE admin_account SET password_hash=? WHERE id=1").bind(hash).run();
+  const restore = ids => api("/api/deletions", "POST", { currentPassword, confirmed: true, ids });
+  const list = async () => (await api("/api/deletions")).body.items;
+  return { ...fixture, api, restore, list, currentPassword };
+}
+
+test("recent deletions restore the exact browser gallery and Agent device together, with proof and no replay", async t => {
+  const { worker, owner, db, api, restore, list, nova, currentPassword } = await recoveryFixture(t);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/789";
+  const receipt = "device-assets/" + owner + "/receipt/982";
+  await bucket.put(key, display);
+  await bucket.put(receipt, display);
+  await db.batch([
+    db.prepare(`INSERT INTO user_subjects(id,user_key,type,title,thumbnail,note,tags,collection,updated_at)
+      VALUES(32,?,'visual','Keep me','/api/media-assets?v=789','Local','["red"]','Series',1)`).bind(owner),
+    db.prepare(`INSERT INTO user_subject_images(id,user_key,subject_id,thumbnail,is_cover,image_hash,created_at,updated_at)
+      VALUES(31,?,32,'/api/media-assets?v=789&ref=33',1,'hash',1,1)`).bind(owner),
+    db.prepare(`INSERT INTO media_storage_links(id,user_key,media_id,provider,path,is_primary,created_at,updated_at)
+      VALUES(33,?,32,'baidu','/private/file',1,1,1)`).bind(owner),
+    db.prepare(`INSERT INTO user_devices(id,user_key,name,category,receipt_image,rating,review,updated_at)
+      VALUES(34,?,'Device','audio','/api/device-assets?purpose=receipt&v=982',9,'Mine',1)`).bind(owner),
+  ]);
+  assert.equal((await api("/api/media?id=32", "DELETE")).status, 200);
+  const removeDevice = () => worker.dispatchFetch("http://localhost/api/agent/devices?id=34", {
+    method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "delete-and-recover" },
+  });
+  assert.equal((await removeDevice()).status, 200);
+  const items = await list();
+  assert.equal(items.length, 2);
+  assert.deepEqual(items.map(it => it.agent), ["nova", "browser"]);
+  assert.deepEqual(items[1].tags, ["red"]);
+  assert.equal(items[1].images, 1);
+  assert.equal(items[1].links, 1);
+  assert.equal(items[0].score, 9);
+  assert.doesNotMatch(JSON.stringify(items), /private|api\/|hash|response_json|deletion_snapshot|delete-and-recover/);
+  assert.equal((await worker.dispatchFetch("http://localhost/api/deletions", { headers: { authorization: "Bearer " + nova } })).status, 401);
+  const ids = items.map(it => it.id);
+  assert.equal((await api("/api/deletions", "POST", { ids, confirmed: true })).status, 401);
+  assert.equal((await api("/api/deletions", "POST", { ids, currentPassword })).status, 400);
+  assert.equal((await restore([ids[0], ids[0]])).status, 400);
+  assert.equal((await restore([...ids, 99999])).status, 409);
+  await bucket.delete(key);
+  const missing = await restore(ids);
+  assert.equal(missing.status, 409);
+  assert.match(missing.body.error, /丢失/);
+  await bucket.put(key, display);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(32,'other','anime','Other',1)").run();
+  assert.equal((await restore(ids)).status, 409);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_devices").first()).n, 0);
+  assert.equal((await list()).length, 2);
+  await db.prepare("DELETE FROM user_subjects WHERE user_key='other'").run();
+  const result = await restore(ids);
+  assert.deepEqual(result.body, { ok: true, restored: 2 });
+  assert.equal((await list()).length, 0);
+  assert.equal((await restore(ids)).status, 409);
+  assert.equal((await removeDevice()).headers.get("x-idempotent-replay"), "true");
+  assert.deepEqual(await db.prepare("SELECT id,note,tags,collection FROM user_subjects").first(),
+    { id: 32, note: "Local", tags: '["red"]', collection: "Series" });
+  assert.deepEqual(await db.prepare("SELECT id,subject_id,is_cover,image_hash FROM user_subject_images").first(),
+    { id: 31, subject_id: 32, is_cover: 1, image_hash: "hash" });
+  assert.deepEqual(await db.prepare("SELECT id,media_id,is_primary,path FROM media_storage_links").first(),
+    { id: 33, media_id: 32, is_primary: 1, path: "/private/file" });
+  assert.deepEqual(await db.prepare("SELECT id,rating,review FROM user_devices").first(), { id: 34, rating: 9, review: "Mine" });
+  await expireDeletion(worker, db, "delete-and-recover");
+  assert.ok(await bucket.head(receipt));
+});
+
+test("recent deletions reject expired, tampered and foreign snapshots and keep newer tags", async t => {
+  const fixture = await recoveryFixture(t);
+  const { db, list, restore, owner } = fixture;
+  const agent = agentApi(fixture);
+  await db.prepare(`INSERT INTO user_subjects(id,user_key,type,title,tags,character_tags,score,updated_at)
+    VALUES(7,?,'anime','Remember','["a","b"]','["c"]',8,1)`).bind(owner).run();
+  assert.equal((await agent("tags?tag=b", "DELETE")).status, 200);
+  const [tag] = await list();
+  assert.equal(tag.title, "标签「b」");
+  await db.prepare(`UPDATE user_subjects SET tags='["a","c","new"]'`).run();
+  assert.equal((await restore([tag.id])).status, 409);
+  await db.prepare(`UPDATE user_subjects SET tags='["a","c"]',note='keep'`).run();
+  assert.equal((await restore([tag.id])).status, 200);
+  assert.deepEqual(await db.prepare("SELECT tags,character_tags,note,score FROM user_subjects").first(),
+    { tags: '["a","b"]', character_tags: '["c"]', note: "keep", score: 8 });
+  assert.equal((await agent("media?id=7", "DELETE")).status, 200);
+  const [item] = await list();
+  await db.prepare("UPDATE agent_operations SET user_key='other' WHERE id=?").bind(item.id).run();
+  assert.deepEqual(await list(), []);
+  assert.equal((await restore([item.id])).status, 409);
+  await db.prepare("UPDATE agent_operations SET user_key=?,deletion_snapshot=json_set(deletion_snapshot,'$.subject.user_key','other') WHERE id=?")
+    .bind(owner, item.id).run();
+  assert.equal((await list())[0].kind, "invalid");
+  assert.equal((await restore([item.id])).status, 409);
+  await db.prepare("UPDATE agent_operations SET redact_after=1 WHERE id=?").bind(item.id).run();
+  assert.equal((await restore([item.id])).status, 409);
+  assert.deepEqual(await list(), []);
+});
+
+test("restoring a primary storage link reverses only the automatic promotion", async t => {
+  const { db, api, owner, list, restore } = await recoveryFixture(t);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(7,?,'anime','Seven',1)").bind(owner).run();
+  for (const id of [21, 22]) {
+    await db.prepare("INSERT INTO media_storage_links(id,user_key,media_id,provider,path,is_primary,created_at,updated_at) VALUES(?,?,7,'baidu',?,?,1,1)")
+      .bind(id, owner, "/path-" + id, Number(id === 21)).run();
+  }
+  for (const changed of [false, true]) {
+    assert.equal((await api("/api/media/storage?mediaId=7&id=21", "DELETE")).status, 200);
+    const [link] = await list();
+    assert.equal(link.parentId, 7);
+    if (changed) await db.prepare("UPDATE media_storage_links SET updated_at=updated_at+100,note='kept' WHERE id=22").run();
+    assert.equal((await restore([link.id])).status, 200);
+    assert.equal((await db.prepare("SELECT id FROM media_storage_links WHERE is_primary=1").first()).id, changed ? 22 : 21);
+  }
+});
+
+test("restoring multiple link deletions together with their parent preserves the original primary", async t => {
+  const { db, api, owner, list, restore } = await recoveryFixture(t);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(7,?,'anime','Seven',1)").bind(owner).run();
+  for (const id of [21, 22, 23]) {
+    await db.prepare("INSERT INTO media_storage_links(id,user_key,media_id,provider,path,is_primary,created_at,updated_at) VALUES(?,?,7,'baidu',?,?,1,1)")
+      .bind(id, owner, "/path-" + id, Number(id === 21)).run();
+  }
+  const primary = () => db.prepare("SELECT id FROM media_storage_links WHERE media_id=7 AND is_primary=1").first("id");
+  for (let i = 0; i < 2; i++) {
+    const id = await primary();
+    assert.equal((await api("/api/media/storage?mediaId=7&id=" + id, "DELETE")).status, 200);
+  }
+  assert.equal((await api("/api/media?id=7", "DELETE")).status, 200);
+  const ids = (await list()).map(item => item.id);
+  assert.equal(ids.length, 3);
+  assert.equal((await restore(ids.reverse())).status, 200);
+  assert.equal(await primary(), 21);
+  assert.deepEqual((await db.prepare("SELECT id FROM media_storage_links WHERE media_id=7 AND updated_at>1 ORDER BY id").all()).results,
+    [{ id: 21 }, { id: 22 }, { id: 23 }]);
+});
+
+test("single-field device and storage writes require current versions, including primary changes and replay", async t => {
+  const fixture = await isolatedWorker(t);
+  const web = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  const { device } = (await agent("devices", "POST", { name: "Original", review: "Local", category: "audio" })).body;
+  assert.equal(device.updatedAtMs, Date.parse(device.updatedAt));
+  const id = device.id, expectedUpdatedAt = device.updatedAtMs;
+  const writers = [
+    body => agent("devices", "PATCH", body),
+    body => web("/api/devices", "POST", body),
+  ];
+  for (const write of writers) assert.equal((await write({ id, name: "No version" })).status, 409);
+  const race = await Promise.all(writers.map((write, index) => write({ id, expectedUpdatedAt, name: "Edit-" + index })));
+  assert.deepEqual(race.map(result => result.status).sort(), [200, 409]);
+  for (const write of writers) assert.equal((await write({ id, expectedUpdatedAt, name: "Stale" })).status, 409);
+  const current = (await agent("devices?id=" + id)).body.device;
+  assert.ok(current.updatedAtMs > expectedUpdatedAt);
+  assert.equal(current.review, "Local");
+  assert.match(current.name, /^Edit-/);
+
+  const mediaId = (await agent("media", "POST", { title: "Links" })).body.subject.id;
+  const links = [];
+  for (const path of ["/primary", "/spare"]) {
+    links.push((await agent("storage", "POST", { mediaId, provider: "mega", path })).body.storageLink);
+  }
+  const [primary, spare] = links;
+  const modify = { id: spare.id, mediaId, isPrimary: true };
+  assert.equal((await web("/api/media/storage", "PATCH", modify)).status, 409);
+  assert.equal((await agent("storage", "PATCH", modify)).status, 409);
+  const raceLinks = await Promise.all(["A", "B"].map(label =>
+    agent("storage", "PATCH", { ...modify, label, expectedUpdatedAt: spare.updatedAt })));
+  assert.deepEqual(raceLinks.map(result => result.status).sort(), [200, 409]);
+  const stale = { mediaId, id: primary.id, isPrimary: true, expectedUpdatedAt: primary.updatedAt };
+  for (let n = 0; n < 2; n++) {
+    const rejected = await agent("storage", "PATCH", stale, "stale-primary");
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.body.code, "storage_conflict");
+  }
+  assert.equal((await web("/api/media/storage", "PATCH", stale)).status, 409);
+  const latest = (await agent("storage?mediaId=" + mediaId)).body.storageLinks;
+  assert.deepEqual(latest.map(row => [row.id, row.isPrimary]), [[spare.id, true], [primary.id, false]]);
+  assert.ok(latest[0].updatedAt > spare.updatedAt);
+  assert.ok(latest[1].updatedAt > primary.updatedAt);
+  const result = await web("/api/media/storage", "PATCH", { ...stale, expectedUpdatedAt: latest[1].updatedAt });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.storageLinks.map(row => row.isPrimary), [true, false]);
 });

@@ -1,5 +1,7 @@
 "use client";
 
+import { useDialogBehavior } from "../use-dialog-behavior";
+
 import { ActionButton, DialogActions, DialogHeading } from "../ui";
 import { useEffect, useRef, useState } from "react";
 import { checkTagAliasChange } from "../../../lib/client/media";
@@ -32,6 +34,7 @@ export function TagManagerModal({
   } | null>(null);
   const [tagError, setTagError] = useState("");
   const [checking, setChecking] = useState(false);
+  const { dialogRef, requestClose } = useDialogBehavior({ close, busy: checking });
   const tagRequest = useRef<AbortController | null>(null);
   useEffect(() => () => tagRequest.current?.abort(), []);
   const visibleEntries = entries.filter(
@@ -102,10 +105,12 @@ export function TagManagerModal({
     <div
       className="overlay"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card tag-manager-modal"
         role="dialog"
         aria-modal="true"
@@ -115,7 +120,7 @@ export function TagManagerModal({
           eyebrow="收藏库"
           title="全部标签"
           id="tag-manager-title"
-          onClose={close}
+          onClose={requestClose}
           closeLabel="关闭"
         />
         <div className="tag-manager-toolbar">
@@ -231,7 +236,11 @@ export function TagManagerModal({
                           onChange={(event) => setDraftName(event.target.value)}
                           onKeyDown={(event) => {
                             if (event.key === "Enter") void checkChange(entry, draftName.trim());
-                            if (event.key === "Escape") setEditing(null);
+                            if (event.key === "Escape") {
+                              event.preventDefault();
+                              setEditing(null);
+                              dialogRef.current?.focus({ preventScroll: true });
+                            }
                           }}
                           autoFocus
                           aria-label={`重命名${entry.label}`}
@@ -279,7 +288,7 @@ export function TagManagerModal({
           </div>
         )}
         <DialogActions>
-          <ActionButton onClick={close}>完成</ActionButton>
+          <ActionButton onClick={requestClose}>完成</ActionButton>
         </DialogActions>
       </section>
     </div>

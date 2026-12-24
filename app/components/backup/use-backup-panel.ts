@@ -473,6 +473,21 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     );
   }
 
+  async function restoreDeletions(ids: number[]) {
+    if (operation.current || !ids.length) return;
+    const proof = await requestProof(`恢复选中的 ${ids.length} 条删除记录`);
+    if (!proof || !mounted.current) return;
+    await runOperation("正在恢复删除记录…", async (signal) => {
+      await requestBackup("/api/deletions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...proof, ids, confirmed: true }),
+        signal,
+      });
+      window.location.reload();
+    });
+  }
+
   const visibleBackups = showAll ? backups : backups.slice(0, 5);
   const beforeRestore = backups.find((backup) => backup.id === preRestoreBackupId);
 
@@ -521,6 +536,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
       restoreArchive,
       beforeRestore,
     },
+    recent: { busy, restoreDeletions, message, isError },
     transfer: {
       jsonInput,
       settings,

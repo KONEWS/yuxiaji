@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { DetailReader } from "./detail-reader";
 import { ActionButton } from "../ui";
 import { Rating } from "../common";
 import { GalleryImagesField } from "./media-fields";
@@ -12,6 +14,7 @@ import { DetailNotes } from "./detail-notes";
 import { SourceBindings } from "./source-bindings";
 
 export function DetailDrawer(props: DetailDrawerProps) {
+  const [editing, setEditing] = useState(Boolean(props.embedded));
   const {
     onStorageChange,
     galleryCheck,
@@ -28,6 +31,7 @@ export function DetailDrawer(props: DetailDrawerProps) {
     setImageActivity,
     setStorageActivity,
     busy,
+    dirty,
     unfinished,
     blockWrite,
     dialogRef,
@@ -50,7 +54,7 @@ export function DetailDrawer(props: DetailDrawerProps) {
       uploading={imageUploading}
       uploadImage={uploadImage}
       onChange={setGalleryImages}
-      onActivity={embedded ? setImageActivity : undefined}
+      onActivity={setImageActivity}
     />
   );
   // Storage changes do not advance the work revision. Initialize the links
@@ -110,8 +114,22 @@ export function DetailDrawer(props: DetailDrawerProps) {
           </header>
         ) : (
           <header>
-            <h2 id="detail-title">{isVisual ? "编辑画廊作品" : "收藏详情"}</h2>
-            <button onClick={requestClose} disabled={saving || imageUploading} aria-label="关闭详情">
+            <h2 id="detail-title">{editing ? (isVisual ? "编辑画廊作品" : "编辑收藏") : "收藏详情"}</h2>
+            {editing ? (
+              dirty && <span className="detail-dirty" role="status">未保存</span>
+            ) : (
+              <button type="button" className="detail-edit" onClick={() => {
+                setEditing(true);
+                dialogRef.current?.scrollTo({ top: 0, behavior: "instant" });
+                dialogRef.current?.focus({ preventScroll: true });
+              }}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <path strokeLinejoin="round" d="M15 5l4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z" />
+                </svg>
+                编辑
+              </button>
+            )}
+            <button type="button" onClick={requestClose} disabled={busy} aria-label="关闭详情">
               ×
             </button>
           </header>
@@ -132,54 +150,57 @@ export function DetailDrawer(props: DetailDrawerProps) {
             )}
           </p>
         )}
-        <fieldset
-          className={embedded ? "photo-edit-content editor-fields" : "detail-content editor-fields"}
-          data-media-type={mediaType}
-          disabled={saving}
-        >
-          <DetailSummary {...summary} />
-          <section className="detail-form">
-            <DetailIdentityFields {...identity} />
-            <DetailTypeFields {...metadata} />
-            <DetailNotes {...notes} imageField={imageField} />
-          </section>
-          <SourceBindings {...sources} />
-          {embedded && !isVisual && (
-            <Rating score={draft.score} onRate={(score) => setDraft({ ...draft, score })} />
-          )}
-          {embedded && isVisual && (
-            <details className="photo-manage">
-              <summary>管理图片 · {galleryImages.length} 张</summary>
-              <fieldset className="photo-write-controls" disabled={verifyBeforeWrite || busy}>
-                {imageField}
-              </fieldset>
-            </details>
-          )}
-          {embedded ? (
-            <fieldset className="photo-write-controls" disabled={verifyBeforeWrite || busy}>
-              {storageField}
-            </fieldset>
-          ) : (
-            storageField
-          )}
-          <footer>
-            <ActionButton
-              variant="danger"
-              onClick={() => {
-                if (window.confirm(`确定移除《${draft.title}》吗？`)) remove(draft.id);
-              }}
-              disabled={blockWrite}
-            >
-              移除条目
-            </ActionButton>
-            {!embedded && (
-              <>
-                {errorNotice}
-                {saveButton}
-              </>
+        {!editing ? <DetailReader data={summary} /> : (
+          <fieldset
+            className={embedded ? "photo-edit-content editor-fields" : "detail-content editor-fields"}
+            data-media-type={mediaType}
+            disabled={saving}
+          >
+            <DetailSummary {...summary} />
+            <section className="detail-form">
+              <DetailIdentityFields {...identity} />
+              <DetailTypeFields {...metadata} />
+              <DetailNotes {...notes} imageField={imageField} />
+            </section>
+            <SourceBindings {...sources} />
+            {embedded && !isVisual && (
+              <Rating score={draft.score} onRate={(score) => setDraft({ ...draft, score })} />
             )}
-          </footer>
-        </fieldset>
+            {embedded && isVisual && (
+              <details className="photo-manage">
+                <summary>管理图片 · {galleryImages.length} 张</summary>
+                <fieldset className="photo-write-controls" disabled={verifyBeforeWrite || busy}>
+                  {imageField}
+                </fieldset>
+              </details>
+            )}
+            {embedded ? (
+              <fieldset className="photo-write-controls" disabled={verifyBeforeWrite || busy}>
+                {storageField}
+              </fieldset>
+            ) : (
+              storageField
+            )}
+            <footer>
+              <ActionButton
+                variant="danger"
+                onClick={() => {
+                  const message = dirty ? "未保存的修改会丢失。" : "";
+                  if (window.confirm(`${message}确定移除《${draft.title}》吗？`)) remove(draft.id);
+                }}
+                disabled={blockWrite}
+              >
+                移除条目
+              </ActionButton>
+              {!embedded && (
+                <>
+                  {errorNotice}
+                  {saveButton}
+                </>
+              )}
+            </footer>
+          </fieldset>
+        )}
       </aside>
     </div>
   );

@@ -4,10 +4,11 @@ import { useBackupPanel, type BackupPanelProps } from "./backup/use-backup-panel
 import { ArchiveSettingsForm } from "./backup/archive-settings";
 import { BackupHistory } from "./backup/backup-history";
 import { RestoreReview } from "./backup/restore-review";
+import { RecentDeletions } from "./backup/recent-deletions";
 import { CollectionTransfer } from "./backup/collection-transfer";
 
 export function BackupPanel(props: BackupPanelProps) {
-  const { titleId, settings, archivesLoaded, archiveSettings, history, recovery, transfer } =
+  const { titleId, settings, archivesLoaded, archiveSettings, history, recovery, recent, transfer } =
     useBackupPanel(props);
   return (
     <section className="security-card integration-card backup-panel" aria-labelledby={titleId}>
@@ -29,6 +30,7 @@ export function BackupPanel(props: BackupPanelProps) {
       <ArchiveSettingsForm {...archiveSettings} />
       <BackupHistory {...history} />
       <RestoreReview {...recovery} />
+      <RecentDeletions {...recent} />
       <CollectionTransfer {...transfer} />
     </section>
   );

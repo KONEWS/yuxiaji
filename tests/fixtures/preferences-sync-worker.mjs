@@ -1,3 +1,5 @@
+import { POST as agentSync } from "../../app/api/agent/sync/route.ts";
+import { POST as publicSync } from "../../app/api/bangumi/sync/route.ts";
 import * as state from "../../app/api/state/route.ts";
 import * as sync from "../../app/api/bangumi/account/sync/route.ts";
 import { createSession } from "../../app/lib/admin-auth.ts";
@@ -6,9 +8,19 @@ import { encryptBangumiToken } from "../../app/lib/bangumi-account.ts";
 // This nonpersistent test entrypoint never calls the real Bangumi API.
 let collections = [];
 let writes = [];
+let reads = [];
+let beforeReply;
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(input);
   if (url.origin !== "https://api.bgm.tv") throw new Error("External network disabled in test fixture");
+  if (!init.method || init.method === "GET") {
+    reads.push({ path: url.pathname, bound: new Headers(init.headers).get("authorization") === "Bearer isolated-fixture-token" });
+    const subject = /^\/v0\/subjects\/(\d+)$/.exec(url.pathname);
+    if (subject) {
+      if (beforeReply) await beforeReply();
+      return Response.json(collections.find(item => item.subject_id === Number(subject[1]))?.subject || {});
+    }
+  }
   if (url.pathname === "/v0/users/fixture/collections" && (!init.method || init.method === "GET")) {
     const offset = Number(url.searchParams.get("offset"));
     const limit = Number(url.searchParams.get("limit"));
@@ -49,8 +61,18 @@ const preferencesSyncWorker = {
     if (path === "/__test/upstream") {
       collections = await request.json();
       writes = [];
+      reads = [];
+      beforeReply = undefined;
       return Response.json({ ok: true });
     }
+    if (path === "/__test/reads") return Response.json(reads);
+    if (path === "/__test/change") {
+      const { statement } = await request.json();
+      beforeReply = () => env.DB.prepare(statement).run();
+      return Response.json({ ok: true });
+    }
+    if (path === "/api/bangumi/sync") return publicSync(request);
+    if (path === "/api/agent/sync") return agentSync(request);
     if (path === "/__test/writes") return Response.json(writes);
     if (path === "/api/state") return state[request.method]?.(request) ?? new Response("Method not allowed", { status: 405 });
     if (path === "/api/bangumi/account/sync") return sync[request.method]?.(request) ?? new Response("Method not allowed", { status: 405 });

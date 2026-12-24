@@ -73,6 +73,11 @@ function DeviceSubCategoryModal({ value, categoryLabels, initialCategory, close,
   const [name, setName] = useState("");
   const [categoryName, setCategoryName] = useState("");
   const [addingCategory, setAddingCategory] = useState(false);
+  const { dialogRef, requestClose } = useDialogBehavior({
+    close,
+    dirty: Boolean(name.trim() || categoryName.trim()) || JSON.stringify(value) !== JSON.stringify(draft)
+      || JSON.stringify(categoryLabels) !== JSON.stringify(draftLabels),
+  });
   const dragIndex = useRef<number | null>(null);
   const add = () => {
     const next = name.trim();
@@ -113,19 +118,20 @@ function DeviceSubCategoryModal({ value, categoryLabels, initialCategory, close,
       return { ...current, [activeCategory]: names };
     });
   };
-  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}><section className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby="subcategory-title">
-    <DialogHeading eyebrow="藏品库" title="管理设备分类" id="subcategory-title" onClose={close} closeLabel="关闭" />
-    <nav className="subcategory-tabs" aria-label="选择设备大类">{Object.entries(draftLabels).filter(([, label]) => label.trim()).map(([id, label]) => <button key={id} className={activeCategory === id ? "active" : ""} onClick={() => setActiveCategory(id)}>{label}</button>)}{addingCategory ? <span className="category-add-inline"><input id="device-category-name" autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addCategory(); if (event.key === "Escape") { setCategoryName(""); setAddingCategory(false); } }} maxLength={30} placeholder="大类名称" aria-label="新设备大类名称" /><button type="button" onClick={addCategory} aria-label="确认添加设备大类" title="确认">✔</button></span> : <button type="button" className="category-add-tab" onClick={() => setAddingCategory(true)} aria-label="添加设备大类">＋</button>}</nav>
+  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}><section ref={dialogRef} tabIndex={-1} className="modal-card subcategory-modal" role="dialog" aria-modal="true" aria-labelledby="subcategory-title">
+    <DialogHeading eyebrow="藏品库" title="管理设备分类" id="subcategory-title" onClose={requestClose} closeLabel="关闭" />
+    <nav className="subcategory-tabs" aria-label="选择设备大类">{Object.entries(draftLabels).filter(([, label]) => label.trim()).map(([id, label]) => <button key={id} className={activeCategory === id ? "active" : ""} onClick={() => setActiveCategory(id)}>{label}</button>)}{addingCategory ? <span className="category-add-inline"><input id="device-category-name" autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addCategory(); if (event.key === "Escape") { event.preventDefault(); setCategoryName(""); setAddingCategory(false); dialogRef.current?.focus({ preventScroll: true }); } }} maxLength={30} placeholder="大类名称" aria-label="新设备大类名称" /><button type="button" onClick={addCategory} aria-label="确认添加设备大类" title="确认">✔</button></span> : <button type="button" className="category-add-tab" onClick={() => setAddingCategory(true)} aria-label="添加设备大类">＋</button>}</nav>
     <div className="category-name-editor"><label>当前大类名称<input value={draftLabels[activeCategory] || ""} onChange={(event) => setDraftLabels((labels) => ({ ...labels, [activeCategory]: event.target.value }))} maxLength={30} /></label><button type="button" className="manager-delete-button category-delete-button" onClick={removeCategory} aria-label="删除当前设备大类" title="删除当前大类">×</button></div>
     <div className="subcategory-sort-list">{(draft[activeCategory] || []).length ? (draft[activeCategory] || []).map((subCategory, index) => <div key={subCategory} draggable onDragStart={() => { dragIndex.current = index; }} onDragEnd={() => { dragIndex.current = null; }} onDragOver={(event) => event.preventDefault()} onDrop={() => move(index)}><span aria-hidden="true">☰</span><b>{subCategory}</b><small>拖动排序</small><ActionButton type="button" className="manager-delete-button" onClick={() => setDraft((current) => ({ ...current, [activeCategory]: (current[activeCategory] || []).filter((item) => item !== subCategory) }))} aria-label={`删除子类${subCategory}`} title="删除子类">×</ActionButton></div>) : <p className="manager-empty">当前大类还没有子类</p>}</div>
     <div className="subcategory-add"><input value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") add(); }} placeholder="新子类名称" /><button onClick={add}>＋ 添加</button></div>
-    <DialogActions><ActionButton onClick={close}>取消</ActionButton><ActionButton variant="primary" onClick={() => save(draft, draftLabels)}>保存修改</ActionButton></DialogActions>
+    <DialogActions><ActionButton onClick={requestClose}>取消</ActionButton><ActionButton variant="primary" onClick={() => save(draft, draftLabels)}>保存修改</ActionButton></DialogActions>
   </section></div>;
 }
 
 function ReceiptModal({ device, close }: { device: Device; close: () => void }) {
-  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}><section className="modal-card receipt-modal" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
-    <DialogHeading eyebrow="购买凭证" title={device.name} id="receipt-title" onClose={close} closeLabel="关闭" />
+  const { dialogRef, requestClose } = useDialogBehavior({ close });
+  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}><section ref={dialogRef} tabIndex={-1} className="modal-card receipt-modal" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+    <DialogHeading eyebrow="购买凭证" title={device.name} id="receipt-title" onClose={requestClose} closeLabel="关闭" />
     <img className="receipt-image" src={device.receiptImage} alt={`${device.name}购买凭证`} referrerPolicy="no-referrer" />
     <p className="receipt-meta">{device.price != null ? `入手价 ¥${device.price.toLocaleString("zh-CN")}` : "入手价未记录"}{device.purchaseDate ? ` · ${device.purchaseDate} 入手` : ""}{device.tags.length ? ` · ${device.tags.join(" / ")}` : ""}</p>
   </section></div>;

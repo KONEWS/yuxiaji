@@ -54,6 +54,9 @@ export async function readResponse(response: Response, writing = false): Promise
       );
     }
     const operationMessages: Record<string, string> = {
+      media_conflict: "收藏版本已变更，请先重新读取并核对差异，确认新修改后使用新幂等键。",
+      device_conflict: "藏品版本已变更，请重新读取并核对 updatedAtMs，确认新修改后使用新幂等键。",
+      storage_conflict: "存储关联版本已变更，请重新读取并核对 updatedAt，确认新修改后使用新幂等键。",
       idempotency_conflict: "此幂等键已用于不同内容；新操作必须使用新键。",
       operation_pending: "相同操作仍在处理中，5 秒后使用原请求与原幂等键重试。",
       operation_retry_later: "暂时无法处理，5 秒后使用原请求与原幂等键重试。",

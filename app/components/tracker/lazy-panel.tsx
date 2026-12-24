@@ -3,11 +3,14 @@
 import { Component, createContext, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { useDialogBehavior } from "./use-dialog-behavior";
 
-function PanelNotice({ failed = false, close }: { failed?: boolean; close: () => void }) {
+export function PanelNotice({ failed = false, close, message, retry }: {
+  failed?: boolean; close: () => void; message?: string; retry?: () => void;
+}) {
   const { dialogRef } = useDialogBehavior({ close });
   return <div className="overlay" onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
-    <section ref={dialogRef} tabIndex={-1} className="modal-card panel-notice" role="dialog" aria-modal="true" aria-label={failed ? "窗口加载失败" : "正在打开窗口"}>
-      <p role={failed ? "alert" : "status"}>{failed ? "窗口加载失败，请检查网络后刷新页面重试。" : "正在打开…"}</p>
+    <section ref={dialogRef} tabIndex={-1} className="modal-card panel-notice" role="dialog" aria-modal="true" aria-label={message ? "收藏详情" : failed ? "窗口加载失败" : "正在打开窗口"}>
+      <p role={failed ? "alert" : "status"}>{message ?? (failed ? "窗口加载失败，请检查网络后刷新页面重试。" : "正在打开…")}</p>
+      {failed && retry && <button type="button" className="quiet-button" onClick={retry}>重试读取</button>}
       <button className="quiet-button" onClick={close}>关闭</button>
     </section>
   </div>;

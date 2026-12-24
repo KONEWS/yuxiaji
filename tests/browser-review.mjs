@@ -1,4 +1,4 @@
-// Local only. Give each test a new browser profile, D1, R2 and simulated session.
+// Local and CI. Give each test a new browser profile, D1, R2 and simulated session.
 import assert from "node:assert/strict";
 import { createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -60,8 +60,8 @@ async function fixture(t, width, count) {
   const page = await context.newPage();
   page.setDefaultTimeout(12000);
   page.on("pageerror", error => errors.push(error.message));
-  page.on("dialog", dialog => dialog.accept());
   const control = {};
+  page.on("dialog", dialog => control.dialog ? control.dialog(dialog) : dialog.accept());
   const writes = [];
   const requests = [];
   await context.route("**/*", async route => {
@@ -100,7 +100,7 @@ async function fixture(t, width, count) {
     const output = process.env.REVIEW_SHOTS;
     if (!output) return;
     mkdirSync(output, { recursive: true });
-    await page.screenshot({ path: join(output, name + "-" + width + ".png"), animations: "disabled" });
+    await page.screenshot({ path: join(output, name + "-" + page.viewportSize().width + ".png"), animations: "disabled" });
   };
   return { db, worker, page, writes, requests, control, shot };
 }
@@ -153,22 +153,43 @@ screens("autofilled search keeps its rounded shell and cache help has breathing 
 });
 
 test("summary and library tabs fit narrow screens and the calendar breakpoint", { timeout: 60000 }, async t => {
-  const { page } = await fixture(t, 1440, 4);
+  const { page, shot } = await fixture(t, 1440, 4);
   await openLibrary(page);
-  for (const width of [320, 390, 680, 681, 900, 901, 1024, 1440]) {
+  // Exercise both directions without pausing for unrelated animations.
+  const check = async width => {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const fits = await page.locator(".unified-library-tabs").evaluate(tabs => {
       const summary = document.querySelector(".collection-summary");
       const box = tabs.getBoundingClientRect();
       const buttons = Array.from(tabs.querySelectorAll("button"));
-      return document.documentElement.scrollWidth <= innerWidth && parseFloat(getComputedStyle(summary).paddingTop) >= 12
+      const nav = document.querySelector(".mobile-view-tabs");
+      return document.documentElement.scrollWidth <= innerWidth && nav.scrollWidth <= nav.clientWidth
+        && parseFloat(getComputedStyle(summary).paddingTop) >= 12
         && buttons.length === 6 && buttons.every(button => {
           const r = button.getBoundingClientRect();
           return r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom && r.top >= box.top;
         });
     });
     assert.ok(fits, "Overflow or clipped shortcuts at " + width + "px");
+    if (width === 901) {
+      assert.ok(await page.evaluate(() =>
+        document.querySelector(".library-panel").getBoundingClientRect().right <=
+        document.querySelector(".schedule-panel").getBoundingClientRect().left
+      ), "calendar must occupy the right column at 901px");
+    }
+  };
+  for (const width of [320, 390, 680, 681, 900, 901, 1024, 1440]) await check(width);
+  for (const reducedMotion of ["reduce", "no-preference"]) {
+    await page.emulateMedia({ reducedMotion });
+    for (let round = 0; round < 4; round++) {
+      for (const width of [1440, 320, 900, 901, 900, 320]) await check(width);
+    }
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const width of [320, 901]) {
+    await check(width);
+    await shot("resize");
   }
 });
 
@@ -456,11 +477,20 @@ screens("archive review reflects provider IDs and saved links without exporting 
   const toggle = page.locator(".detail-storage-links .detail-source-links-toggle");
   const link = page.locator(".detail-storage-links article");
   await row.click();
+  await action(page.locator(".detail-drawer"), "编辑").click();
   await toggle.click();
   await page.locator(".detail-storage-add").click();
   await page.getByLabel("网盘路径").fill("/fixtures/archive");
   await action(page.locator(".detail-storage-editor"), "保存").click();
   await link.waitFor();
+  await action(link, "编辑").click();
+  await page.getByLabel("网盘路径").fill("/fixtures/archive-check");
+  const [update] = await Promise.all([
+    page.waitForRequest(req => req.method() === "PATCH" && new URL(req.url()).pathname === "/api/media/storage"),
+    action(page.locator(".detail-storage-editor"), "保存").click(),
+  ]);
+  assert.ok(update.postDataJSON().expectedUpdatedAt > 0);
+  await link.getByText(/archive-check/).waitFor();
   await page.getByLabel("关闭详情").click();
   await page.locator("#detail-title").waitFor({ state: "hidden" });
   assert.match(await noLinks.innerText(), /3$/);
@@ -472,6 +502,7 @@ screens("archive review reflects provider IDs and saved links without exporting 
   assert.ok(exported.find(item => item.id === 4).flags.includes("仅关联或未验证"));
   assert.ok(!JSON.stringify(exported).includes("/fixtures"));
   await row.click();
+  await action(page.locator(".detail-drawer"), "编辑").click();
   await toggle.click();
   await link.getByText("删除", { exact: true }).click();
   await link.waitFor({ state: "hidden" });
@@ -508,6 +539,7 @@ screens("reload and Forward select the right work and Back aborts delayed reads"
   try {
     await page.goForward();
     await started.promise;
+    await page.getByText("正在读取收藏详情…", { exact: true }).waitFor();
     await page.goBack();
   } finally { release.resolve(); }
   await page.waitForLoadState("networkidle");
@@ -521,6 +553,7 @@ screens("changing a rating on the second page keeps that page after reordering",
   await pager.getByText(/第 2\/2 页/).waitFor();
   await page.locator(".anime-card").first().getByRole("button", { name: /详情/ }).first().click();
   const detail = page.getByRole("dialog").filter({ has: page.locator("#detail-title") });
+  await action(detail, "编辑").click();
   await detail.locator('.rating-stars button[aria-label^="10分"]').click();
   await action(detail, "保存修改").click();
   await detail.waitFor({ state: "hidden" });
@@ -739,6 +772,9 @@ for (const failure of ["unknown write", "lost receipt"]) {
 screens("the gallery editor repairs an overlong legacy cover without changing private fields", async ({ page, db, worker, writes, shot }) => {
   const old = "https://fixture.invalid/" + "x".repeat(512);
   await db.prepare("UPDATE user_subjects SET type='visual',thumbnail=? WHERE id=1").bind(old).run();
+  await db.prepare(
+    "INSERT INTO media_storage_links(user_key,media_id,provider,path,is_primary,created_at,updated_at) VALUES(?,1,'baidu','/fixtures/art',1,1,1)"
+  ).bind(owner).run();
   const fresh = "/api/media-assets?v=000123";
   await seedGalleryPair(worker);
   const read = () => db.prepare("SELECT id,note,score,global_score,tags,thumbnail FROM user_subjects WHERE id=1").first();
@@ -752,6 +788,10 @@ screens("the gallery editor repairs an overlong legacy cover without changing pr
   await details.waitFor();
   await shot("broken-cover");
   await details.click();
+  const info = page.locator(".photo-details");
+  await info.getByText("百度网盘 · 已关联", { exact: true }).click();
+  await info.getByText("/fixtures/art").waitFor();
+  assert.equal(await info.locator("input,textarea,[role=radio]").count(), 0);
   await action(page, "编辑作品").click();
   const edit = page.locator(".photo-edit-dialog");
   await edit.locator(".photo-manage summary").click();
@@ -902,6 +942,7 @@ screens("metadata refresh respects field preferences and keeps media ids and not
     }
     if (path !== "/api/bangumi/sync" || method !== "POST") return;
     count++;
+    await db.prepare("UPDATE user_subjects SET global_score=7.3, note='同步中添加的备注' WHERE id=1").run();
     await route.fulfill({ json: {
       updates: [{ mediaId: 1, title: "远端标题", globalScore: 7.3, overview: "替换简介" }],
       synced: 1,
@@ -930,14 +971,9 @@ screens("metadata refresh respects field preferences and keeps media ids and not
   await sync.locator(".sync-dialog-action").click();
   await page.getByText("Bangumi 已刷新 1 部", { exact: true }).waitFor();
   assert.equal(count, 1);
-  const first = writes.find(write => write.body?.id === 1);
-  assert.ok(first?.body.expectedRevision);
-  assert.equal(first.status, 200);
-  assert.equal(first.body.title, undefined);
-  assert.equal(first.body.note, undefined);
-  assert.equal(first.body.metadata?.overview, undefined);
+  assert.equal(writes.length, 0, "a server refresh must never trigger stale client writes");
   const row = await db.prepare("SELECT title, note, global_score FROM user_subjects WHERE id = 1").first();
-  assert.deepEqual(row, { title: "晴空列车", note: "模拟备注 1", global_score: 7.3 });
+  assert.deepEqual(row, { title: "晴空列车", note: "同步中添加的备注", global_score: 7.3 });
 });
 
 screens("integration credentials stay in their own form and account requests", async ({ db, page, control, requests, writes, shot }) => {
@@ -1014,4 +1050,333 @@ screens("integration credentials stay in their own form and account requests", a
   assert.deepEqual(calls, ["account", "schedule"]);
   assert.equal(requests.some(r => r.path === "/api/bangumi/account/sync"), false);
   assert.equal(writes.length, 0);
+});
+
+screens("calendar and collection dialogs trap Tab, handle Escape and return focus", async ({ page, shot, writes }) => {
+  await openLibrary(page);
+  const mobile = page.viewportSize().width <= 680;
+  for (const [trigger, selector] of [
+    [mobile ? page.locator(".mobile-nav button").filter({ hasText: "日历" }) : page.locator(".schedule-title button"), ".calendar-modal"],
+    [page.locator(".new-collection:visible").first(), ".collection-modal"],
+    [page.locator(".collection-menu-button:visible").first(), ".collection-manager-modal"],
+    [page.locator(".tag-manage-trigger:visible").first(), ".tag-manager-modal"],
+  ]) {
+    await trigger.focus();
+    await trigger.press("Enter");
+    const dialog = page.locator(selector);
+    await dialog.waitFor();
+    await page.waitForFunction(css => document.activeElement === document.querySelector(css), selector);
+    const edge = () => dialog.evaluate(el => {
+      const items = [...el.querySelectorAll("button,input,textarea,select,a[href],[tabindex]")]
+        .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length > 0
+          && !node.closest("[inert],[hidden]") && getComputedStyle(node).visibility !== "hidden");
+      return { first: items[0] === document.activeElement, last: items.at(-1) === document.activeElement };
+    });
+    await page.keyboard.press("Shift+Tab");
+    assert.ok((await edge()).last, selector);
+    await page.keyboard.press("Tab");
+    assert.ok((await edge()).first, selector);
+    if (selector === ".calendar-modal") await shot("calendar-keyboard");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(el => document.activeElement === el, await trigger.elementHandle());
+  }
+  assert.deepEqual(writes, []);
+});
+
+screens("a slow detail is dismissible immediately and a failed read can retry without adding history", async ({ page, control, writes, shot }) => {
+  await openLibrary(page);
+  const release = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  let attempt = 0;
+  control.before = async ({ path, method, url, route }) => {
+    if (path !== "/api/media" || method !== "GET" || !url.searchParams.has("id")) return;
+    attempt++;
+    if (attempt === 1) {
+      requested.resolve();
+      await release.promise;
+    } else if (attempt === 2) {
+      await route.fulfill({ status: 503, json: { error: "暂时无法读取" } });
+      return true;
+    }
+  };
+  const open = () => page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const pending = page.locator(".panel-notice");
+  await open();
+  try {
+    await requested.promise;
+    await pending.getByText("正在读取收藏详情…", { exact: true }).waitFor();
+    assert.equal(await page.locator(".detail-form").count(), 0);
+    await shot("detail-pending");
+    await page.keyboard.press("Escape");
+    await pending.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => history.state?.libraryDetail), undefined);
+  } finally { release.resolve(); }
+  await open();
+  await pending.getByRole("alert").waitFor();
+  const length = await page.evaluate(() => history.length);
+  await action(pending, "重试读取").click();
+  await page.locator("#detail-title").waitFor();
+  assert.equal(attempt, 3);
+  assert.equal(await page.evaluate(() => history.length), length);
+  await page.goBack();
+  await page.locator("#detail-title").waitFor({ state: "hidden" });
+  assert.deepEqual(writes, []);
+});
+
+screens("batch removal can preview and recover original numbers only after proof", async ({ db, page, requests, shot }) => {
+  const password = randomUUID(), salt = randomBytes(16);
+  const hash = pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url");
+  await db.prepare("UPDATE admin_account SET password_hash=? WHERE id=1")
+    .bind(["pbkdf2-sha256", 100000, salt.toString("base64url"), hash].join("$")).run();
+  const read = async () => (await db.prepare("SELECT id,title,note,score,tags FROM user_subjects ORDER BY id").all()).results;
+  const before = await read();
+  await openLibrary(page);
+  await selectAll(page);
+  await page.locator(".batch-delete-button:visible").first().click();
+  await page.getByText(/已删除 4 项收藏/).first().waitFor();
+  assert.deepEqual(await read(), []);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据备份", { exact: true }).first().click();
+  const recent = page.locator(".recent-deletions");
+  await recent.locator("summary").click();
+  await recent.getByText("模拟备注 1", { exact: true }).waitFor();
+  assert.equal(await recent.getByRole("checkbox").count(), 4);
+  assert.equal(requests.filter(r => r.path === "/api/deletions" && r.method === "POST").length, 0);
+  await action(recent, "全选本页").click();
+  const restore = action(recent, "恢复选中（4）");
+  await recent.evaluate(element => element.scrollIntoView({ block: "center" }));
+  await shot("recent-deletions");
+  await restore.click();
+  const prompt = page.locator(".sensitive-dialog");
+  await prompt.waitFor();
+  await page.keyboard.press("Escape");
+  await prompt.waitFor({ state: "hidden" });
+  assert.deepEqual(await read(), []);
+  await restore.click();
+  await prompt.getByLabel("当前密码").fill(password);
+  await Promise.all([page.waitForEvent("load"), action(prompt, "验证并继续").click()]);
+  await page.getByText("冬日来信", { exact: true }).first().waitFor();
+  assert.deepEqual(await read(), before);
+  assert.equal(requests.filter(r => r.path === "/api/deletions" && r.method === "POST").length, 1);
+});
+
+screens("ratings keep one Tab stop per card and selects support keyboard and pointer", async ({ db, page, writes }) => {
+  await db.prepare("UPDATE user_subjects SET score=NULL WHERE id=65").run();
+  await page.goto("/?media=anime&status=all");
+  const groups = page.locator(".anime-card .rating-stars");
+  await groups.nth(59).waitFor({ state: "attached" });
+  assert.equal(await groups.count(), 60);
+  assert.equal(await groups.locator('button[role="radio"]').count(), 600);
+  assert.equal(await groups.locator('button[tabindex="0"]').count(), 60);
+  assert.ok(await groups.evaluateAll(nodes => nodes.every(group =>
+    group.querySelectorAll('button[tabindex="0"]').length === 1 &&
+    group.querySelector('button[tabindex="0"]') ===
+      (group.querySelector('button[aria-checked="true"]') || group.firstElementChild)
+  )));
+  const card = page.locator(".anime-card").filter({ hasText: "作品 65" });
+  // Compact mobile cards omit inline scoring. The editor covers their keyboard path.
+  if (page.viewportSize().width === 390) {
+    assert.equal(await card.getByRole("radio").count(), 0);
+  } else {
+    const first = card.getByRole("radio").first();
+    await first.focus();
+    await page.keyboard.press("ArrowLeft");
+    await card.locator('[role="radio"][aria-checked="true"][aria-label^="10分"]:focus').waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await card.locator('.rating-stars :focus').count(), 0);
+    await page.waitForLoadState("networkidle");
+    assert.equal((await db.prepare("SELECT score FROM user_subjects WHERE id=65").first()).score, 10);
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].body.expectedRevision);
+  }
+  const sort = page.getByRole("combobox", { name: "排序方式" });
+  const original = await sort.innerText();
+  await sort.focus();
+  await page.keyboard.press("ArrowDown");
+  const options = page.getByRole("option");
+  await options.first().waitFor();
+  assert.equal(await options.evaluateAll(nodes => nodes.filter(n => n.tabIndex >= 0).length), 0);
+  await page.keyboard.press("End");
+  assert.equal(await sort.getAttribute("aria-activedescendant"), await options.last().getAttribute("id"));
+  await page.keyboard.press("Escape");
+  assert.equal(await sort.getAttribute("aria-expanded"), "false");
+  assert.equal(await sort.innerText(), original);
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  const next = await options.nth(1).innerText();
+  await page.keyboard.press("Enter");
+  assert.equal(await sort.innerText(), next);
+  await sort.click();
+  await options.first().click();
+  assert.equal(await sort.innerText(), original);
+  await sort.press("Enter");
+  await page.keyboard.press("Tab");
+  assert.equal(await sort.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator(".sort-select :focus").count(), 0);
+}, 65);
+
+screens("detail starts read-only and protects the editor on every exit", async ({ db, page, control, writes, shot }) => {
+  await db.prepare(
+    "UPDATE user_subjects SET source='bangumi',subject_id=42,jp='冬の手紙',collection='四季来信',progress=6,tags=? WHERE id=4"
+  ).bind(JSON.stringify(["日常", "旅行", "冬天"])).run();
+  await db.prepare(
+    "INSERT INTO media_storage_links(user_key,media_id,provider,path,state,is_primary,created_at,updated_at) VALUES(?,4,'baidu','/fixtures/letter','verified',1,1,1)"
+  ).bind(owner).run();
+  control.before = async ({ path, route }) => {
+    if (path !== "/api/subject") return;
+    await route.fulfill({ json: {
+      id: 42, title: "冬日来信", jp: "冬の手紙", summary: "入冬的第一天，停靠在小镇的邮车送来了一封没有署名的信。",
+      date: "2026-01-06", platform: "TV", ratingTotal: 32, score: 8.4, total: 12, tags: ["原创", "日常"],
+    } });
+    return true;
+  };
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const drawer = page.locator(".detail-drawer");
+  const reader = drawer.locator(".detail-reader");
+  await reader.getByText(/入冬的第一天/).waitFor();
+  assert.equal(await drawer.locator("input,textarea,select,[role=combobox],[role=radio]").count(), 0);
+  assert.equal(await reader.getByRole("link", { name: /Bangumi/ }).getAttribute("href"), "https://bgm.tv/subject/42");
+  assert.deepEqual(await reader.locator("dt").allTextContents(), ["来源", "系列", "标签", "进度", "存储"]);
+  for (const text of ["四季来信", "旅行", "6 / 12 集", "百度网盘 · 已验证", "模拟备注 4"]) {
+    assert.ok((await reader.innerText()).includes(text), text);
+  }
+  const storage = reader.locator(".reader-storage summary");
+  const rect = await storage.boundingBox();
+  await shot("detail-read");
+  assert.ok(rect.y + rect.height <= page.viewportSize().height / 2, "primary details must fit the upper half, bottom=" + (rect.y + rect.height));
+  assert.ok(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await storage.click();
+  await reader.getByText("/fixtures/letter", { exact: true }).waitFor();
+  await action(drawer, "编辑").click();
+  const note = drawer.getByLabel("私人备注");
+  await note.waitFor();
+  const confirms = [];
+  control.dialog = async dialog => {
+    confirms.push(dialog.message());
+    await dialog.dismiss();
+  };
+  assert.equal(await drawer.getByText("未保存", { exact: true }).count(), 0);
+  const choice = drawer.getByRole("combobox", { name: "状态", exact: true });
+  await choice.click();
+  await choice.press("End");
+  await drawer.getByRole("option", { name: "抛弃" }).waitFor();
+  await choice.press("Escape");
+  assert.ok(await drawer.isVisible());
+  assert.equal(await choice.innerText(), "进行中");
+  assert.equal(await choice.getAttribute("aria-expanded"), "false");
+  const score = drawer.getByRole("radiogroup");
+  await score.locator('[aria-checked="true"]').focus();
+  await page.keyboard.press("Home");
+  assert.match(await score.locator('[aria-checked="true"]:focus').getAttribute("aria-label"), /^1分/);
+  await page.keyboard.press("End");
+  assert.match(await score.locator('[aria-checked="true"]:focus').getAttribute("aria-label"), /^10分/);
+  await note.fill("保留这份尚未保存的草稿");
+  await drawer.getByText("未保存", { exact: true }).waitFor();
+  await drawer.evaluate(el => el.scrollTop = 0);
+  await shot("detail-edit");
+  const canUnload = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  assert.equal(await canUnload(), false);
+  await page.keyboard.press("Escape");
+  await action(drawer, "关闭详情").click();
+  await page.goBack();
+  await page.waitForFunction(() => history.state?.libraryDetail === 4);
+  assert.equal(confirms.length, 3);
+  assert.ok(confirms.every(message => message.includes("尚未保存")));
+  assert.equal(await note.inputValue(), "保留这份尚未保存的草稿");
+  control.dialog = null;
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await canUnload(), true);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await db.prepare("SELECT note,score FROM user_subjects WHERE id=4").first(), { note: "模拟备注 4", score: 9 });
+});
+
+test("touch options stay within the drawer at both edges of a 320px screen", { timeout: 60000 }, async t => {
+  const { page, writes, shot } = await fixture(t, 390, 4);
+  await page.setViewportSize({ width: 320, height: 760 });
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().tap();
+  const drawer = page.locator(".detail-drawer");
+  await action(drawer, "编辑").tap();
+  const status = drawer.getByRole("combobox", { name: "状态", exact: true });
+  // Locator.tap() may center the target. Use actual touch coordinates so that
+  // the drawer stays where someone stopped scrolling.
+  const tap = async target => {
+    const { x, y, width, height } = await target.boundingBox();
+    await page.touchscreen.tap(x + width / 2, y + height / 2);
+  };
+  for (const [top, label] of [[668, "已完成"], [100, "进行中"]]) {
+    await status.evaluate((el, y) => { el.closest(".detail-drawer").scrollTop += el.getBoundingClientRect().top - y; }, top);
+    const start = await status.boundingBox();
+    assert.ok(Math.abs(start.y - top) < 1);
+    await tap(status);
+    const list = drawer.getByRole("listbox", { name: "状态" });
+    const box = await list.boundingBox();
+    const header = await drawer.locator(":scope > header").boundingBox();
+    assert.ok(box.y >= header.y + header.height && box.y + box.height <= page.viewportSize().height);
+    assert.ok(top === 668 ? box.y + box.height <= start.y : box.y >= start.y + start.height);
+    if (top === 668) await shot("detail-select");
+    await tap(list.getByRole("option", { name: label }));
+    await list.waitFor({ state: "hidden" });
+    assert.equal(await status.innerText(), label);
+    assert.equal(await status.getAttribute("aria-expanded"), "false");
+  }
+  await action(drawer, "关闭详情").tap();
+  await drawer.waitFor({ state: "hidden" });
+  assert.deepEqual(writes, []);
+});
+
+test("narrow dark details wrap long fields and expose every tag without editing", { timeout: 60000 }, async t => {
+  const { page, db, writes, shot } = await fixture(t, 390, 4);
+  const lots = Array.from({ length: 30 }, (_, n) => "长标签" + n);
+  await db.prepare("UPDATE user_subjects SET tags=?,collection=?,note=? WHERE id=4")
+    .bind(JSON.stringify(lots), "合集中收录的作品", "内容".repeat(180)).run();
+  await db.prepare(
+    "INSERT INTO media_storage_links(user_key,media_id,provider,path,url,created_at,updated_at) VALUES(?,4,'nas',?,'javascript:void(0)',1,1)"
+  ).bind(owner, "/fixtures/" + "a".repeat(360)).run();
+  await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));
+  await page.setViewportSize({ width: 320, height: 760 });
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const drawer = page.locator(".detail-drawer");
+  const more = drawer.locator(".reader-tags summary");
+  await more.waitFor();
+  await shot("detail-compact");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  assert.ok(await drawer.getByText("长标签29", { exact: true }).isVisible());
+  await page.keyboard.press("Tab");
+  await drawer.locator(".reader-storage summary:focus").waitFor();
+  await page.keyboard.press("Enter");
+  await drawer.getByText(/^\/fixtures\//).waitFor();
+  assert.equal(await drawer.locator(".reader-storage a").count(), 0);
+  assert.ok(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press("Tab");
+  assert.equal(await action(drawer, "编辑").evaluate(el => document.activeElement === el), true);
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.deepEqual(writes, []);
+});
+
+screens("delete consent describes administrator-only recovery without granting access", async ({ page, worker, db, shot }) => {
+  const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const registered = await worker.dispatchFetch(origin + "/api/mcp/oauth/register", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "月下集本地验证", redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
+  });
+  assert.equal(registered.status, 201);
+  const client = await registered.json();
+  const params = new URLSearchParams({
+    client_id: client.client_id, redirect_uri: redirect, response_type: "code", resource: origin + "/mcp",
+    scope: "content:read content:write content:delete", state: "fixture",
+    code_challenge_method: "S256", code_challenge: randomBytes(32).toString("base64url"),
+  });
+  await page.goto("/connect/chatgpt?" + params);
+  await page.getByText(/30 天内验证身份/).waitFor();
+  assert.ok(!(await page.locator("body").innerText()).includes("永久删除"));
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM mcp_oauth_grants").first()).n, 0);
+  await shot("consent");
 });

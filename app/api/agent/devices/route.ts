@@ -11,13 +11,14 @@ const DEVICE_STATUSES = ["active", "backup", "retired"];
 const CATEGORY_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/i;
 
 function deviceWithAgent(row: typeof userDevices.$inferSelect, agent: AgentIdentity["agent"]) {
-  return { ...presentDevice(row), source: "openclaw", agent, managedBy: "openclaw" };
+  return { ...presentDevice(row), updatedAtMs: row.updatedAt.getTime(), source: "openclaw", agent, managedBy: "openclaw" };
 }
 
 async function writeDevice(request: Request, identity: AgentIdentity, action: "create" | "update", body: Record<string, unknown>) {
   const requestedId = Number(body.id);
   const id = Number.isInteger(requestedId) && requestedId > 0 ? requestedId : null;
   if (action === "update" && !id) return agentJson({ error: "缺少设备 id" }, 400);
+  if (!id && body.expectedUpdatedAt !== undefined) return agentJson({ error: "缺少原藏品编号", code: "device_conflict" }, 409);
   const denied = requireAgentPermission(identity, action === "create" ? "devices:create" : "devices:update");
   if (denied) return denied;
   const reservation = await reserveAgentOperation(identity, { request, body, resource: "device", action, resourceId: id });
@@ -36,16 +37,16 @@ async function writeDevice(request: Request, identity: AgentIdentity, action: "c
       }
       // Only write explicitly supplied fields. Concurrent unrelated edits survive.
       const update: Partial<typeof userDevices.$inferInsert> = Object.fromEntries(Object.entries(next).filter(([key]) => key === "updatedAt" || Object.hasOwn(body, key)));
-      if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt.getTime()) {
-        const payload = { error: "藏品已变更，请重新读取" };
+      if (body.expectedUpdatedAt !== existing.updatedAt.getTime()) {
+        const payload = { error: "请重新读取藏品并核对 updatedAtMs 后再保存", code: "device_conflict" };
         await finishAgentOperation(reservation.id, 409, payload);
         return agentJson(payload, 409);
       }
       [row] = await db.update(userDevices).set({ ...update, updatedAt: sql`max(${userDevices.updatedAt}+1, ${Date.now()})` })
         .where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey),
-          body.expectedUpdatedAt !== undefined ? eq(userDevices.updatedAt, existing.updatedAt) : undefined)).returning();
+          eq(userDevices.updatedAt, existing.updatedAt))).returning();
       if (!row) {
-        const payload = { error: "藏品已变更，请重新读取" };
+        const payload = { error: "请重新读取藏品并核对 updatedAtMs 后再保存", code: "device_conflict" };
         await finishAgentOperation(reservation.id, 409, payload);
         return agentJson(payload, 409);
       }
@@ -123,14 +124,13 @@ export async function DELETE(request: Request) {
     const db = getDb();
     const [, result] = await db.batch([
       captureDeletion(db, reservation.id, identity.userKey, id, "device"),
-      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id, coverImage: userDevices.coverImage, receiptImage: userDevices.receiptImage }),
+      db.delete(userDevices).where(and(eq(userDevices.id, id), eq(userDevices.userKey, identity.userKey))).returning({ id: userDevices.id }),
     ] as const);
     if (!result.length) {
       const payload = { error: "设备不存在或无权删除" };
       await finishAgentOperation(reservation.id, 404, payload);
       return agentJson(payload, 404);
     }
-    await cleanupDeviceAssets(db, identity.userKey, result[0]);
     const payload = { ok: true, source: "openclaw", agent: identity.agent, idempotencyKey: reservation.idempotencyKey, deleted: { id } };
     await finishAgentOperation(reservation.id, 200, payload);
     return agentJson(payload);
