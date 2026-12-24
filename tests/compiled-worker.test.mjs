@@ -660,3 +660,29 @@ test("session listing omits idle, expired and pending sessions and reports the e
   assert.equal(Date.parse(sessions.find(s => s.deviceName === "short").expiresAt), now+2*day);
   assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").first()).n, 6);
 });
+
+test("lost creation and follow-up responses require a fresh device read before reverting the draft", async t => {
+  const { DeviceDraftWriter } = await import("../app/lib/client-save-state.ts");
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const writer = new DeviceDraftWriter();
+  const draft = { name: "Initial", category: "audio", status: "active", tags: ["Project Sekai"], review: "memo", rating: 8 };
+  const calls = [];
+  const write = async payload => {
+    calls.push(payload);
+    const result = await api("/api/devices", "POST", payload);
+    assert.equal(result.status, 200);
+    if (calls.length === 1 || calls.length === 3) throw new Error("lost");
+    return result.body;
+  };
+  const read = async id => (await api("/api/devices")).body.devices.find(device => device.id === id);
+  await assert.rejects(writer.save(draft, write, read), /lost/);
+  await assert.rejects(writer.save({ ...draft, name: "Temporary" }, write, read), /lost/);
+  const before = await read(calls[2].id);
+  assert.equal(before.name, "Temporary");
+  const saved = await writer.save(draft, write, read);
+  assert.deepEqual(calls[3], { id: before.id, expectedUpdatedAt: Date.parse(before.updatedAt), name: "Initial" });
+  assert.equal(saved.id, before.id);
+  const rows = (await fixture.db.prepare("SELECT id,name,review,rating,tags FROM user_devices").all()).results;
+  assert.deepEqual(rows, [{ id: before.id, name: "Initial", review: "memo", rating: 8, tags: JSON.stringify(draft.tags) }]);
+});

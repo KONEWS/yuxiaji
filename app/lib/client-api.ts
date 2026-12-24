@@ -337,7 +337,7 @@ export type DeviceWritePayload = DevicePayload | (Partial<DevicePayload> & { id:
 export type SavedDevice = DevicePayload & { id: number; updatedAt?: number | string };
 
 export type DeviceListPayload = {
-  devices: Array<DevicePayload & { id: number; updatedAt?: number }>;
+  devices: SavedDevice[];
   stats: { count: number; active: number; totalInvestment: number };
 };
 

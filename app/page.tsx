@@ -1185,7 +1185,8 @@ export default function Home() {
       coverPositionX: device.coverPositionX, coverPositionY: device.coverPositionY, coverZoom: device.coverZoom,
       coverOffsetX: device.coverOffsetX, coverOffsetY: device.coverOffsetY, tags: device.tags, rating: device.rating, review: device.review,
     };
-    const saved = normalizeDevice(await deviceDraftWriter.current.save(requested, saveDevice));
+    const saved = normalizeDevice(await deviceDraftWriter.current.save(requested, saveDevice, async id =>
+      (await loadDevices()).devices.find(device => device.id === id)));
     setDevices((items) => items.some((item) => item.id === saved.id) ? items.map((item) => item.id === saved.id ? saved : item) : [saved, ...items]);
     closeSecondary();
     setToast(isNew ? "设备已加入藏品库" : "设备信息已更新");

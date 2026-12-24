@@ -101,7 +101,7 @@ test("a failed update after device recovery retains the confirmed ID for retry",
   await assert.rejects(writer.save(deviceDraft, write), /offline/);
   const updated = { ...deviceDraft, name: "新名称" };
   await assert.rejects(writer.save(updated, write), /offline/);
-  await writer.save(updated, write);
+  await writer.save(updated, write, async () => ({ ...deviceDraft, ...calls[1], id: 19, updatedAt: 43 }));
   assert.equal(calls.length, 4);
   assert.equal(calls[3].id, 19);
   assert.equal(calls[3].idempotencyKey, undefined);
@@ -136,7 +136,7 @@ test("device creation recovery retries only the changed fields against the origi
     await assert.rejects(writer.save(draft, write), /offline/);
     const changed = { ...draft, name: "新名称" };
     await assert.rejects(writer.save(changed, write), /offline/);
-    await writer.save(changed, write);
+    await writer.save(changed, write, async () => ({ ...draft, ...calls[1], id: 44, updatedAt }));
     assert.deepEqual(calls[0], calls[1]);
     assert.deepEqual(calls[2], { id: 44, expectedUpdatedAt: 1700000000000, name: "新名称" });
     assert.deepEqual(calls[3], calls[2]);
@@ -149,4 +149,56 @@ test("only genuinely new drafts may enter creation when a queued item disappears
   assert.throws(() => requireMediaTarget(undefined, true), /原收藏/);
   requireMediaTarget(22, true, 22);
   requireMediaTarget(undefined, false);
+});
+
+test("an uncertain follow-up never accepts a stale receipt, a missing device or a concurrent edit", async () => {
+  const writer = new DeviceDraftWriter();
+  const changed = { ...deviceDraft, name: "新名称" };
+  let count = 0;
+  const write = async () => {
+    if (++count !== 2) throw new Error("offline");
+    return { device: { ...deviceDraft, id: 22, updatedAt: 100 } };
+  };
+  await assert.rejects(writer.save(deviceDraft, write), /offline/);
+  await assert.rejects(writer.save(changed, write), /offline/);
+  await assert.rejects(writer.save(deviceDraft, write, async () => { throw new Error("offline"); }), /offline/);
+  await assert.rejects(writer.save(deviceDraft, write, async () => undefined), /无法确认/);
+  await assert.rejects(writer.save(deviceDraft, write, async () => ({
+    ...changed, id: 22, tags: ["other"], updatedAt: 101,
+  })), /已变更/);
+  const saved = await writer.save(changed, write, async () => ({ ...changed, id: 22, updatedAt: 101 }));
+  assert.equal(saved.updatedAt, 101);
+  assert.equal(count, 3);
+});
+
+test("an unchanged retry after creation checks the stored version and refuses a stale replay", async () => {
+  const writer = new DeviceDraftWriter();
+  let count = 0;
+  const write = async () => {
+    if (++count === 1) throw new Error("lost");
+    return { device: { ...deviceDraft, id: 22, updatedAt: 100 } };
+  };
+  await assert.rejects(writer.save(deviceDraft, write), /lost/);
+  await assert.rejects(writer.save(deviceDraft, write, async () => ({
+    ...deviceDraft, id: 22, name: "other", updatedAt: 101,
+  })), /已变更/);
+  assert.equal(count, 2);
+});
+
+test("a rejected edit cannot authorize rebasing and an old internal cover cannot be restored blindly", async () => {
+  for (const rejected of [true, false]) {
+    const writer = new DeviceDraftWriter();
+    const initial = { ...deviceDraft, coverImage: "/api/device-assets?purpose=cover&v=1" };
+    const changed = { ...initial, coverImage: "/api/device-assets?purpose=cover&v=2" };
+    let count = 0;
+    const write = async () => {
+      if (++count === 2) return { device: { ...initial, id: 7, updatedAt: 100 } };
+      throw Object.assign(new Error("lost"), rejected && count > 1 ? { status: 409 } : {});
+    };
+    await assert.rejects(writer.save(initial, write), /lost/);
+    await assert.rejects(writer.save(changed, write), /lost/);
+    await assert.rejects(writer.save(initial, write, async () => ({ ...changed, id: 7, updatedAt: 101 })),
+      rejected ? /已变更/ : /图片可能已被替换/);
+    assert.equal(count, 3);
+  }
 });
