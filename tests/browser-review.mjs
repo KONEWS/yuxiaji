@@ -206,8 +206,10 @@ for (const mode of ["cancel", "filter", "remote delete", "remote edit"]) {
   });
 }
 
-for (const doubleLoss of [false, true]) {
-  screens("device draft recovers " + (doubleLoss ? "two lost responses" : "a lost creation"), async ({ page, control, db }) => {
+for (const mode of ["a lost creation", "two lost responses", "a long review after two lost responses"]) {
+  const doubleLoss = mode !== "a lost creation";
+  const longReview = mode.startsWith("a long review");
+  screens("device draft recovers " + mode, async ({ page, control, db }) => {
     const posts = [];
     control.after = async ({ path, req, route, method, status }) => {
       if (path !== "/api/devices" || method !== "POST") return;
@@ -227,10 +229,13 @@ for (const doubleLoss of [false, true]) {
     await page.getByLabel("评价", { exact: true }).fill("模拟备注");
     await add.click();
     await page.locator(".detail-save-error").waitFor();
+    const review = page.getByPlaceholder("使用感受、购入理由…");
+    if (longReview) await review.fill("长".repeat(2010));
     await name.fill("修改后名称");
     await add.click();
     if (doubleLoss) {
       await page.locator(".detail-save-error").waitFor();
+      if (longReview) await review.fill("保留草稿");
       await name.fill("初始名称");
       await add.click();
     }
@@ -239,9 +244,11 @@ for (const doubleLoss of [false, true]) {
     await page.getByText(expected, { exact: true }).first().waitFor();
     assert.deepEqual(posts.map(p => p.status), doubleLoss ? [200, 200, 200, 200] : [200, 200, 200]);
     assert.deepEqual(posts[0].data, posts[1].data);
-    for (const { data } of posts.slice(2)) assert.deepEqual(Object.keys(data).sort(), ["expectedUpdatedAt", "id", "name"]);
+    const fields = ["expectedUpdatedAt", "id", "name"];
+    if (longReview) fields.push("review");
+    for (const { data } of posts.slice(2)) assert.deepEqual(Object.keys(data).sort(), fields);
     const rows = (await db.prepare("SELECT id,name,tags,review FROM user_devices").all()).results;
-    assert.deepEqual(rows, [{ id: posts[2].data.id, name: expected, tags: JSON.stringify(["Project Sekai"]), review: "模拟备注" }]);
+    assert.deepEqual(rows, [{ id: posts[2].data.id, name: expected, tags: JSON.stringify(["Project Sekai"]), review: longReview ? "保留草稿" : "模拟备注" }]);
   });
 }
 
