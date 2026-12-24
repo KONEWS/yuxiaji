@@ -5,13 +5,12 @@ import {
   BackupApiError,
   completeArchive,
   completeRestore,
-  inspectBackupZipParts,
   requestBackup,
   type ArchiveSettings,
   type ArchiveSummary,
   type BackupCounts,
 } from "../../lib/backup-client";
-import { inspectBackupZip, readBackupZipEntry } from "../../lib/backup-zip";
+import { uploadBackupParts } from "../../lib/client/backup-upload";
 import { downloadJson } from "./backup-display";
 
 type ProviderStatus = {
@@ -215,56 +214,12 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
 
   function uploadArchive(files: File[]) {
     void runOperation("正在检查完整备份文件…", async (signal) => {
-      const { manifest, assets } = await inspectBackupZipParts(
-        files,
-        inspectBackupZip,
-        readBackupZipEntry,
+      await uploadBackupParts(files, {
         signal,
-      );
-      signal.throwIfAborted();
-      const started = await requestBackup("/api/backup/archive", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "upload-start", manifest }),
-        signal,
+        onArchive: rememberArchive,
+        onProgress: (index, count) =>
+          setMessage("正在上传备份图片 " + index + " / " + count + "，请保持页面打开…"),
       });
-      const backup = archiveFromPayload(started);
-      rememberArchive(backup);
-      if (
-        !Array.isArray(started.missingAssets) ||
-        started.missingAssets.some((hash) => typeof hash !== "string" || !assets.has(hash))
-      ) {
-        throw new Error("服务器返回的待上传图片清单不完整，请刷新核对。");
-      }
-      const missing = [...new Set(started.missingAssets as string[])];
-      for (let index = 0; index < missing.length; index += 1) {
-        signal.throwIfAborted();
-        const hash = missing[index];
-        const source = assets.get(hash)!;
-        setMessage(`正在上传备份图片 ${index + 1} / ${missing.length}，请保持页面打开…`);
-        const image = await readBackupZipEntry(source.file, source.entry);
-        const payload = await requestBackup(
-          `/api/backup/archive?id=${encodeURIComponent(backup.id)}&sha256=${encodeURIComponent(hash)}`,
-          {
-            method: "PUT",
-            headers: { "content-type": "application/octet-stream" },
-            body: image,
-            signal,
-          },
-        );
-        rememberArchive(archiveFromPayload(payload));
-      }
-      const completed = archiveFromPayload(
-        await requestBackup("/api/backup/archive", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "upload-finish", id: backup.id }),
-          signal,
-        }),
-      );
-      rememberArchive(completed);
-      if (completed.status !== "complete")
-        throw new Error("备份尚未上传完整，请重新选择这份备份的全部 ZIP 文件继续。");
       setMessage("备份文件已上传并校验，当前数据尚未改变。可在记录中选择预览恢复。");
     });
   }

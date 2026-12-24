@@ -1,4 +1,4 @@
-import { DETAIL_SOURCE_PROVIDERS, DETAIL_SOURCE_LABELS } from "./detail-sources";
+import { DETAIL_SOURCE_PROVIDERS, DETAIL_SOURCE_LABELS } from "../../../lib/client/detail-record";
 import type { useDetailEditor } from "./use-detail-editor";
 
 export function SourceBindings({

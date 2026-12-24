@@ -7,6 +7,12 @@ import {
   mediaSearchIndex,
   compareMedia,
 } from "../app/lib/library-filters.ts";
+import {
+  editableSourceIds,
+  primarySupplementalProvider,
+  mergeCatalogDetail,
+  mediaFromDetail,
+} from "../app/lib/client/detail-record.ts";
 import { ClientApiError } from "../app/lib/client/http.ts";
 import { MediaSaveQueue } from "../app/lib/client/media-save-queue.ts";
 import { mediaPayload, normalizeLoadedAnime } from "../app/lib/client/media-record.ts";
@@ -354,4 +360,120 @@ test("tag counts deduplicate aliases per item and creation order ignores edits",
     rows.toSorted((a, b) => compareMedia(a, b, "oldest")).map((row) => row.id),
     [12, 13],
   );
+});
+
+const edited = normalizeLoadedAnime({
+  ...stored,
+  source: "bangumi",
+  subjectId: 42,
+  score: 9,
+  globalScore: 8.1,
+  jp: "原名",
+  image: "/local-cover",
+  metadata: {
+    overview: "手写简介",
+    overviewOverride: true,
+    coverZoom: 175,
+    coverOffsetY: -22,
+    sources: { bangumi: "42", ndl: "book", anilist: "123" },
+  },
+});
+const result = {
+  id: 55,
+  title: "新标题",
+  originalTitle: "新原名",
+  summary: "新简介",
+  total: 24,
+  score: 7.2,
+  image: "/new-cover",
+  metadata: { sources: { mangadex: "volume" } },
+};
+const primary = { isVndb: false, targetSubjectId: 55, targetVndbId: "", targetSupplementalId: "" };
+const allowAll = { title: true, cover: true, overview: true, score: true };
+
+test("catalog matching honors the four field preferences and never edits the open record", () => {
+  const before = structuredClone(edited);
+  const next = mergeCatalogDetail(
+    edited,
+    result,
+    { title: false, cover: false, overview: false, score: false },
+    primary,
+  );
+  assert.equal(next.subjectId, 55);
+  assert.equal(next.title, edited.title);
+  assert.equal(next.jp, edited.jp);
+  assert.equal(next.note, edited.note);
+  assert.equal(next.globalScore, 8.1);
+  assert.equal(next.image, edited.image);
+  assert.equal(next.metadata.overview, "手写简介");
+  assert.equal(next.metadata.overviewOverride, true);
+  assert.equal(next.metadata.coverZoom, 175);
+  assert.equal(next.metadata.coverOffsetY, -22);
+  assert.deepEqual(next.tags, edited.tags);
+  assert.deepEqual(next.storageLinks, edited.storageLinks);
+  assert.deepEqual(editableSourceIds(next), { ndl: "book", anilist: "123", mangadex: "volume" });
+  assert.equal(primarySupplementalProvider(next), undefined);
+  assert.deepEqual(edited, before);
+});
+
+test("refreshing a different cover resets its framing without replacing personal scores", () => {
+  const next = mergeCatalogDetail(edited, result, allowAll, primary);
+  assert.equal(next.score, 9);
+  assert.equal(next.globalScore, 7.2);
+  assert.equal(next.title, "新标题");
+  assert.equal(next.jp, "新原名");
+  assert.equal(next.metadata.overview, "新简介");
+  assert.equal(next.metadata.overviewOverride, false);
+  assert.equal(next.metadata.coverZoom, 100);
+  assert.equal(next.metadata.coverOffsetY, 0);
+  const same = mergeCatalogDetail(edited, { ...result, image: edited.image }, allowAll, primary);
+  assert.equal(same.metadata.coverZoom, 175);
+});
+
+test("supplemental ids stay distinct from the primary media id and empty source fields can be cleared", () => {
+  const next = mergeCatalogDetail(edited, result, allowAll, {
+    ...primary,
+    changedSupplementalProvider: "anilist",
+    targetSupplementalId: "658",
+  });
+  assert.equal(next.id, edited.id);
+  assert.equal(next.subjectId, undefined);
+  assert.equal(primarySupplementalProvider(next), "anilist");
+  const saved = mediaFromDetail(
+    { ...next, progress: 26, status: "wish" },
+    {
+      sourceIdDrafts: { ndl: "" },
+      detailVndbId: "",
+      previewTags: edited.tags,
+      now: 240,
+    },
+  );
+  assert.deepEqual(saved.metadata.sources, { bangumi: "42", anilist: "658", mangadex: "volume" });
+  assert.equal(saved.progress, 24);
+  assert.equal(saved.status, "watching");
+  assert.equal(saved.updatedAt, 240);
+  assert.equal(saved.revision, edited.revision);
+  assert.deepEqual(saved.tags, edited.tags);
+  assert.deepEqual(saved.characterTags, []);
+});
+
+test("a VNDB binding updates the subject id, while gallery, film and video edits never acquire one", () => {
+  const next = mergeCatalogDetail({ ...edited, mediaType: "game" }, result, allowAll, {
+    ...primary,
+    isVndb: true,
+    targetVndbId: "v83",
+  });
+  const edits = { sourceIdDrafts: {}, detailVndbId: "v83", previewTags: edited.tags, now: 250 };
+  const saved = mediaFromDetail(next, edits);
+  assert.equal(saved.subjectId, 83);
+  assert.equal(saved.metadata.vndbUrl, "https://vndb.org/v83");
+  assert.equal(saved.source, "vndb");
+  for (const mediaType of ["visual", "movie", "tv", "video"]) {
+    const record = mediaFromDetail({ ...edited, mediaType }, edits);
+    assert.equal(record.subjectId, undefined);
+    assert.equal(record.progress, mediaType === "tv" ? 1 : 0);
+    assert.equal(record.total, mediaType === "tv" ? 12 : 1);
+    if (mediaType === "visual") assert.equal(record.image, undefined);
+    if (mediaType === "video") assert.equal(record.source, "manual");
+  }
 });

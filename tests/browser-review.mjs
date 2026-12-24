@@ -716,3 +716,62 @@ screens("metadata refresh respects field preferences and keeps media ids and not
   const row = await db.prepare("SELECT title, note, global_score FROM user_subjects WHERE id = 1").first();
   assert.deepEqual(row, { title: "晴空列车", note: "模拟备注 1", global_score: 7.3 });
 });
+
+screens("integration credentials stay in their own form and account requests", async ({ page, control, requests, writes, shot }) => {
+  const draftA = "fixture-" + randomUUID();
+  const draftB = "fixture-" + randomUUID();
+  const accountPath = "/api/bangumi/account";
+  const schedulePath = "/api/integrations/animeschedule";
+  const calls = [];
+  let account = null;
+  let configured = false;
+  control.before = async ({ path, method, req, route }) => {
+    const respond = async json => { await route.fulfill({ json }); return true; };
+    const body = req.postData() || "";
+    if (body.includes(draftA)) assert.equal(path, accountPath);
+    if (body.includes(draftB)) assert.equal(path, schedulePath);
+    if (path === "/api/health") return respond({ services: [{ id: "anilist", ok: true, latency: 9 }] });
+    if (path === accountPath) {
+      if (method === "POST") {
+        assert.equal(req.postDataJSON().accessToken === draftA, true);
+        assert.equal(req.postDataJSON().tokenValidityDays, 7);
+        account = { username: "demo", bangumiUserId: 42, tokenExpiresAt: null, lastSyncAt: null };
+        calls.push("account");
+      }
+      return respond({ account });
+    }
+    if (path === schedulePath) {
+      if (method === "POST") {
+        assert.equal(req.postDataJSON().token === draftB, true);
+        configured = true;
+        calls.push("schedule");
+      }
+      return respond({ configured, source: configured ? "settings" : null });
+    }
+  };
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据源与同步", { exact: true }).first().click();
+  const accountCard = page.locator(".bangumi-card");
+  const scheduleCard = page.locator(".anime-schedule-card");
+  const tokenA = accountCard.locator("input[type=password]");
+  const tokenB = scheduleCard.locator("input[type=password]");
+  await page.locator(".anilist-card").getByText("正常", { exact: true }).waitFor();
+  await shot("integrations");
+  await tokenA.fill(draftA);
+  await tokenB.fill(draftB);
+  assert.equal(await page.evaluate(([a,b]) => {
+    const storage = JSON.stringify([localStorage, sessionStorage]);
+    return storage.includes(a) || storage.includes(b);
+  }, [draftA, draftB]), false);
+  await action(accountCard, "保存并绑定").click();
+  await accountCard.getByText("已绑定", { exact: true }).waitFor();
+  assert.equal((await tokenA.inputValue()).length, 0);
+  assert.equal(await tokenB.inputValue() === draftB, true);
+  await action(scheduleCard, "保存并连接").click();
+  await scheduleCard.getByText("已连接", { exact: true }).waitFor();
+  assert.equal((await tokenB.inputValue()).length, 0);
+  assert.deepEqual(calls, ["account", "schedule"]);
+  assert.equal(requests.some(r => r.path === "/api/bangumi/account/sync"), false);
+  assert.equal(writes.length, 0);
+});

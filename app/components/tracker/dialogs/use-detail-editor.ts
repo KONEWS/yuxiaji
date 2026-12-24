@@ -1,18 +1,11 @@
 import { protectUnsavedChanges, useDialogBehavior } from "../use-dialog-behavior";
 import type { GalleryCheck } from "../../../lib/gallery-edit";
-import { normalizeEditableProgress } from "../../../lib/media-progress";
 import { useEffect, useImperativeHandle, type Ref, useRef, useState } from "react";
 import { fetchSubjectDetail, highResCoverUrl } from "../../../lib/client/catalog";
 import type { MediaStorageLink } from "../../../lib/client/media";
-import { normalizeMediaSource } from "../../../lib/media-source";
 import { mediaTags } from "../../../lib/organize-media";
 import { mediaSettings, splitTags } from "../../../lib/tracker-data";
-import {
-  normalizeMediaMetadata,
-  normalizeMediaSubtype,
-  type SyncSettings,
-  type SubtypeLabels,
-} from "../../../lib/constants";
+import { normalizeMediaMetadata, type SyncSettings, type SubtypeLabels } from "../../../lib/constants";
 import {
   mediaImageUrl,
   normalizeMediaImages,
@@ -22,7 +15,15 @@ import {
 } from "../../../lib/tracker-types";
 import { defaultCoverFraming } from "../../../lib/cover-framing";
 import type { CoverPositionChange, FieldActivity, ImageUploader } from "./media-fields";
-import { DETAIL_SOURCE_PROVIDERS, type DetailSourceProvider, primarySupplementalProvider } from "./detail-sources";
+import {
+  DETAIL_SOURCE_PROVIDERS,
+  type DetailSourceProvider,
+  primarySupplementalProvider,
+  editableSourceIds,
+  mergeCatalogDetail,
+  mediaFromDetail,
+  type ExternalDetail,
+} from "../../../lib/client/detail-record";
 
 export type DetailDrawerProps = {
   onStorageChange: (id: number, links: MediaStorageLink[]) => void;
@@ -60,13 +61,6 @@ export function useDetailEditor({
   syncSettings,
 }: DetailDrawerProps) {
   const verifyBeforeWrite = embedded && galleryCheck?.status !== "ready";
-  type ExternalDetail = BangumiDetail & {
-    overview?: string;
-    coverImage?: string;
-    originalTitle?: string;
-    genres?: string[];
-    source?: string;
-  };
   const [originalItem] = useState<Anime>(() => item);
   const [draft, setDraft] = useState<Anime>(() => item);
   const originalTags = mediaTags(originalItem);
@@ -75,13 +69,7 @@ export function useDetailEditor({
   const [subjectIdTouched, setSubjectIdTouched] = useState(false);
   const [vndbIdTouched, setVndbIdTouched] = useState(false);
   const [sourceIdsTouched, setSourceIdsTouched] = useState<Partial<Record<DetailSourceProvider, boolean>>>({});
-  const [sourceIdDrafts, setSourceIdDrafts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      Object.entries(item.metadata?.sources || {}).filter(([provider]) =>
-        DETAIL_SOURCE_PROVIDERS.includes(provider as DetailSourceProvider),
-      ),
-    ),
-  );
+  const [sourceIdDrafts, setSourceIdDrafts] = useState(() => editableSourceIds(item));
   const [sourceLinksOpen, setSourceLinksOpen] = useState(false);
   const [bangumi, setBangumi] = useState<BangumiDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(() =>
@@ -111,14 +99,7 @@ export function useDetailEditor({
     JSON.stringify({ ...draft, storageLinks: undefined }) !==
       JSON.stringify({ ...originalItem, storageLinks: undefined }) ||
     tagText !== initialTagText ||
-    JSON.stringify(sourceIdDrafts) !==
-      JSON.stringify(
-        Object.fromEntries(
-          Object.entries(originalItem.metadata?.sources || {}).filter(([provider]) =>
-            DETAIL_SOURCE_PROVIDERS.includes(provider as DetailSourceProvider),
-          ),
-        ),
-      );
+    JSON.stringify(sourceIdDrafts) !== JSON.stringify(editableSourceIds(originalItem));
   const { dialogRef, requestClose, canClose } = useDialogBehavior({ close, dirty, busy });
   useImperativeHandle(viewerGuard, () => canClose, [canClose]);
   useEffect(() => {
@@ -383,111 +364,20 @@ export function useDetailEditor({
                 ? { provider: changedSupplementalProvider, externalId: targetSupplementalId }
                 : {},
           );
-          const detailOverview = detail.overview || detail.summary || "";
-          const detailTitle = sourceSyncSettings.title ? detail.title || draft.title : draft.title;
-          const detailOriginalTitle = sourceSyncSettings.title
-            ? detail.originalTitle || detail.jp || draft.jp
-            : draft.jp;
-          const detailImage = sourceSyncSettings.cover
-            ? detail.image || detail.coverImage || ""
-            : draft.image || "";
-          const metadata = normalizeMediaMetadata({
-            ...draft.metadata,
-            ...(detail.metadata || {}),
-            ...(detailImage !== (draft.image || "") ? defaultCoverFraming : {}),
-            sources: {
-              ...(draft.metadata?.sources || {}),
-              ...(detail.metadata?.sources || {}),
-              ...(changedSupplementalProvider
-                ? { [changedSupplementalProvider]: detail.externalId || targetSupplementalId }
-                : {}),
-            },
-            overview: sourceSyncSettings.overview ? detailOverview : draft.metadata?.overview || "",
-            overviewOverride: sourceSyncSettings.overview ? false : draft.metadata?.overviewOverride,
-            originalTitle: detailOriginalTitle,
-            genres: detail.genres || detail.tags || [],
-            ...(isVndb
-              ? {
-                  vndbId: detail.externalId || targetVndbId,
-                  vndbUrl: `https://vndb.org/${detail.externalId || targetVndbId}`,
-                  provider: "vndb",
-                }
-              : {
-                  vndbId: "",
-                  vndbUrl: "",
-                  provider: undefined,
-                }),
+          nextDraft = mergeCatalogDetail(draft, detail, sourceSyncSettings, {
+            isVndb,
+            targetVndbId,
+            targetSubjectId,
+            changedSupplementalProvider,
+            targetSupplementalId,
           });
-          nextDraft = {
-            ...draft,
-            title: detailTitle,
-            jp: detailOriginalTitle,
-            image: detailImage,
-            total: detail.total || draft.total,
-            globalScore: sourceSyncSettings.score ? detail.score || 0 : draft.globalScore,
-            subjectId: isVndb
-              ? Number((detail.externalId || targetVndbId).slice(1))
-              : changedSupplementalProvider
-                ? undefined
-                : targetSubjectId,
-            source: isVndb ? "vndb" : changedSupplementalProvider || "bangumi",
-            metadata,
-          };
           setDraft(nextDraft);
           setBangumi(detail);
           setDetailLoading(false);
         }
       }
-      const finalMediaType = nextDraft.mediaType || "anime";
-      const finalIsVisual = finalMediaType === "visual";
-      const finalIsVideo = finalMediaType === "video";
-      const finalIsFilm = finalMediaType === "movie" || finalMediaType === "tv";
-      const finalIsVndb = nextDraft.source === "vndb" || Boolean(nextDraft.metadata?.vndbId);
-      const finalSubjectId = nextDraft.subjectId;
-      const { total, progress } = normalizeEditableProgress(finalMediaType, nextDraft.total, nextDraft.progress);
-      const metadata = normalizeMediaMetadata({
-        ...nextDraft.metadata,
-        sources: { ...(nextDraft.metadata?.sources || {}), ...sourceIdDrafts },
-        ...(finalIsVndb && detailVndbId
-          ? { vndbId: detailVndbId, vndbUrl: `https://vndb.org/${detailVndbId}`, provider: "vndb" }
-          : {}),
-        videoSource: finalIsVideo
-          ? nextDraft.metadata?.videoSource || nextDraft.source || ""
-          : nextDraft.metadata?.videoSource,
-      });
       await save(
-        {
-          ...nextDraft,
-          image: finalIsVisual ? undefined : nextDraft.image,
-          subjectId:
-            finalIsVisual || finalIsFilm || finalIsVideo
-              ? undefined
-              : finalIsVndb
-                ? detailVndbId
-                  ? Number(detailVndbId.slice(1))
-                  : undefined
-                : finalSubjectId,
-          source: finalIsVideo
-            ? "manual"
-            : normalizeMediaSource(
-                nextDraft.source,
-                finalIsVisual || finalIsFilm
-                  ? "manual"
-                  : finalIsVndb
-                    ? "vndb"
-                    : finalSubjectId
-                      ? "bangumi"
-                      : "manual",
-              ),
-          videoSubtype: finalIsVideo ? normalizeMediaSubtype(nextDraft.videoSubtype) : "other",
-          metadata,
-          tags: previewTags,
-          characterTags: [],
-          progress,
-          status: nextDraft.status === "wish" && progress > 0 ? "watching" : nextDraft.status,
-          total,
-          updatedAt: Date.now(),
-        },
+        mediaFromDetail(nextDraft, { sourceIdDrafts, detailVndbId, previewTags, now: Date.now() }),
         originalItem,
       );
     } catch (error) {

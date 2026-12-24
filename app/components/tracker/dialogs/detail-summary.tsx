@@ -1,7 +1,7 @@
 import { mediaMeta, statusLabels } from "../../../lib/tracker-data";
 import { GalleryImage } from "../gallery-image";
 import { CollectionNumber, CoverImage, Rating } from "../common";
-import { DETAIL_SOURCE_LABELS } from "./detail-sources";
+import { DETAIL_SOURCE_LABELS } from "../../../lib/client/detail-record";
 import type { useDetailEditor } from "./use-detail-editor";
 
 export function DetailSummary({
