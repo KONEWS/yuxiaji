@@ -18,8 +18,11 @@ export async function verifyTotpDeployment(setting, wrangler, env, run = spawnSy
   const keys = await totpKeys(setting);
   const conditions = keys.map(key => {
     const prefix = totpPrefix(key);
-    return "(substr(totp_secret,1," + prefix.length + ")='" + prefix +
-      "' AND length(totp_secret)=" + (prefix.length + 81) + ")";
+    const size = prefix.length;
+    return `(substr(totp_secret,1,${size})='${prefix}' AND length(totp_secret)=${size + 81}
+      AND substr(totp_secret,${size + 1},16) NOT GLOB '*[^A-Za-z0-9_-]*'
+      AND substr(totp_secret,${size + 17},1)=':'
+      AND substr(totp_secret,${size + 18}) NOT GLOB '*[^A-Za-z0-9_-]*')`;
   });
   const legacy = "(length(totp_secret)=32 AND totp_secret NOT GLOB '*[^A-Z2-7]*')";
   const sql = "SELECT count(*) AS incompatible FROM admin_account WHERE NOT (" +

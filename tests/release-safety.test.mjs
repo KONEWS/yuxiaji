@@ -331,7 +331,8 @@ test("TOTP release preflight rejects an unavailable key, unknown formats, and in
   await check(a);
   await check(b + "," + a);
   await assert.rejects(check(b));
-  for (const value of ["", "totp:v9:?", sealed.slice(0, -1)]) {
+  for (const value of ["", "totp:v9:?", sealed.slice(0, -1), sealed.slice(0, -1) + "#",
+    sealed.slice(0, -65) + "X" + sealed.slice(-64), sealed.slice(0, -81) + "@" + sealed.slice(-80)]) {
     replace(value);
     await assert.rejects(check(a));
   }

@@ -51,7 +51,7 @@ export default function LoginPage() {
       const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || "登录失败");
-      if (payload.requires2fa) { setStage("2fa"); setCode(""); return; }
+      if (payload.requires2fa) { setStage("2fa"); setPassword(""); setCode(""); return; }
       router.replace(loginDestination(payload.account?.mustChangePassword));
     } catch (error) { setMessage(error instanceof Error ? error.message : "登录失败"); }
     finally { setBusy(false); }
@@ -71,10 +71,11 @@ export default function LoginPage() {
   if (!status) return <main className="auth-page"><section className="auth-card"><p>月下集</p><h1>{message ? "暂时无法读取登录状态" : "正在检查管理员状态"}</h1>{message && <><p className="auth-message" role="alert">{message}</p><button type="button" className="auth-primary" onClick={() => { setMessage(""); setStatusAttempt((attempt) => attempt + 1); }}>重新尝试</button></>}</section></main>;
   return <main className="auth-page"><section className="auth-card">
     <p className="auth-kicker">月下集 · 私人收藏</p><h1>{stage === "2fa" ? "输入验证码" : "管理员登录"}</h1>
-    {stage === "2fa" ? <p className="auth-help">打开验证器，输入当前 6 位 TOTP；也可以输入一个恢复码。</p> : <p className="auth-help">此站点只允许一个管理员账号，浏览器数据不会保存登录令牌。</p>}
+    {stage === "2fa" ? <p className="auth-help">输入验证器中的 6 位数字，或使用一个未用过的恢复码。</p> : <p className="auth-help">此站点只允许一个管理员账号，浏览器数据不会保存登录令牌。</p>}
     {!status.initialized && stage === "login" ? <div className="auth-init"><p>尚未初始化管理员。创建后请保存一次性临时密码。</p><label>管理员用户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" /></label><button className="auth-primary" onClick={initialize} disabled={busy}>创建管理员</button></div> : <form onSubmit={submit}>
       {stage === "login" && <><label>用户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required /></label><label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required /></label></>}
-      {stage === "2fa" && <label>6 位验证码或恢复码<input inputMode="numeric" value={code} onChange={(event) => setCode(event.target.value)} autoFocus required /></label>}
+      {stage === "2fa" && <label>6 位验证码或恢复码<input inputMode="text" autoComplete="one-time-code" autoCapitalize="none"
+        autoCorrect="off" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} autoFocus required /></label>}
       <button className="auth-primary" disabled={busy}>{busy ? "验证中…" : stage === "2fa" ? "验证并登录" : "登录"}</button>
       {stage === "2fa" && <button type="button" className="auth-link" onClick={() => { setStage("login"); setCode(""); }}>返回密码登录</button>}
     </form>}
