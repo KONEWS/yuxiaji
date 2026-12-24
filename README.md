@@ -146,6 +146,12 @@ npm run deploy:built
 
 `npm test` 构建 Worker 后运行本地测试，覆盖双 WebP 上传与去重、内容 MCP/OAuth、存储、放送、登录、偏好与媒体保存等。全部通过后生成发布校验记录。`npm run deploy:built` 先核对当前分支、测试产物及 D1 迁移历史，再应用远端迁移、查询表名、部署 Worker，最后只读验证线上画廊和 MCP 协议。详见[部署说明](docs/GITHUB_CLOUDFLARE.md)。也可执行 `npm run deploy` 一次完成检查、构建、测试和生产部署。
 
+### 本地浏览器回归
+
+先执行 `npm test` 生成已测试的 Worker 与静态文件。在本机准备 Playwright 和对应 Chromium，将 `PLAYWRIGHT_PATH` 指向 Playwright 的 Node 包目录（已能直接加载 `playwright` 时可省略），再运行 `npm run test:browser`。可选的 `REVIEW_SHOTS` 指定测试截图目录。此组独立测试使用 1440×980 和 390×844 视口，仅访问本地构建及模拟数据。每例重新创建会话、D1、R2 和浏览器上下文，拦截出站请求，不需要生产凭据。常规 CI 无需安装浏览器。
+
+### 部署配置
+
 生产密钥使用 `wrangler secret put` 配置，不要写入 `wrangler.jsonc`；`dist/server/wrangler.json` 是构建中间产物，生产命令使用根配置。根配置已固定当前生产账户，避免多个 Cloudflare 账户时部署到错误目标。
 
 ## GitHub 与后续更新

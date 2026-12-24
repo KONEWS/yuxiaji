@@ -20,12 +20,15 @@ export function useCollectionPage<T extends { id: number | string }>(items: T[],
   useEffect(() => {
     if (!sync) return;
     if (!restored.current) {
-      restored.current = true;
       const initial = Math.min(pageForScope(location.search, sync), Math.max(0, range.pages - 1));
       if (initial) {
-        const timer = setTimeout(() => setPosition({ signature, page: initial }), 0);
-        return () => { clearTimeout(timer); restored.current = false; };
+        const timer = setTimeout(() => {
+          restored.current = true;
+          setPosition({ signature, page: initial });
+        }, 0);
+        return () => clearTimeout(timer);
       }
+      restored.current = true;
     }
     setPageLocation(range.page);
   }, [sync, signature, range.page, range.pages]);

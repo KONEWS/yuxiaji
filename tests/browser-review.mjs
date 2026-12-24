@@ -1,0 +1,378 @@
+// Local only. Give each test a new browser profile, D1, R2 and simulated session.
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { extname, join, resolve, sep } from "node:path";
+import { after, before, test } from "node:test";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import wrangler from "wrangler";
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
+const origin = "http://localhost";
+const owner = "ui-fixture";
+const tags = ["Project Sekai", "北,南", "朝、夕"];
+const client = resolve("dist/client");
+const root = resolve("dist/server");
+const config = JSON.parse(readFileSync(join(root, "wrangler.json"), "utf8"));
+const main = resolve(root, config.main);
+const scripts = readdirSync(root, { recursive: true }).filter(name => name.endsWith(".js")).map(name => resolve(root, name));
+const modules = [main, ...scripts.filter(path => path !== main)].map(path => ({ type: "ESModule", path }));
+const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).sort()
+  .map(name => wrangler.unstable_splitSqlQuery(readFileSync(join("drizzle", name), "utf8")));
+const mime = { ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png" };
+
+let browser;
+before(async () => { browser = await chromium.launch({ headless: true }); });
+after(async () => { await browser?.close(); });
+
+async function fixture(t, width, count) {
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    modulesRoot: root, modules, compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
+    d1Databases: ["DB"], r2Buckets: ["BUCKET"], bindings: { DEFAULT_USER_ID: owner },
+    outboundService: () => new Response(null, { status: 503 }),
+  }));
+  const errors = [];
+  let context;
+  t.after(async () => {
+    try { await context?.close(); } finally { await worker.dispose(); }
+    assert.deepEqual(errors, []);
+  });
+  const db = await worker.getD1Database("DB");
+  for (const statements of migrations) await db.batch(statements.map(query => db.prepare(query)));
+  const token = randomUUID();
+  const digest = createHash("sha256").update(token).digest("hex");
+  const now = Date.now();
+  const titles = ["晴空列车", "夜航图书室", "薄荷汽水", "冬日来信"];
+  await db.batch([
+    db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'demo','unused',1,1)"),
+    db.prepare("INSERT INTO admin_sessions(session_token_hash,created_at,expires_at,last_used_at) VALUES(?,?,?,?)")
+      .bind(digest, now, now + 900000, now),
+    ...Array.from({ length: count }, (_, i) => db.prepare(
+      "INSERT INTO user_subjects(id,user_key,type,title,note,source,score,global_score,status,tags,updated_at) VALUES(?,?,'anime',?,?,'manual',?,8.4,'watching',?,?)",
+    ).bind(i + 1, owner, titles[i] || "作品 " + (i + 1), "模拟备注 " + (i + 1), 6 + i % 4, JSON.stringify(tags), now + i)),
+  ]);
+  const mobile = width === 390;
+  context = await browser.newContext({
+    viewport: { width, height: mobile ? 844 : 980 }, isMobile: mobile, hasTouch: mobile,
+    locale: "zh-CN", reducedMotion: "reduce", serviceWorkers: "block", baseURL: origin,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", dialog => dialog.accept());
+  const control = {};
+  const writes = [];
+  const requests = [];
+  await context.route("**/*", async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const method = req.method();
+    if (url.origin !== origin) return route.abort();
+    try {
+      const info = { path, method, req, url, route };
+      requests.push({ path, method });
+      if (await control.before?.(info)) return;
+      if (/^\/(?:_next\/|assets\/|favicon)/.test(path)) {
+        const file = resolve(client, "." + path);
+        if (!file.startsWith(client + sep) || !existsSync(file)) return await route.fulfill({ status: 404 });
+        return await route.fulfill({ path: file, contentType: mime[extname(file)] });
+      }
+      const headers = { ...req.headers(), cookie: "__Host-yuexiaji_session=" + token };
+      delete headers["accept-encoding"];
+      delete headers["content-length"];
+      const response = await worker.dispatchFetch(url.href, { method, headers, body: req.postDataBuffer() || undefined });
+      const data = Buffer.from(await response.arrayBuffer());
+      const result = Object.fromEntries(response.headers);
+      for (const name of ["content-encoding", "content-length", "transfer-encoding", "set-cookie", "connection"]) delete result[name];
+      if (method !== "GET" && path === "/api/media") {
+        writes.push({ method, status: response.status, body: method === "POST" ? req.postDataJSON() : null });
+      }
+      if (await control.after?.({ ...info, status: response.status, data })) return;
+      await route.fulfill({ status: response.status, headers: result, body: data });
+    } catch (error) {
+      if (!page.isClosed() && !/Target.*closed|already handled/.test(error.message)) errors.push(error.message);
+      await route.abort().catch(() => {});
+    }
+  });
+  const shot = async name => {
+    const output = process.env.REVIEW_SHOTS;
+    if (!output) return;
+    mkdirSync(output, { recursive: true });
+    await page.screenshot({ path: join(output, name + "-" + width + ".png"), animations: "disabled" });
+  };
+  return { db, worker, page, writes, requests, control, shot };
+}
+
+function screens(name, scenario, count = 4) {
+  for (const width of [1440, 390]) {
+    test(name + " at " + width + "px", { timeout: 60000 }, async t => {
+      await scenario(await fixture(t, width, count));
+    });
+  }
+}
+
+async function openLibrary(page) {
+  await page.goto("/");
+  await page.getByText("冬日来信", { exact: true }).first().waitFor();
+}
+const addButton = page => page.locator(".add-trigger:visible, .mobile-nav-add:visible, .mobile-add:visible").first();
+const action = (page, name) => page.getByRole("button", { name, exact: true }).first();
+
+screens("gallery rejects an over-capacity selection before uploading", async ({ page, writes, requests, shot }) => {
+  await openLibrary(page);
+  await addButton(page).click();
+  await page.locator(".media-type-picker button").filter({ hasText: "画廊" }).click();
+  await page.locator("#add-gallery-images-input").setInputFiles(Array.from({ length: 61 }, (_, i) => ({
+    name: "mock" + i + ".webp", mimeType: "image/webp",
+    buffer: Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA=", "base64"),
+  })));
+  const alert = page.getByText(/本次未上传/);
+  await alert.waitFor();
+  await alert.scrollIntoViewIfNeeded();
+  await shot("capacity");
+  assert.equal(requests.filter(r => r.path === "/api/media-assets" && r.method === "POST").length, 0);
+  assert.equal(writes.length, 0);
+});
+
+async function selectAll(page) {
+  await page.getByRole("button", { name: "批量选择" }).last().click();
+  await page.getByRole("button", { name: /全选筛选结果/ }).first().click();
+}
+
+async function appendTags(page) {
+  await openLibrary(page);
+  await selectAll(page);
+  await page.getByLabel("待追加标签").fill("归档 新增");
+  await action(page, "应用到 4 项").click();
+}
+
+screens("append preserves exact existing tags, notes and ratings in D1", async ({ page, db, writes, shot }) => {
+  await appendTags(page);
+  await page.getByText("已保存 4 项。", { exact: true }).waitFor();
+  assert.equal(writes.length, 4);
+  for (const write of writes) {
+    assert.deepEqual(Object.keys(write.body).sort(), ["expectedRevision", "id", "tags"]);
+    assert.equal(write.status, 200);
+  }
+  const rows = (await db.prepare("SELECT id,tags,note,score,global_score,source FROM user_subjects ORDER BY id").all()).results;
+  assert.equal(rows.length, 4);
+  for (const [i, row] of rows.entries()) assert.deepEqual(row, {
+    id: i + 1, tags: JSON.stringify([...tags, "归档 新增"]), note: "模拟备注 " + (i + 1),
+    score: 6 + i, global_score: 8.4, source: "manual",
+  });
+  await shot("batch");
+});
+
+for (const mode of ["cancel", "filter", "remote delete", "remote edit"]) {
+  screens("in-flight organization stops on " + mode, async ({ page, db, writes, control, shot }) => {
+    const first = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    control.before = async ({ path, method }) => {
+      if (path === "/api/media" && method === "POST") {
+        first.resolve();
+        await release.promise;
+      }
+    };
+    const remove = page.getByRole("button", { name: /删除已选/ }).first();
+    const saved = page.waitForResponse(r => r.url().includes("/api/media") && r.request().method() === "POST");
+    try {
+      await appendTags(page);
+      await first.promise;
+      assert.equal(await remove.isDisabled(), true);
+      if (mode === "cancel") {
+        await shot("batch-busy");
+        await page.getByRole("button", { name: "取消选择" }).last().click();
+      }
+      if (mode === "filter") await page.getByRole("button", { name: /未开始/ }).first().click();
+      if (mode === "remote delete") await db.prepare("DELETE FROM user_subjects WHERE id=3").run();
+      if (mode === "remote edit") await db.prepare("UPDATE user_subjects SET note='edited' WHERE id=3").run();
+    } finally { release.resolve(); }
+    await saved;
+    if (mode.startsWith("remote")) await page.getByText(/第 2 项未确认/).waitFor();
+    await page.waitForLoadState("networkidle");
+    assert.deepEqual(writes.map(write => write.status), mode.startsWith("remote") ? [200, mode === "remote delete" ? 404 : 409] : [200]);
+    assert.deepEqual(writes[0].body.tags, [...tags, "归档 新增"]);
+    if (mode === "cancel") {
+      await selectAll(page);
+      await remove.click();
+      await page.getByText(/已删除 4 项收藏/).waitFor();
+      assert.deepEqual(writes.map(write => write.method), ["POST", "DELETE", "DELETE", "DELETE", "DELETE"]);
+      assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subjects").first()).n, 0);
+    }
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subjects WHERE id>4").first()).n, 0);
+    if (mode === "remote edit") assert.equal((await db.prepare("SELECT note FROM user_subjects WHERE id=3").first()).note, "edited");
+  });
+}
+
+for (const doubleLoss of [false, true]) {
+  screens("device draft recovers " + (doubleLoss ? "two lost responses" : "a lost creation"), async ({ page, control, db }) => {
+    const posts = [];
+    control.after = async ({ path, req, route, method, status }) => {
+      if (path !== "/api/devices" || method !== "POST") return;
+      posts.push({ status, data: req.postDataJSON() });
+      if (posts.length === 1 || (doubleLoss && posts.length === 3)) {
+        await route.abort("connectionreset");
+        return true;
+      }
+    };
+    await page.goto("/?view=devices");
+    await action(page, "添加设备").waitFor();
+    await addButton(page).click();
+    const name = page.getByLabel("设备名称");
+    const add = action(page, "加入藏品库");
+    await name.fill("初始名称");
+    await page.getByLabel("特性标签").fill("Project Sekai");
+    await page.getByLabel("评价", { exact: true }).fill("模拟备注");
+    await add.click();
+    await page.locator(".detail-save-error").waitFor();
+    await name.fill("修改后名称");
+    await add.click();
+    if (doubleLoss) {
+      await page.locator(".detail-save-error").waitFor();
+      await name.fill("初始名称");
+      await add.click();
+    }
+    await name.waitFor({ state: "hidden" });
+    const expected = doubleLoss ? "初始名称" : "修改后名称";
+    await page.getByText(expected, { exact: true }).first().waitFor();
+    assert.deepEqual(posts.map(p => p.status), doubleLoss ? [200, 200, 200, 200] : [200, 200, 200]);
+    assert.deepEqual(posts[0].data, posts[1].data);
+    for (const { data } of posts.slice(2)) assert.deepEqual(Object.keys(data).sort(), ["expectedUpdatedAt", "id", "name"]);
+    const rows = (await db.prepare("SELECT id,name,tags,review FROM user_devices").all()).results;
+    assert.deepEqual(rows, [{ id: posts[2].data.id, name: expected, tags: JSON.stringify(["Project Sekai"]), review: "模拟备注" }]);
+  });
+}
+
+screens("disabling two-factor authentication hides obsolete recovery codes", async ({ page, control, shot }) => {
+  let enabled = true;
+  control.before = async ({ path, method, req, route }) => {
+    if (path !== "/api/auth/security") return;
+    const respond = async json => { await route.fulfill({ json }); return true; };
+    if (method === "GET") return respond({
+      account: { username: "demo", twoFactorEnabled: enabled, mustChangePassword: false, sessionDuration: 2592000 },
+      durations: [2592000], sessions: [],
+    });
+    const op = req.postDataJSON().action;
+    if (op === "recovery-regenerate") return respond({ ok: true, backupCodes: ["SYNTHETIC-DISPLAY"] });
+    if (op === "2fa-disable") { enabled = false; return respond({ ok: true }); }
+    throw Error("Unexpected mock action");
+  };
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("账号安全", { exact: true }).first().click();
+  const card = page.locator(".twofa-card");
+  for (const [start, finish] of [["重新生成恢复码", "确认生成"], ["关闭两步验证", "确认关闭"]]) {
+    await action(card, start).click();
+    await card.locator("input[type=password]").fill("simulated");
+    await card.getByPlaceholder("6 位动态口令").fill("000000");
+    await action(card, finish).click();
+    if (finish === "确认生成") await card.locator(".backup-codes").waitFor();
+  }
+  await card.getByText("未开启", { exact: true }).waitFor();
+  await card.scrollIntoViewIfNeeded();
+  assert.equal(await card.locator(".backup-codes").count(), 0);
+  await shot("account");
+});
+
+screens("archive review reflects provider IDs and saved links without exporting paths", async ({ db, page, shot }) => {
+  for (const [id, metadata] of [[1, { tmdbId: 123 }], [2, { vndbId: "v42" }], [3, { sources: { anilist: "456" } }]]) {
+    await db.prepare("UPDATE user_subjects SET metadata=? WHERE id=?").bind(JSON.stringify(metadata), id).run();
+  }
+  await openLibrary(page);
+  await page.locator(".archive-review summary").click();
+  const filters = page.locator(".review-filters button");
+  const missing = filters.filter({ hasText: "缺来源" });
+  const noLinks = filters.filter({ hasText: "无存储关联" });
+  assert.match(await missing.innerText(), /1$/);
+  const row = page.locator(".review-rows button").filter({ hasText: "冬日来信" });
+  const toggle = page.locator(".detail-storage-links .detail-source-links-toggle");
+  const link = page.locator(".detail-storage-links article");
+  await row.click();
+  await toggle.click();
+  await page.locator(".detail-storage-add").click();
+  await page.getByLabel("网盘路径").fill("/fixtures/archive");
+  await action(page.locator(".detail-storage-editor"), "保存").click();
+  await link.waitFor();
+  await page.getByLabel("关闭详情").click();
+  await page.locator("#detail-title").waitFor({ state: "hidden" });
+  assert.match(await noLinks.innerText(), /3$/);
+  assert.match(await row.innerText(), /仅关联或未验证/);
+  await missing.scrollIntoViewIfNeeded();
+  await shot("archive");
+  const [file] = await Promise.all([page.waitForEvent("download"), action(page, "导出清单").click()]);
+  const exported = JSON.parse(readFileSync(await file.path(), "utf8"));
+  assert.ok(exported.find(item => item.id === 4).flags.includes("仅关联或未验证"));
+  assert.ok(!JSON.stringify(exported).includes("/fixtures"));
+  await row.click();
+  await toggle.click();
+  await link.getByText("删除", { exact: true }).click();
+  await link.waitFor({ state: "hidden" });
+  await page.getByLabel("关闭详情").click();
+  assert.match(await noLinks.innerText(), /4$/);
+});
+
+screens("reload and Forward select the right work and Back aborts delayed reads", async ({ page, control, shot }) => {
+  const title = page.locator("#detail-title");
+  const open = async text => {
+    await page.locator(".anime-card").filter({ hasText: text }).getByRole("button", { name: /详情/ }).first().click();
+    await title.waitFor();
+  };
+  const back = async () => { await page.goBack(); await title.waitFor({ state: "hidden" }); };
+  await openLibrary(page);
+  await open("冬日来信");
+  await page.reload();
+  await page.getByText("冬日来信", { exact: true }).first().waitFor();
+  await open("薄荷汽水");
+  await back();
+  await page.goForward();
+  await title.waitFor();
+  assert.equal(await page.locator("[role=dialog]").filter({ has: title }).locator("h3").first().textContent(), "薄荷汽水");
+  await shot("forward");
+  await back();
+  const release = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  control.before = async ({ path, method, url }) => {
+    if (path === "/api/media" && method === "GET" && url.searchParams.has("id")) {
+      started.resolve();
+      await release.promise;
+    }
+  };
+  try {
+    await page.goForward();
+    await started.promise;
+    await page.goBack();
+  } finally { release.resolve(); }
+  await page.waitForLoadState("networkidle");
+  assert.equal(await title.isVisible(), false);
+  assert.equal(await page.evaluate(() => history.state?.libraryDetail), undefined);
+});
+
+screens("restored pagination remains interactive and does not cross library boundaries", async ({ db, page, shot }) => {
+  await db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65) " +
+    "INSERT INTO user_devices(user_key,name,category,updated_at) SELECT ?,'模拟设备 ' || i,'audio',i FROM n").bind(owner).run();
+  const pager = page.locator(".collection-pagination:visible").first();
+  const atPage = async n => {
+    await pager.getByText(new RegExp("第 " + n + "/2 页")).waitFor();
+    await page.waitForFunction(pageNumber => new URL(location.href).searchParams.get("page") === pageNumber, n === 1 ? null : String(n));
+    // Allow deferred effects a chance to schedule an unintended second restoration.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    assert.match(await pager.innerText(), new RegExp("第 " + n + "/2 页"));
+  };
+  await page.goto("/?page=2");
+  await atPage(2);
+  await action(pager, "上一页").click();
+  await atPage(1);
+  await action(pager, "下一页").click();
+  await atPage(2);
+  await action(page, "藏品库").click();
+  await page.locator(".device-library").waitFor();
+  await atPage(1);
+  await shot("pager");
+  await action(pager, "下一页").click();
+  await atPage(2);
+  await action(page, "ACGNM").click();
+  await page.locator(".library-panel").waitFor();
+  await atPage(1);
+}, 65);
