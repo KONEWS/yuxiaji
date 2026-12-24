@@ -436,12 +436,16 @@ screens("time-only changes stay quiet and a failed version request recovers on f
   assert.equal(await banner.isVisible(), false);
 });
 
-screens("restored shared photos download only wall previews and reuse the distinct refs", async ({ db, worker, page, control }) => {
+async function seedGalleryPair(worker) {
   const bucket = await worker.getR2Bucket("BUCKET");
   const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/000123";
   await bucket.put(key, Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA=", "base64"),
     { httpMetadata: { contentType: "image/webp" } });
   await bucket.put(key + ".wall-v1.webp", Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQ1UZ0t/+BiOh/AAA=", "base64"));
+}
+
+screens("restored shared photos download only wall previews and reuse the distinct refs", async ({ db, worker, page, control }) => {
+  await seedGalleryPair(worker);
   for (const id of [1, 2]) {
     const path = "/api/media-assets?v=000123&ref=" + (id - 1);
     await db.prepare("UPDATE user_subjects SET type='visual',thumbnail=? WHERE id=?").bind(path, id).run();
@@ -538,3 +542,38 @@ for (const failure of ["unknown write", "lost receipt"]) {
     assert.deepEqual(ops, [{ status_code: unknown ? 102 : 201 }]);
   });
 }
+
+screens("the gallery editor repairs an overlong legacy cover without changing private fields", async ({ page, db, worker, writes, shot }) => {
+  const old = "https://fixture.invalid/" + "x".repeat(512);
+  await db.prepare("UPDATE user_subjects SET type='visual',thumbnail=? WHERE id=1").bind(old).run();
+  const fresh = "/api/media-assets?v=000123";
+  await seedGalleryPair(worker);
+  const read = () => db.prepare("SELECT id,note,score,global_score,tags,thumbnail FROM user_subjects WHERE id=1").first();
+  const before = await read();
+  await page.goto("/?media=visual&status=all");
+  const retry = page.getByRole("button", { name: "重新加载 晴空列车" });
+  await retry.click();
+  await retry.waitFor();
+  assert.equal(await page.locator(".gallery-viewer").count(), 0);
+  const details = page.getByRole("button", { name: "查看详情 晴空列车" });
+  await details.waitFor();
+  await shot("broken-cover");
+  await details.click();
+  await action(page, "编辑作品").click();
+  const edit = page.locator(".photo-edit-dialog");
+  await edit.locator(".photo-manage summary").click();
+  await edit.getByLabel("移除第 1 张图片").click();
+  await edit.getByLabel("画廊图片地址").fill(fresh);
+  await action(edit, "添加地址").click();
+  await action(edit.locator(".photo-heading"), "保存").click();
+  await edit.waitFor({ state: "hidden" });
+  assert.deepEqual(writes.map(write => write.status), [200]);
+  assert.ok(writes[0].body.expectedRevision);
+  assert.equal(writes[0].body.id, before.id);
+  assert.deepEqual(await read(), { ...before, thumbnail: fresh });
+  assert.deepEqual(await db.prepare("SELECT subject_id,thumbnail,is_cover FROM user_subject_images").first(),
+    { subject_id: 1, thumbnail: fresh, is_cover: 1 });
+  await page.getByLabel("关闭大图").click();
+  await page.waitForFunction(() => document.querySelector(".gallery-wall img")?.naturalWidth === 4);
+  await shot("repaired-cover");
+}, 1);

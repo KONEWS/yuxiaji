@@ -4,7 +4,7 @@ import { userSubjectImages, userSubjects } from "../../db/schema";
 import { mediaPatch, TagInputError } from "./media-write";
 import type { sanitizeSubject } from "../api/media/route";
 import { hasAgentPermission, type AgentIdentity } from "./agent-auth";
-import { cleanupDeletedGalleryAssets, GalleryInputError, galleryWithNewCover, planGalleryImageSync, sanitizeGalleryImages, type GalleryImageInput } from "./gallery-images";
+import { cleanupDeletedGalleryAssets, GalleryInputError, planSubjectGalleryUpdate, type GalleryImageInput } from "./gallery-images";
 import { mediaRevision, MediaConflictError, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
 
 export class GalleryPermissionError extends Error {
@@ -40,19 +40,15 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
   if (canRemove && existing.image && existing.image !== next.image) unused.push(existing.image);
   if (canRemove && existing.type !== "visual" && existing.thumbnail && existing.thumbnail !== next.thumbnail) unused.push(existing.thumbnail);
   if (next.type === "visual") {
-    let images = body.images;
-    if (images === undefined && next.thumbnail && next.thumbnail !== existing.thumbnail) {
-      images = galleryWithNewCover(rows, existing.type === "visual" ? existing.thumbnail : "", next.thumbnail);
-    }
-    // A legacy gallery may still have only a subject thumbnail.
-    if (existing.type === "visual" && !rows.length && existing.thumbnail && !canRemove &&
-        (images === undefined ? next.thumbnail !== existing.thumbnail :
-          !sanitizeGalleryImages(images).some(image => image.thumbnail === existing.thumbnail))) throw new GalleryPermissionError();
+    const plan = planSubjectGalleryUpdate(db, existing, rows, next.thumbnail, body);
+    const legacy = existing.type === "visual" && !rows.length && existing.thumbnail;
     const unversioned = existing.type === "visual" && body.expectedRevision === undefined;
-    if (unversioned && images === undefined && !rows.length && existing.thumbnail && !next.thumbnail) throw new MediaConflictError();
-    if (images !== undefined) {
-      const plan = planGalleryImageSync(db, userKey, id, images, rows, existing.type === "visual" ? existing.thumbnail : "");
-      if (plan.removedUrls.length && !canRemove) throw new GalleryPermissionError();
+    if (!plan && legacy && !next.thumbnail) {
+      if (!canRemove) throw new GalleryPermissionError();
+      if (unversioned) throw new MediaConflictError();
+    }
+    if (plan) {
+      if (!canRemove && (plan.removedUrls.length || (legacy && !plan.images.some(image => image.thumbnail === legacy)))) throw new GalleryPermissionError();
       if (unversioned && body.images !== undefined && !isGalleryAppend(plan.original, plan.images)) throw new MediaConflictError();
       writes.push(...plan.writes);
       unused.push(...plan.removedUrls);

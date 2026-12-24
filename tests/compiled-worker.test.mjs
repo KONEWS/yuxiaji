@@ -835,3 +835,106 @@ test("a legacy gallery thumbnail is checked before clipping or reserving a creat
   assert.equal((await fixture.db.prepare("SELECT thumbnail FROM user_subjects WHERE id=99").first()).thumbnail, historical);
   assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM user_subject_images WHERE subject_id=99").first()).n, 0);
 });
+
+test("versioned replacement can clear or repair a long legacy cover without accepting new long URLs", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner, hikari } = fixture;
+  const browser = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  const restricted = agentApi(fixture, hikari);
+  const legacy = "/test/" + "l".repeat(4090);
+  for (const [index, path] of ["/api/gallery/images", "/api/media", "media", "gallery"].entries()) {
+    const id = 1 + index;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Repair',?,1)").bind(id, owner, legacy).run();
+    const read = async () => (await browser("/api/gallery/images?subjectId=" + id)).body;
+    const { revision } = await read();
+    const change = (images, expectedRevision = revision) => {
+      const payload = { id, subjectId: id, expectedRevision, images };
+      return path.startsWith("/") ? browser(path, path === "/api/media" ? "POST" : "PATCH", payload) : agent(path, "PATCH", payload);
+    };
+    assert.equal((await change([], "stale")).status, 409);
+    assert.equal((await change([legacy + "new"])).status, 400);
+    assert.equal((await read()).revision, revision);
+    assert.equal((await restricted("gallery", "PATCH", { id, expectedRevision: revision, images: [] })).status, 403);
+    const replacement = index % 2 ? ["/test/repaired"] : [];
+    assert.equal((await change(replacement)).status, 200, path);
+    assert.deepEqual((await read()).images.map(i => i.thumbnail), replacement);
+    const row = await db.prepare("SELECT thumbnail FROM user_subjects WHERE id=?").bind(id).first();
+    assert.equal(row.thumbnail, replacement[0] || "");
+  }
+});
+
+test("an existing long thumbnail can survive append and reorder without being copied to another gallery", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner, hikari } = fixture;
+  const browser = await browserApi(fixture);
+  const legacy = "/test/" + "l".repeat(700);
+  for (const id of [1, 2]) {
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Keep',?,1)").bind(id, owner, legacy).run();
+    const append = id === 1
+      ? await browser("/api/gallery/images", "POST", { subjectId: id, images: ["/test/new"] })
+      : await agentApi(fixture, hikari)("gallery", "PATCH", { id, images: [legacy, "/test/new"] });
+    assert.equal(append.status, id === 1 ? 201 : 200);
+    const read = async () => (await browser("/api/gallery/images?subjectId=" + id)).body;
+    const current = await read();
+    assert.deepEqual(current.images.map(i => i.thumbnail), [legacy, "/test/new"]);
+    assert.equal(current.images[0].isCover, true);
+    assert.equal((await browser("/api/gallery/images", "PATCH", {
+      subjectId: id, expectedRevision: current.revision, images: ["/test/new", legacy],
+    })).status, 200);
+    const next = await read();
+    assert.equal(next.images[1].thumbnail, legacy);
+    assert.equal(next.images[1].id, current.images[0].id);
+    assert.equal(next.images[1].isCover, true);
+  }
+  assert.equal((await browser("/api/media", "POST", { mediaType: "visual", title: "Other", images: [legacy] })).status, 400);
+});
+
+for (const client of ["Agent", "browser"]) {
+  test(client + " conversion to gallery preserves the media cover, display, preview and private fields", async t => {
+    const fixture = await isolatedWorker(t);
+    const { db, worker, owner } = fixture;
+    const browser = await browserApi(fixture);
+    const agent = agentApi(fixture);
+    const url = "/api/media-assets?v=000123";
+    const key = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/000123";
+    const r2 = await worker.getR2Bucket("BUCKET");
+    await r2.put(key, "display");
+    await r2.put(key + ".wall-v1.webp", "preview");
+    const input = { mediaType: "anime", title: "Convert", image: url, note: "Keep", tags: ["Project Sekai"], score: 8, globalScore: 7.5 };
+    const { id, revision } = (await browser("/api/media", "POST", input)).body.subject;
+    const patch = { id, mediaType: "visual", expectedRevision: revision };
+    const converted = client === "Agent" ? await agent("media", "PATCH", patch) : await browser("/api/media", "POST", patch);
+    assert.equal(converted.status, 200);
+    const record = (await browser("/api/media?id=" + id)).body.subjects[0];
+    assert.equal(record.thumbnail, url);
+    assert.deepEqual(record.images.map(image => [image.thumbnail, image.isCover]), [[url, true]]);
+    assert.ok(record.images[0].id > 0);
+    assert.equal(await (await r2.get(key)).text(), "display");
+    assert.equal(await (await r2.get(key + ".wall-v1.webp")).text(), "preview");
+    const row = await db.prepare("SELECT note,score,global_score,tags FROM user_subjects WHERE id=?").bind(id).first();
+    assert.deepEqual(row, { note: "Keep", score: 8, global_score: 7.5, tags: JSON.stringify(input.tags) });
+  });
+}
+
+test("implicit gallery conversion retains distinct stored artwork and honors explicit image lists", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const browser = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  const primary = "/test/thumb";
+  const cover = "/test/" + "a".repeat(730);
+  for (const [index, images] of [undefined, [], ["/test/replacement"]].entries()) {
+    const id = index + 1;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,image,updated_at) VALUES(?,?,'video','Both',?,?,1)")
+      .bind(id, owner, primary, cover).run();
+    const read = async () => (await browser("/api/media?id=" + id)).body.subjects[0];
+    const patch = { id, mediaType: "visual", expectedRevision: (await read()).revision, images };
+    assert.equal((await agent("media", "PATCH", patch)).status, 200);
+    const record = await read();
+    const expected = images ?? [primary, cover];
+    assert.deepEqual(record.images.map(image => image.thumbnail), expected);
+    assert.equal(record.thumbnail || "", expected[0] || "");
+    assert.ok(record.images.every((image, i) => image.id > 0 && image.isCover === (i === 0)));
+  }
+});

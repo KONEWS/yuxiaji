@@ -26,7 +26,7 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
   const [attempt, setAttempt] = useState(initialAttempt);
   const { src, title, count, position } = photo;
   const retry = attempt >= 2 && selected === undefined;
-  return <button type="button" className="gallery-picture"
+  return <button type="button" className={retry ? "gallery-picture is-failed" : "gallery-picture"}
     aria-label={selected !== undefined ? `选择整件作品 ${label}` : retry ? `重新加载 ${label}` : src ? `查看 ${label}` : `编辑 ${title}`}
     aria-pressed={selected} onClick={retry ? () => setAttempt(0) : onClick}>
     {!src ? <span className="gallery-missing">{title} · 添加图片</span> :

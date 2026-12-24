@@ -5,7 +5,7 @@ import { mediaPatch, TagInputError, validateTagList } from "../../lib/media-writ
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
 import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
-import { createWithGallery, initialGalleryImages, GalleryInputError, galleryImageAddress, galleryWithNewCover, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planGalleryImageSync, type GalleryImageRow } from "../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, GalleryInputError, galleryImageAddress, hasGalleryCoverInput, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planSubjectGalleryUpdate, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
 import { groupStorageLinkRows } from "../../lib/media-storage-link-batches";
 import { presentMediaStorageLink } from "../../lib/media-storage-links";
@@ -59,7 +59,7 @@ function subjectThumbnail(type: string, body: Record<string, unknown>, patch: Re
   if (type === "video" || patch.images !== undefined) return parseText(body.thumbnail || body.image, 500);
   // Keep an untouched historical value intact. Otherwise check the selected
   // cover (including the empty-thumbnail fallback) before any truncation.
-  if (!["thumbnail", "thumbnailUrl", "image", "cover"].some(key => Object.hasOwn(patch, key))) {
+  if (!hasGalleryCoverInput(patch)) {
     return typeof body.thumbnail === "string" ? body.thumbnail : "";
   }
   const address = body.thumbnail === "" ? body.image : body.thumbnail ?? body.image;
@@ -297,13 +297,9 @@ export async function POST(request: Request) {
       const writes: MediaWriteQuery[] = [db.update(userSubjects).set(mediaPatch(updated, existing.type, body)).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key)))];
       const unusedUrls: string[] = existing.image && updated.image !== existing.image ? [existing.image] : [];
       if (updated.type === "visual") {
-        let images = body.images;
-        if (images === undefined && updated.thumbnail && updated.thumbnail !== existing.thumbnail) {
-          images = galleryWithNewCover(existingImages, existing.type === "visual" ? existing.thumbnail : "", updated.thumbnail);
-        }
-        if (images === undefined && !existingImages.length && existing.thumbnail && !updated.thumbnail && expectedRevision === undefined) throw new MediaConflictError();
-        if (images !== undefined) {
-          const plan = planGalleryImageSync(db, key, requestedId, images, existingImages, existing.type === "visual" ? existing.thumbnail : "");
+        const plan = planSubjectGalleryUpdate(db, existing, existingImages, updated.thumbnail, body);
+        if (!plan && !existingImages.length && existing.thumbnail && !updated.thumbnail && expectedRevision === undefined) throw new MediaConflictError();
+        if (plan) {
           writes.push(...plan.writes);
           unusedUrls.push(...plan.removedUrls);
         }

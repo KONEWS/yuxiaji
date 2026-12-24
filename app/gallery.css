@@ -282,6 +282,13 @@ html:has(.gallery-viewer[open]) { overflow: hidden; }
   .gallery-tile .gallery-count { top: 5px; right: 5px; font-size: 10px; padding: 3px 6px; }
   .viewer-bar, .viewer-tools { padding-inline: 12px; gap: 8px; }
 }
+/* A broken image uses its main button for retry. Keep the separate details
+   button visible and tappable, even where normal captions are hidden. */
+.gallery-wall .gallery-picture.is-failed { height: calc(100% - 44px); }
+.gallery-wall .gallery-picture.is-failed + .gallery-caption {
+  display: flex; opacity: 1; pointer-events: auto; padding: 8px 12px;
+  background: #10132273; border-top: 1px solid #ffffff30;
+}
 @media (prefers-reduced-motion: reduce) {
   .gallery-picture > img, .gallery-wall .gallery-caption { transition: none; }
   .gallery-picture:hover > img { transform: none; }

@@ -54,7 +54,10 @@ export function sanitizeGalleryImages(value: unknown, existing: GalleryImageInpu
     const record = typeof candidate === "string" ? { thumbnail: candidate }
       : candidate && typeof candidate === "object" && !Array.isArray(candidate) ? candidate as Record<string, unknown> : null;
     if (!record) throw new GalleryInputError("画廊图片必须提供图片地址");
-    const thumbnail = galleryImageAddress(record.thumbnail ?? record.url);
+    const address = record.thumbnail ?? record.url;
+    // Imported URLs can predate the input limit. Only exact matches in this
+    // subject's own snapshot can be retained without validating a new URL.
+    const thumbnail = typeof address === "string" && byUrl.has(address) ? address : galleryImageAddress(address);
     if (unique.has(thumbnail)) continue;
     if (images.length >= MAX_GALLERY_IMAGES) throw new GalleryInputError(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
     unique.add(thumbnail);
@@ -191,7 +194,8 @@ export async function gallerySnapshot(db: Database, userKey: string, id: number)
 
 async function applyImages(db: Database, userKey: string, subjectId: number,
   current: Awaited<ReturnType<typeof gallerySnapshot>>, value: unknown) {
-  const plan = planGalleryImageSync(db, userKey, subjectId, value, current.rows, current.legacy?.thumbnail);
+  const original = storedImages(current.rows, current.legacy?.thumbnail);
+  const plan = planGalleryImageSync(db, userKey, subjectId, value, current.rows, original);
   await writeMediaSnapshot(db, userKey, subjectId, current.snapshot, plan.writes);
   await removeUnusedAssets(db, userKey, plan.removedUrls);
   return galleryImagesForSubject(db, userKey, subjectId);
@@ -203,19 +207,45 @@ export async function syncGalleryImages(db: Database, userKey: string, subjectId
   return applyImages(db, userKey, subjectId, current, value);
 }
 
-export function galleryWithNewCover(rows: GalleryImageRow[], legacy: string, thumbnail: string) {
-  const images = rows.length ? rows : legacy ? [{ thumbnail: legacy }] : [];
-  const ordered = images.map(image => ({ ...image, isCover: image.thumbnail === thumbnail }));
-  if (!ordered.some(image => image.isCover)) ordered.push({ thumbnail, isCover: true });
-  return ordered;
+function storedImages(rows: GalleryImageRow[], ...covers: (string | null | undefined)[]): GalleryImageInput[] {
+  if (rows.length) return [...rows];
+  // These are existing references, not new input. In particular, a user
+  // must be able to remove an old URL that no longer meets the write limit.
+  const urls = new Set(covers.filter((url): url is string => Boolean(url?.trim())));
+  return Array.from(urls, (thumbnail, sortOrder) => ({
+    thumbnail, sortOrder, isCover: sortOrder === 0, imageHash: "", sourceUrl: "", width: null, height: null, mime: "",
+  }));
+}
+
+export function hasGalleryCoverInput(body: Record<string, unknown>) {
+  return ["thumbnail", "thumbnailUrl", "image", "cover"].some(key => Object.hasOwn(body, key));
+}
+
+/** Both browser and Agent edits must carry the source artwork into a
+ * gallery before any cleanup can consider the old media cover unused. */
+export function planSubjectGalleryUpdate(db: Database, existing: typeof userSubjects.$inferSelect,
+  rows: GalleryImageRow[], thumbnail: string, body: Record<string, unknown>) {
+  const converting = existing.type !== "visual";
+  const original = storedImages(rows, existing.thumbnail, converting ? existing.image : null);
+  let images = body.images;
+  if (images === undefined) {
+    if (converting) {
+      images = hasGalleryCoverInput(body) ? (thumbnail ? [thumbnail] : []) : original;
+    } else {
+      if (!thumbnail || thumbnail === existing.thumbnail) return;
+      const ordered = original.map(image => ({ ...image, isCover: image.thumbnail === thumbnail }));
+      images = ordered.some(image => image.isCover) ? ordered : [...ordered, { thumbnail, isCover: true }];
+    }
+  }
+  return planGalleryImageSync(db, existing.userKey, existing.id, images, rows, original);
 }
 
 /** Plan image replacement without executing any writes.
  * The caller commits this together with its media snapshot guard in one D1
  * batch, so an Agent append cannot be mistaken for an intentional deletion.
  */
-export function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown, existing: GalleryImageRow[], legacy = "") {
-  const original = existing.length || !legacy ? existing : sanitizeGalleryImages([legacy]);
+function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown,
+  existing: GalleryImageRow[], original: GalleryImageInput[]) {
   const images = sanitizeGalleryImages(value, original);
   const retainedIds = new Set<number>();
   const writes: MediaWriteQuery[] = [];
@@ -247,12 +277,12 @@ export function planGalleryImageSync(db: Database, userKey: string, subjectId: n
 
 export async function appendGalleryImages(db: Database, userKey: string, subjectId: number, values: unknown[]) {
   const current = await gallerySnapshot(db, userKey, subjectId);
-  const next: GalleryImageInput[] = current.legacy ? sanitizeGalleryImages([current.legacy]) : [...current.rows];
+  const next = storedImages(current.rows, current.legacy?.thumbnail);
   const chosen: string[] = [];
   const added = new Set<string>();
   let changed = Boolean(current.legacy && values.length);
   for (const value of values) {
-    const [image] = sanitizeGalleryImages([value]);
+    const [image] = sanitizeGalleryImages([value], next);
     const duplicate = next.find(row => row.thumbnail === image.thumbnail || Boolean(image.imageHash && row.imageHash === image.imageHash));
     const chosenUrl = duplicate?.thumbnail ?? image.thumbnail;
     chosen.push(chosenUrl);
