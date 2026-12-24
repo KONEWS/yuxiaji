@@ -54,7 +54,7 @@ function PhotoDetails({ photo, labels, resolution, edit, pending }: {
 }
 
 export type GalleryEditor = Pick<ComponentProps<typeof DetailDrawer>,
-  "collections" | "remove" | "uploadImage" | "imageUploading" | "visualSubtypeLabels" | "videoSubtypeLabels" | "syncSettings"
+  "collections" | "onStorageChange" | "remove" | "uploadImage" | "imageUploading" | "visualSubtypeLabels" | "videoSubtypeLabels" | "syncSettings"
 > & {
   titleMode: string;
   pending: (id: number) => boolean;
@@ -252,7 +252,11 @@ export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, in
       </div>
       {editing && <div className="photo-editor">
         <LazyPanel close={cancel} fallback={<div className="photo-heading"><button type="button" onClick={cancel}>取消编辑</button></div>}>
-          <Drawer {...editor} embedded item={item} close={cancel} viewerGuard={viewerGuard} galleryCheck={editing} retryCheck={edit}
+          <Drawer {...editor} onStorageChange={(id, storageLinks) => {
+            editor.onStorageChange(id, storageLinks);
+            setEditing(current => current && "latest" in current && current.latest.id === id
+              ? { ...current, latest: { ...current.latest, storageLinks } } : current);
+          }} embedded item={item} close={cancel} viewerGuard={viewerGuard} galleryCheck={editing} retryCheck={edit}
             remove={(id) => { editor.remove(id); close(); }}
             save={save} />
         </LazyPanel>

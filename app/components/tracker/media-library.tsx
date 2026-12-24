@@ -200,7 +200,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
   const filterCount = props.activeTags.length + Number(props.activeCollection !== "all");
   const musicShelf = props.activeMedia === "music" && props.musicLayout === "grid";
   const groups = useMemo(() => musicShelf ? groupMusicBy(props.visibleAnime, musicGroupMode) : [], [musicShelf, props.visibleAnime, musicGroupMode]);
-  const { items: pageItems, anchor: pageAnchor, range: pageRange, total: pageTotal, go: goPage } = useCollectionPage(props.visibleAnime, musicShelf ? musicGroupMode : "", undefined, props.ready && !isGallery);
+  const { items: pageItems, anchor: pageAnchor, range: pageRange, total: pageTotal, go: goPage } = useCollectionPage(props.visibleAnime, musicShelf ? musicGroupMode : "", undefined, props.ready && !isGallery && "media");
   const catalogNo = useMemo(() => new Map(musicShelf ? props.visibleAnime.map((item, index) => [item.id, index + 1] as const) : []), [musicShelf, props.visibleAnime]);
   const musicStats = useMemo(() => {
     if (props.activeMedia !== "music") return null;

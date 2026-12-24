@@ -467,7 +467,7 @@ test("archive review keeps private paths out of reports and distinguishes stale 
 });
 
 // @ts-expect-error Node loads the source TypeScript directly.
-import { libraryLocation } from "../app/lib/library-location.ts";
+import { detailFromHistory, libraryLocation, pageForScope } from "../app/lib/library-location.ts";
 test("library URL restores validated navigation fields, never free-text queries", () => {
   assert.deepEqual(libraryLocation("?media=visual&status=all&page=3&q=secret&view=oops&collection=Demo&sort=oldest"), {
     media: "visual", status: "all", page: 2, view: "acg", collection: "Demo", sort: "oldest", standalone: false,
@@ -509,4 +509,43 @@ test("organization respects exact stored tags through serialization and stops on
     if (next.id === 2) throw new Error("conflict");
   }, () => {}), /conflict/);
   assert.deepEqual(saved, [1, 1, 2]);
+});
+
+test("archive review recognizes supported source IDs without trusting empty labels", () => {
+  const rows = archiveReview([
+    { id: 1, metadata: { tmdbId: 123 } },
+    { id: 2, metadata: { vndbId: "v42" } },
+    { id: 3, metadata: { sources: { anilist: "456" } } },
+    { id: 4, metadata: { sources: { google_books: "volume" } } },
+    { id: 5, metadata: { identifiers: { isbn13: "9781234567890" } } },
+    { id: 6, pixivPid: " ", metadata: { sources: { anilist: " " } } },
+    { id: 7, metadata: { provider: "tmdb", sources: { other: "label" } } },
+  ] as Anime[], 0);
+  assert.deepEqual(rows.filter(row => row.flags.includes("缺来源")).map(row => row.id), [6, 7]);
+});
+
+test("archive review groups per-image sources with work sources, without exposing URLs", () => {
+  const url = "https://example.invalid/one";
+  const rows = archiveReview([
+    entry(1, { images: [{ sourceUrl: " " + url + " " }, { sourceUrl: url }] }),
+    entry(2, { images: [{ sourceUrl: url }] }),
+    entry(3, { twitterSource: "other\n" + url }),
+    entry(4, { images: [{ sourceUrl: " " }] }),
+  ], 0);
+  assert.deepEqual(rows.map(row => row.related), [[2, 3], [1, 3], [1, 2], []]);
+  assert.doesNotMatch(JSON.stringify(rows), /example|other/);
+});
+
+test("pagination restores only within the matching library and validates detail markers", () => {
+  for (const [search, expected] of [
+    ["?page=3", [2, 0, 0]],
+    ["?media=visual&page=3", [0, 2, 0]],
+    ["?view=devices&media=visual&page=3", [0, 0, 2]],
+  ] as const) {
+    assert.deepEqual((["media", "gallery", "devices"] as const).map(scope => pageForScope(search, scope)), expected);
+  }
+  assert.equal(detailFromHistory({ libraryDetail: 3 }), 3);
+  for (const state of [null, {}, { libraryDetail: "3" }, { libraryDetail: -1 }, { libraryDetail: 2.5 }]) {
+    assert.equal(detailFromHistory(state), undefined);
+  }
 });

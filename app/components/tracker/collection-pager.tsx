@@ -1,11 +1,11 @@
 "use client";
 
-import { libraryLocation, setPageLocation } from "../../lib/library-location";
+import { pageForScope, setPageLocation, type PageScope } from "../../lib/library-location";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { collectionPage, pageNumbers } from "../../lib/collection-page";
 
 /** Bound mounted cards without changing the full collection used for search/selection. */
-export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "", starts?: number[], sync = false) {
+export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "", starts?: number[], sync: PageScope | false = false) {
   const [position, setPosition] = useState({ signature: "", page: 0 });
   const restored = useRef(false);
   const anchor = useRef<HTMLDivElement>(null);
@@ -21,10 +21,10 @@ export function useCollectionPage<T extends { id: number | string }>(items: T[],
     if (!sync) return;
     if (!restored.current) {
       restored.current = true;
-      const initial = Math.min(libraryLocation(location.search).page, Math.max(0, range.pages - 1));
+      const initial = Math.min(pageForScope(location.search, sync), Math.max(0, range.pages - 1));
       if (initial) {
         const timer = setTimeout(() => setPosition({ signature, page: initial }), 0);
-        return () => clearTimeout(timer);
+        return () => { clearTimeout(timer); restored.current = false; };
       }
     }
     setPageLocation(range.page);

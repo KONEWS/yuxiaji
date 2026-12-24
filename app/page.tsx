@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, loadDevices, loadMedia, loadTrackerState, removeDevice, removeMedia, saveDevice, saveMedia, saveTrackerState, searchRemoteAnime, uploadAvatar, uploadCustomBackground, uploadMediaImage, type DevicePayload, type MediaRecordPayload, type MediaUpdatePayload } from "./lib/client-api";
+import { ClientApiError, customBackgroundUrl, fetchSubjectDetail, highResCoverUrl, loadAiringSchedules, loadDevices, loadMedia, loadTrackerState, removeDevice, removeMedia, saveDevice, saveMedia, saveTrackerState, searchRemoteAnime, uploadAvatar, uploadCustomBackground, uploadMediaImage, type DevicePayload, type MediaStorageLink, type MediaRecordPayload, type MediaUpdatePayload } from "./lib/client-api";
 import { DEFAULT_AVATAR_INITIAL, defaultDeviceCategoryLabels, defaultDeviceSubCategories, defaultSyncSettings, defaultTagPreferences, deviceCategoriesForPreferences, isCollectionMediaType, normalizeDeviceCategoryLabels, normalizeDeviceSubCategories, normalizeMediaMetadata, normalizeMediaType, normalizeSyncSettings, normalizeTagPreferences, normalizeMediaSubtype, normalizeVideoSubtypeLabels, normalizeVisualSubtypeLabels, tagDisplayName, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap, type SyncField, type SyncProvider, type SyncSettings, type TagPreferences, type SubtypeLabels, type SubtypeMedia } from "./lib/constants";
-import { libraryLocation } from "./lib/library-location";
+import { detailFromHistory, libraryLocation } from "./lib/library-location";
 import { CollectionSummary } from "./components/tracker/collection-summary";
 import { protectUnsavedChanges } from "./components/tracker/use-dialog-behavior";
 import { DeviceLibrary, normalizeDevice } from "./components/tracker/device-library";
@@ -323,7 +323,15 @@ export default function Home() {
   const [activeView, setActiveView] = useState<View>("acg");
   const [locationReady, setLocationReady] = useState(false);
   const detailGuard = useRef<(() => boolean) | null>(null);
+  const detailNavigation = useRef<AbortController | null>(null);
+  const restoreAfterClose = useRef<number | undefined>(undefined);
   useEffect(() => {
+    // A reload mounts the library without a drawer. Preserve the router's other fields.
+    if (history.state?.libraryDetail !== undefined) {
+      const state = { ...history.state };
+      delete state.libraryDetail;
+      history.replaceState(state, "", location.href);
+    }
     const start = libraryLocation(location.search);
     const timer = setTimeout(() => {
       setActiveView(start.view);
@@ -954,6 +962,14 @@ export default function Home() {
     setCalendarDay(day);
     setModal("calendar");
   };
+  const storageChanged = (id: number, storageLinks: MediaStorageLink[]) => {
+    const confirmed = confirmedMedia.current.get(id);
+    if (confirmed) {
+      confirmedMedia.current.set(id, { ...confirmed, storageLinks });
+      if (stateLoaded && !mediaLoadError) cacheConfirmedMedia();
+    }
+    setAnime(items => items.map(item => item.id === id ? { ...item, storageLinks } : item));
+  };
   const loadDetail = async (id: number, signal?: AbortSignal) => {
     const queueId = mediaLocalIds.current.get(id) || id;
     if (mediaSaveStates[queueId] !== undefined) throw new Error("这条收藏还有未确认的修改，请先重试保存，或刷新核对云端内容。");
@@ -966,16 +982,26 @@ export default function Home() {
     if (current.id !== id) throw new Error("作品编号不匹配，请重新核对。");
     const previous = confirmedMedia.current.get(current.id);
     confirmedMedia.current.set(current.id, current);
-    if (stateLoaded && !mediaLoadError && previous?.revision !== current.revision) cacheConfirmedMedia();
+    if (stateLoaded && !mediaLoadError && (previous?.revision !== current.revision ||
+        JSON.stringify(previous?.storageLinks) !== JSON.stringify(current.storageLinks))) cacheConfirmedMedia();
     setAnime((items) => items.map((item) => item.id === id ? current : item));
     return current;
   };
-  const openDetails = async (id: number) => {
+  const openDetails = async (id: number, restoring = false) => {
+    detailNavigation.current?.abort();
+    const controller = new AbortController();
+    detailNavigation.current = controller;
     try {
-      if (!await loadDetail(id)) return;
-      if (!history.state?.libraryDetail) history.pushState({ ...history.state, libraryDetail: id }, "", location.href);
+      if (!await loadDetail(id, controller.signal) || controller.signal.aborted) return;
+      const marker = detailFromHistory(history.state);
+      if (restoring && marker !== id) return;
+      if (marker !== id) history.pushState({ ...history.state, libraryDetail: id }, "", location.href);
       setDetailId(id); setModal("detail");
-    } catch (error) { setToast(error instanceof Error ? error.message : "读取收藏详情失败，请重试。"); }
+    } catch (error) {
+      if (!controller.signal.aborted) setToast(error instanceof Error ? error.message : "读取收藏详情失败，请重试。");
+    } finally {
+      if (detailNavigation.current === controller) detailNavigation.current = null;
+    }
   };
   const discardDetailEdits = (id: number) => {
     const queueId = mediaLocalIds.current.get(id) || id;
@@ -991,7 +1017,7 @@ export default function Home() {
   const closeSecondary = (after?: () => void) => {
     if (!modal || closingModal) return;
     const closing = modal;
-    if (closing === "detail" && history.state?.libraryDetail) history.back();
+    if (closing === "detail" && detailFromHistory(history.state) === detailId) history.back();
     setClosingModal(closing);
     window.setTimeout(() => {
       setModal(null); setClosingModal(null);
@@ -1002,18 +1028,31 @@ export default function Home() {
       after?.();
     }, 190);
   };
+  useEffect(() => () => detailNavigation.current?.abort(), [activeView, activeMedia, activeStatus, modal]);
   useEffect(() => {
+    // A second Back or Forward may arrive during the drawer's exit animation.
+    if (!modal && restoreAfterClose.current !== undefined) {
+      const id = restoreAfterClose.current;
+      restoreAfterClose.current = undefined;
+      if (detailFromHistory(history.state) === id) void openDetails(id, true);
+    }
     const pop = () => {
-      if (closingModal) return;
-      if (modal === "detail" && detailId && !history.state?.libraryDetail) {
-        if (!detailGuard.current?.()) {
+      detailNavigation.current?.abort();
+      const target = detailFromHistory(history.state);
+      if (closingModal) {
+        if (closingModal === "detail") restoreAfterClose.current = target;
+        return;
+      }
+      if (modal === "detail" && detailId && target !== detailId) {
+        if (detailGuard.current && !detailGuard.current()) {
           history.pushState({ ...history.state, libraryDetail: detailId }, "", location.href);
           return;
         }
+        restoreAfterClose.current = target;
         discardDetailEdits(detailId);
         closeSecondary();
-      } else if (!modal && history.state?.libraryDetail) {
-        void openDetails(history.state.libraryDetail);
+      } else if (!modal && target) {
+        void openDetails(target, true);
       }
     };
     window.addEventListener("popstate", pop);
@@ -1417,7 +1456,7 @@ export default function Home() {
       />}
       {activeView === "acg" ? <MediaLibrary batch={{ busy: batchBusy, begin: beginBatch }} searchQuery={listQuery} searchGroups={searchGroups} ready={locationReady && stateLoaded && !mediaLoadError} searching={searchingLibrary} clearSearch={() => setListQuery("")}
         galleryEditor={{
-          load: loadDetail, pending: (id) => pendingMediaChanges.current.has(mediaLocalIds.current.get(id) || id) || mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
+          load: loadDetail, onStorageChange: storageChanged, pending: (id) => pendingMediaChanges.current.has(mediaLocalIds.current.get(id) || id) || mediaSaveStates[mediaLocalIds.current.get(id) || id] !== undefined, discard: discardDetailEdits, remove: removeAnime,
           save: async (item, original) => {
             await persistAnime(item, original);
             return confirmedMedia.current.get(item.id) || item;
@@ -1469,7 +1508,7 @@ export default function Home() {
     {modal === "connectivity" && <ConnectivityModal close={() => closeSecondary()} />}
     {modal === "calendar" && <CalendarModal initialDay={calendarDay} close={() => closeSecondary()} titleMode={titleMode} anime={anime} airingSchedules={airingSchedules} toggle={(entry) => toggleCalendarTracking(entry, Date.now())} refreshSchedules={refreshAiringSchedules} />}
     {modal === "complete" && completionId !== null && <CompletionModal item={anime.find((item) => item.id === completionId)} close={() => closeSecondary()} confirm={() => completeAnime(Date.now())} />}
-    {detailItem && <DetailDrawer viewerGuard={detailGuard} key={detailItem.id} item={detailItem} collections={collections} close={() => { discardDetailEdits(detailItem.id); closeSecondary(); }} save={saveDetails} remove={removeAnime} uploadImage={uploadImageAsset} imageUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} videoSubtypeLabels={videoSubtypeLabels} syncSettings={syncSettings} />}
+    {detailItem && <DetailDrawer onStorageChange={storageChanged} viewerGuard={detailGuard} key={detailItem.id} item={detailItem} collections={collections} close={() => { discardDetailEdits(detailItem.id); closeSecondary(); }} save={saveDetails} remove={removeAnime} uploadImage={uploadImageAsset} imageUploading={thumbnailUploading} visualSubtypeLabels={visualSubtypeLabels} videoSubtypeLabels={videoSubtypeLabels} syncSettings={syncSettings} />}
     {subtypeMedia && <SubtypeModal media={subtypeMedia}
       labels={subtypeMedia === "visual" ? visualSubtypeLabels : videoSubtypeLabels}
       close={closeSubtypeManager} save={(labels) => saveSubtypes(subtypeMedia, labels, Date.now())} />}

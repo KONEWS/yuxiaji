@@ -311,6 +311,12 @@ npx wrangler deploy --config wrangler.jsonc
 - 首页只在搜索时创建全文匹配用的字符串。账号安全面板、MCP 连接器和背景编辑器按需加载。`background-settings.tsx` 复用封面构图编辑器，预览比例跟随固定背景层。`user_state.background_transform_json` 保存缩放、横纵偏移、水平和垂直镜像，原图保持不变。
 - `tests/media-conflicts.test.mjs` 验证索引、筛选、完整列表与单条读取的一致性及归属隔离。`tests/preferences-sync.test.mjs` 覆盖偏好部分更新、构图边界和会话活动时间。`tests/site-backup-data.test.mjs` 验证新旧备份恢复。
 
+## 归档检查与收藏导航
+
+- 归档检查和合集统计识别已有网址、图片来源、Pixiv PID、Bangumi、TMDB、VNDB、受支持的元数据来源编号和 ISBN。作品和图片来源网址共同参与查重。清单只导出问题、编号及统计，不导出网址和存储路径。
+- 详情中独立保存或移除存储关联后，用服务器返回的关联更新列表及已确认缓存，保留作品其他字段和未提交草稿。
+- 刷新时回到列表并清除当前历史项的详情标记。后退或前进按目标编号重新核对，离开时取消未完成的读取。媒体、画廊和藏品分页只恢复各自网址中的页码。
+
 ## 画廊分页与行宽
 
 - `gallery-grid.tsx` 按图片墙条目分页，每页最多 60 项。跨页的 12 张以内作品整体移到下一页。`app/lib/gallery-layout.ts` 按整页宽高比和分组选择换行位置，优先让同组图片同行，保持原顺序并保留小数像素。整页只有一行时限制图片高度。

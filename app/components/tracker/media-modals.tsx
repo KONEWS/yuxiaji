@@ -453,6 +453,7 @@ function TagManagerModal({ entries, activeTags, setActiveTags, close, setPrefere
 }
 
 type DetailDrawerProps = {
+  onStorageChange: (id: number, links: MediaStorageLink[]) => void;
   item: Anime;
   collections: string[];
   close: () => void;
@@ -469,7 +470,7 @@ type DetailDrawerProps = {
   retryCheck?: () => void;
 };
 
-function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: DetailDrawerProps) {
+function DetailDrawer({ onStorageChange, viewerGuard, galleryCheck, retryCheck, embedded = false, item, collections, close, save, remove, uploadImage, imageUploading, visualSubtypeLabels, videoSubtypeLabels, syncSettings }: DetailDrawerProps) {
   const verifyBeforeWrite = embedded && galleryCheck?.status !== "ready";
   type ExternalDetail = BangumiDetail & { overview?: string; coverImage?: string; originalTitle?: string; genres?: string[]; source?: string };
   const [originalItem] = useState<Anime>(() => item);
@@ -723,7 +724,10 @@ function DetailDrawer({ viewerGuard, galleryCheck, retryCheck, embedded = false,
   // from the verified response before unlocking this field, keeping the work draft mounted.
   const storageField = <StorageLinksField key={verifyBeforeWrite ? "locked" : "active"} mediaId={draft.id}
     initialLinks={galleryCheck?.status === "ready" ? galleryCheck.latest.storageLinks : draft.storageLinks}
-    onActivity={embedded ? setStorageActivity : undefined} onChange={(storageLinks) => setDraft((current) => ({ ...current, storageLinks }))} />;
+    onActivity={setStorageActivity} onChange={(storageLinks) => {
+      setDraft((current) => ({ ...current, storageLinks }));
+      onStorageChange(draft.id, storageLinks);
+    }} />;
   const saveButton = <ActionButton variant="primary" onClick={() => { void submit(); }} disabled={blockWrite}
     title={galleryCheck?.status === "checking" ? "核对版本后即可保存" : undefined}>
     {imageUploading ? "上传中…" : saving ? "保存中…" : saveError ? "重试保存" : embedded ? "保存" : "保存修改"}
