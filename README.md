@@ -47,11 +47,13 @@
 - 画廊仅保留图片墙，其他媒体与藏品库支持网格和列表布局。音乐收藏默认使用方形唱片网格，突出封面、歌名、歌手与专辑，手机采用双列；也可切换横向歌曲列表，展示个人评分及已记录的时长。已有布局偏好继续保留。音乐的布局选择单独记忆，不影响其他媒体。外观可设置头像、主辅色和字体。除画廊外，上传的媒体和设备封面支持显示位置与缩放调整。
 - 在「设置 → 背景图片」上传或更换图片。拖动预览图调整位置，用滚轮、双指或滑杆缩放到 25% 至 500%，也可以分别开启水平和垂直镜像。勾选「预览淡化」可查看当前淡化效果。调整会自动保存，重置或换图会恢复居中、100% 缩放并关闭镜像，保留淡化程度。
 
-### 网盘关联与 OpenClaw
+### 网盘关联与 Hermes
 
-- 所有媒体类型都可关联多个网盘或归档位置（每条最多 12 个）。详情页未填写时将该区域保持折叠。链接可以保存 provider、分享 URL、远端路径和备注；OpenClaw 回填的归档记录还可带验证状态与清单摘要。
-- 网页通过 `/api/media/storage` 管理链接，OpenClaw 及云开发环境通过独立 Bearer Token 的 `/api/agent/storage` 管理。`/api/agent` 提供媒体、画廊、图片上传、视频、藏品、标签和 Bangumi 同步等接口，并按 Agent 身份检查权限。
-- 网站不登录 MEGA，也不保存网盘密码、访问码、rclone 配置或原图。下载、原图归档、完整性校验与分享由外部 OpenClaw 下载 Skill 负责；月下集只接收经过权限校验的条目和归档关联元数据。相关自有云迁移边界见 [SELF_HOSTING.md](SELF_HOSTING.md)。
+当前外部运行环境为 Hermes。为兼容已接入的客户端，原有响应字段 `source` 和 `managedBy` 继续使用 `"openclaw"`。身份与权限仍按各自的 Token 和服务端审计记录区分。
+
+- 所有媒体类型都可关联多个网盘或归档位置（每条最多 12 个）。详情页未填写时将该区域保持折叠。链接可以保存 provider、分享 URL、远端路径和备注；Hermes 回填的归档记录还可带验证状态与清单摘要。
+- 网页通过 `/api/media/storage` 管理链接，Hermes 及云开发环境通过独立 Bearer Token 的 `/api/agent/storage` 管理。`/api/agent` 提供媒体、画廊、图片上传、视频、藏品、标签和 Bangumi 同步等接口，并按 Agent 身份检查权限。
+- 网站不登录 MEGA，也不保存网盘密码、访问码、rclone 配置或原图。下载、原图归档、完整性校验与分享由外部 Hermes 下载 Skill 负责；月下集只接收经过权限校验的条目和归档关联元数据。相关自有云迁移边界见 [SELF_HOSTING.md](SELF_HOSTING.md)。
 
 ### 保存可靠性与编辑体验
 
@@ -83,7 +85,7 @@
 - 打开「设置 → MCP 连接器」可获取本站地址和 Claude Code 命令，也可逐个撤销授权。Claude、Muse 和其他兼容客户端使用同一个远程 `/mcp` 入口，桌面客户端也可通过本机回调登录。OAuth 自动注册和手动填写 Client ID 的步骤见 [内容插件安装说明](docs/CHATGPT_CONTENT_PLUGIN.md)。
 - 音乐封面可通过专用 `upload_music_cover` 工具接收 ChatGPT 附图，按条目 ID 与标题核对后转换为展示图并存入 R2；需 `content:write`。不接受 ZIP 或任意外部下载地址，新版部署后需重新扫描工具。
 - Agent 画廊上传与 ChatGPT 音乐封面上传共用文件内容 SHA-256 查重，跨 Nova/Hikari/Codex/ChatGPT，且仅查询当前用户。重复响应带 `duplicate: true`、`skipped` 和 `warnings[].code: "duplicate_file"`，调用方必须向用户说明。当前条目已有相同图片时跳过重复保存；不同条目或独立上传仍按原目标保存并警告，不自动合并、删除或共用文件。源文件相同但改名也能识别；视觉相似、重新压缩后的不同文件不算精确重复。
-- 查重利用现有画廊 hash 与成功上传回执，并核对 R2 对象仍存在；不需要新增数据库迁移。缺失的画廊展示文件会恢复原地址并返回 `restored: true`，不误报跳过。历史无 hash/回执的图片、浏览器上传入口和 OpenClaw 网盘原图不在本次文件查重范围；网站不能检查外部网盘实际文件。检测发生在上传时，不增加页面轮询或自动刷新。
+- 查重利用现有画廊 hash 与成功上传回执，并核对 R2 对象仍存在；不需要新增数据库迁移。缺失的画廊展示文件会恢复原地址并返回 `restored: true`，不误报跳过。历史无 hash/回执的图片、浏览器上传入口和 Hermes 网盘原图不在本次文件查重范围；网站不能检查外部网盘实际文件。检测发生在上传时，不增加页面轮询或自动刷新。
 
 ## 运行环境
 
@@ -148,9 +150,13 @@ npm run deploy:built
 
 `npm test` 构建 Worker 后运行本地测试，覆盖双 WebP 上传与去重、内容 MCP/OAuth、存储、放送、登录、偏好与媒体保存等。全部通过后生成发布校验记录。`npm run deploy:built` 先核对当前分支、测试产物及 D1 迁移历史，再应用远端迁移、查询表名、核对实际列定义、索引和触发器，全部通过后部署 Worker，最后只读验证 OAuth 表和线上协议。详见[部署说明](docs/GITHUB_CLOUDFLARE.md)。也可执行 `npm run deploy` 一次完成检查、构建、测试和生产部署。
 
+### 源码入口
+
+首页由 `app/page.tsx` 组合。导航、缓存、筛选和写入流程在 `app/components/tracker/home/`，列表与弹窗分别在同级的 `library/` 和 `dialogs/`。浏览器 API 和逐条保存队列在 `app/lib/client/`。安全设置和备份的分区组件位于 `app/components/security/` 与 `app/components/backup/`。数据归属、接口边界和部署检查见[项目说明](docs/PROJECT_CONTEXT.md)。
+
 ### 本地浏览器回归
 
-先执行 `npm test` 生成已测试的 Worker 与静态文件。在本机准备 Playwright 和对应 Chromium，将 `PLAYWRIGHT_PATH` 指向 Playwright 的 Node 包目录（已能直接加载 `playwright` 时可省略），再运行 `npm run test:browser`。可选的 `REVIEW_SHOTS` 指定测试截图目录。此组独立测试使用 1440×980 和 390×844 视口，仅访问本地构建及模拟数据。每例重新创建会话、D1、R2 和浏览器上下文，拦截出站请求，不需要生产凭据。常规 CI 无需安装浏览器。
+先执行 `npm test` 生成已测试的 Worker 与静态文件。在本机准备 Playwright 和对应 Chromium，将 `PLAYWRIGHT_PATH` 指向 Playwright 的 Node 包目录（已能直接加载 `playwright` 时可省略），再运行 `npm run test:browser`。本机已安装 Chrome 或 Edge 时，可以将 `REVIEW_BROWSER` 设为 `chrome` 或 `msedge`。省略时使用 Playwright 默认 Chromium。`REVIEW_SHOTS` 可指定测试截图目录。此组独立测试使用 1440×980 和 390×844 视口，仅访问本地构建及模拟数据。每例重新创建会话、D1、R2 和浏览器上下文，拦截出站请求，不需要生产凭据。常规 CI 无需安装浏览器。
 
 ### 部署配置
 

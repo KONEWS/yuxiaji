@@ -14,8 +14,8 @@ import {
   COLLECTION_BACKUP_TABLE_NAMES, exportCollectionSnapshot, siteBackupFingerprint,
   siteBackupGuardStatements, siteBackupWriteError, SiteBackupError, type SiteBackup,
 } from "../../../lib/site-backup-data";
-import { TagInputError, validateTagList } from "../../../lib/media-write";
-import { sanitizeSubject } from "../../media/route";
+import { TagInputError, validateTagList } from "../../../lib/media-tags";
+import { sanitizeSubject } from "../../../lib/media-subject";
 
 const headers = { "cache-control": "no-store" };
 

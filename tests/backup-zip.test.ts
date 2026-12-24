@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-// @ts-expect-error Node's TypeScript loader requires a source extension.
 import { backupCrc32, createBackupZip, createZipTemplate, inspectBackupZip, readBackupZipEntry } from "../app/lib/backup-zip.ts";
 const encoder = new TextEncoder();
 function stream(bytes: Uint8Array, width = 2) {

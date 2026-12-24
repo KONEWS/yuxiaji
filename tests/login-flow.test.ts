@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { readLoginStatus, safeLoginNext } from "../app/lib/login-flow.ts";
 
 test("login returns to same-origin paths while rejecting external and browser-normalized targets", () => {

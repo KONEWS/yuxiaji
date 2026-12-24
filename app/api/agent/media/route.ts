@@ -6,7 +6,7 @@ import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
-import { mergeTags, parseMetadata, presentSubject, sanitizeSubject } from "../../media/route";
+import { agentSubjectInput, presentSubject, sanitizeSubject } from "../../../lib/media-subject";
 import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../../lib/media-storage-link-store";
 
@@ -39,45 +39,8 @@ function errorJson(error: unknown, fallback: string, status = 500) {
   return agentJson({ error: fallback, details: errorDetails(error) }, status);
 }
 
-function subjectInput(row: typeof userSubjects.$inferSelect) {
-  return {
-    type: row.type,
-    mediaType: row.type,
-    subjectId: row.subjectId ?? undefined,
-    title: row.title,
-    jp: row.jp,
-    note: row.note,
-    progress: row.progress,
-    total: row.total,
-    status: row.status,
-    kind: row.kind,
-    score: row.type === "visual" ? undefined : row.score ?? undefined,
-    next: row.next ?? undefined,
-    image: row.image || "",
-    cover: row.image || "",
-    globalScore: row.type === "visual" ? undefined : row.globalScore ?? undefined,
-    source: row.source,
-    collection: row.collection,
-    tags: mergeTags(row.tags, row.characterTags),
-    musicAlbum: row.musicAlbum,
-    musicArtist: row.musicArtist,
-    lyricist: row.lyricist,
-    composer: row.composer,
-    animeSong: Boolean(row.animeSong),
-    visualSubtype: row.visualSubtype,
-    videoSubtype: row.videoSubtype,
-    thumbnail: row.thumbnail,
-    sourceUrl: row.sourceUrl,
-    pixivPid: row.pixivPid,
-    author: row.author,
-    twitterSource: row.twitterSource,
-    characterTags: [],
-    metadata: parseMetadata(row.metadata),
-  };
-}
-
 function mergeMediaPatch(existing: typeof userSubjects.$inferSelect, body: Record<string, unknown>) {
-  const base = subjectInput(existing);
+  const base = agentSubjectInput(existing, "media");
   const merged = { ...base, ...body } as Record<string, unknown>;
 
   // Preserve partial metadata updates instead of normalizing an omitted key

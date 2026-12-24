@@ -23,7 +23,7 @@ const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).
 const mime = { ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png" };
 
 let browser;
-before(async () => { browser = await chromium.launch({ headless: true }); });
+before(async () => { browser = await chromium.launch({ headless: true, channel: process.env.REVIEW_BROWSER || undefined }); });
 after(async () => { await browser?.close(); });
 
 async function fixture(t, width, count) {
@@ -606,5 +606,172 @@ screens("number lookup keeps the underlying scope, history and keyword grouping"
   await input.fill("晴空");
   await page.locator(".search-groups").getByRole("button", { name: /电影.*1/ }).waitFor();
   await page.getByText("当前范围内没有匹配的收藏").waitFor();
+  assert.equal(writes.length, 0);
+});
+
+screens("archive preview requires confirmation and cancellation keeps the library intact", async ({ db, page, control, shot }) => {
+  const actions = [];
+  control.before = ({ path, method, req }) => {
+    if (method === "POST" && (path === "/api/backup/archives" || path === "/api/backup/archive")) {
+      actions.push(req.postDataJSON().action);
+    }
+  };
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据备份", { exact: true }).first().click();
+  const backups = page.locator(".backup-panel");
+  await action(backups, "创建完整备份").click();
+  await action(backups, "预览恢复").click();
+  const preview = backups.locator(".backup-restore-preview");
+  const confirm = action(preview, "确认恢复");
+  await preview.waitFor();
+  assert.equal(await confirm.isDisabled(), true);
+  await shot("restore-preview");
+  await preview.getByRole("checkbox").check();
+  assert.equal(await confirm.isEnabled(), true);
+  await action(preview, "取消").click();
+  await preview.waitFor({ state: "hidden" });
+  await action(backups, "预览恢复").click();
+  await preview.waitFor();
+  assert.equal(await confirm.isDisabled(), true);
+  assert.equal(await preview.getByRole("checkbox").isChecked(), false);
+  assert.ok(actions.includes("create"));
+  assert.equal(actions.filter(action => action === "preview").length, 2);
+  assert.equal(actions.includes("restore"), false);
+  const counts = await db.prepare("SELECT COUNT(*) AS n FROM user_subjects WHERE user_key=?").bind(owner).first();
+  assert.equal(counts.n, 4);
+});
+
+screens("on-demand gallery upload persists a prepared cover with its preview", async ({ page, db, worker, writes, requests, shot }) => {
+  await openLibrary(page);
+  await addButton(page).click();
+  await page.locator(".media-type-picker button").filter({ hasText: "画廊" }).click();
+  await page.getByPlaceholder("作品名称", { exact: true }).fill("窗边的白昼");
+  await page.locator("#add-gallery-images-input").setInputFiles({
+    name: "local.webp", mimeType: "image/webp",
+    buffer: Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA=", "base64"),
+  });
+  await page.getByLabel("移除第 1 张图片").waitFor();
+  await shot("uploaded-image");
+  await action(page, "加入月下集").click();
+  await page.locator("#add-title").waitFor({ state: "hidden" });
+  assert.equal(requests.filter(r => r.path === "/api/media-assets" && r.method === "POST").length, 1);
+  assert.deepEqual(writes.map(write => write.status), [201]);
+  const row = await db.prepare("SELECT id, thumbnail FROM user_subjects WHERE type='visual' AND title=?")
+    .bind("窗边的白昼").first();
+  assert.ok(row.id > 0);
+  assert.match(row.thumbnail, /^\/api\/media-assets\?/);
+  const image = await db.prepare("SELECT thumbnail, is_cover FROM user_subject_images WHERE subject_id=?")
+    .bind(row.id).first();
+  assert.equal(image.is_cover, 1);
+  assert.equal(image.thumbnail, row.thumbnail);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const keys = (await bucket.list()).objects.map(object => object.key);
+  assert.ok(keys.some(key => keys.includes(key + ".wall-v1.webp")));
+});
+
+screens("metadata refresh respects field preferences and keeps media ids and notes", async ({ db, page, writes, control, shot }) => {
+  let count = 0;
+  control.before = async ({ path, method, route }) => {
+    if (path === "/api/cover") {
+      await route.fulfill({ contentType: "image/png", body: readFileSync(join(client, "favicon-32.png")) });
+      return true;
+    }
+    if (path !== "/api/bangumi/sync" || method !== "POST") return;
+    count++;
+    await route.fulfill({ json: {
+      updates: [{ mediaId: 1, title: "远端标题", globalScore: 7.3, overview: "替换简介" }],
+      synced: 1,
+    } });
+    return true;
+  };
+  await openLibrary(page);
+  const trigger = page.locator(".sync-trigger:visible, .mobile-nav button:visible").filter({ hasText: "同步" }).first();
+  await trigger.click();
+  const menu = page.locator(".sync-menu");
+  await menu.waitFor();
+  const { width, height } = page.viewportSize();
+  if (width <= 680) {
+    const box = await menu.boundingBox();
+    const nav = await page.locator(".mobile-nav").boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width);
+    assert.ok(box.y >= 0 && box.y + box.height <= nav.y && nav.y < height);
+    await page.locator(".popover-dismiss").click({ position: { x: 4, y: height / 2 } });
+    await menu.waitFor({ state: "hidden" });
+    await trigger.click();
+  }
+  await page.getByText("刷新条目资料", { exact: true }).first().click();
+  const sync = page.locator(".sync-dialog-modal");
+  await sync.waitFor();
+  await shot("refresh-fields");
+  await sync.locator(".sync-dialog-action").click();
+  await page.getByText("Bangumi 已刷新 1 部", { exact: true }).waitFor();
+  assert.equal(count, 1);
+  const first = writes.find(write => write.body?.id === 1);
+  assert.ok(first?.body.expectedRevision);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.title, undefined);
+  assert.equal(first.body.note, undefined);
+  assert.equal(first.body.metadata?.overview, undefined);
+  const row = await db.prepare("SELECT title, note, global_score FROM user_subjects WHERE id = 1").first();
+  assert.deepEqual(row, { title: "晴空列车", note: "模拟备注 1", global_score: 7.3 });
+});
+
+screens("integration credentials stay in their own form and account requests", async ({ page, control, requests, writes, shot }) => {
+  const draftA = "fixture-" + randomUUID();
+  const draftB = "fixture-" + randomUUID();
+  const accountPath = "/api/bangumi/account";
+  const schedulePath = "/api/integrations/animeschedule";
+  const calls = [];
+  let account = null;
+  let configured = false;
+  control.before = async ({ path, method, req, route }) => {
+    const respond = async json => { await route.fulfill({ json }); return true; };
+    const body = req.postData() || "";
+    if (body.includes(draftA)) assert.equal(path, accountPath);
+    if (body.includes(draftB)) assert.equal(path, schedulePath);
+    if (path === "/api/health") return respond({ services: [{ id: "anilist", ok: true, latency: 9 }] });
+    if (path === accountPath) {
+      if (method === "POST") {
+        assert.equal(req.postDataJSON().accessToken === draftA, true);
+        assert.equal(req.postDataJSON().tokenValidityDays, 7);
+        account = { username: "demo", bangumiUserId: 42, tokenExpiresAt: null, lastSyncAt: null };
+        calls.push("account");
+      }
+      return respond({ account });
+    }
+    if (path === schedulePath) {
+      if (method === "POST") {
+        assert.equal(req.postDataJSON().token === draftB, true);
+        configured = true;
+        calls.push("schedule");
+      }
+      return respond({ configured, source: configured ? "settings" : null });
+    }
+  };
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据源与同步", { exact: true }).first().click();
+  const accountCard = page.locator(".bangumi-card");
+  const scheduleCard = page.locator(".anime-schedule-card");
+  const tokenA = accountCard.locator("input[type=password]");
+  const tokenB = scheduleCard.locator("input[type=password]");
+  await page.locator(".anilist-card").getByText("正常", { exact: true }).waitFor();
+  await shot("integrations");
+  await tokenA.fill(draftA);
+  await tokenB.fill(draftB);
+  assert.equal(await page.evaluate(([a,b]) => {
+    const storage = JSON.stringify([localStorage, sessionStorage]);
+    return storage.includes(a) || storage.includes(b);
+  }, [draftA, draftB]), false);
+  await action(accountCard, "保存并绑定").click();
+  await accountCard.getByText("已绑定", { exact: true }).waitFor();
+  assert.equal((await tokenA.inputValue()).length, 0);
+  assert.equal(await tokenB.inputValue() === draftB, true);
+  await action(scheduleCard, "保存并连接").click();
+  await scheduleCard.getByText("已连接", { exact: true }).waitFor();
+  assert.equal((await tokenB.inputValue()).length, 0);
+  assert.deepEqual(calls, ["account", "schedule"]);
+  assert.equal(requests.some(r => r.path === "/api/bangumi/account/sync"), false);
   assert.equal(writes.length, 0);
 });

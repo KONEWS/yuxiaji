@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-// @ts-expect-error Node's TypeScript loader requires an explicit extension.
 import { airingTitleKey } from "../app/lib/airing-title-key.ts";
 
 test("season spellings canonicalise to the same merge key", () => {

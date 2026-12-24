@@ -1,23 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { CacheWriteQueue } from "../app/lib/client-cache.ts";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { collectionNumber, collectionQuery, collectionResults } from "../app/lib/collection-number.ts";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { prefetchGallery, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
-// @ts-expect-error Node loads the source TypeScript directly.
 import { LibraryCache, clearLibrarySnapshots, measureLibraryCache } from "../app/lib/library-cache.ts";
 import type { Anime } from "../app/lib/tracker-types";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { countTags, libraryControls, mediaInScope } from "../app/lib/library-filters.ts";
-// @ts-expect-error Node's test runner loads TypeScript directly.
 import { groupMusicBy, musicShelfPage } from "../app/lib/music-shelves.ts";
 
 test("gallery controls ignore inherited ratings and progress while preserving other media options", () => {
@@ -533,7 +524,6 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
   assert.deepEqual(await load(), ["6!"]);
 });
 
-// @ts-expect-error Node loads the source TypeScript directly.
 import { archiveReview } from "../app/lib/archive-review.ts";
 test("archive review keeps private paths out of reports and distinguishes stale and missing evidence", () => {
   const data = [
@@ -549,7 +539,6 @@ test("archive review keeps private paths out of reports and distinguishes stale 
   assert.doesNotMatch(JSON.stringify(rows), /private|same|abc/);
 });
 
-// @ts-expect-error Node loads the source TypeScript directly.
 import { detailFromHistory, libraryLocation, pageForScope } from "../app/lib/library-location.ts";
 test("library URL restores validated navigation fields, never free-text queries", () => {
   assert.deepEqual(libraryLocation("?media=visual&status=all&page=3&q=secret&view=oops&collection=Demo&sort=oldest"), {
@@ -558,7 +547,6 @@ test("library URL restores validated navigation fields, never free-text queries"
   assert.equal(libraryLocation("?page=-5").page, 0);
 });
 
-// @ts-expect-error Node loads the source TypeScript directly.
 import { mediaTags, planOrganization, saveOrganization } from "../app/lib/organize-media.ts";
 
 test("organization appends only new tags and skips missing revisions, occupied collections and excess tags", () => {

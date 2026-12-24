@@ -1,5 +1,4 @@
 import { assetVersion } from "./asset-version.mjs";
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { galleryChanged, galleryCleared, galleryScope, imageStores, openDatabase, type ImageStore } from "./library-cache.ts";
 
 type Stats = { count: number; bytes: number; epoch: string; scope?: string };

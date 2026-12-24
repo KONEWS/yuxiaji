@@ -5,18 +5,8 @@ import { userDevices } from "../../../db/schema";
 import { getCurrentUser } from "../../lib/current-user";
 import { finishAgentOperation, reserveAgentOperation } from "../../lib/agent-operations";
 import { guardBrowserApi } from "../../lib/admin-auth";
-import { CATEGORY_PATTERN, DEVICE_STATUSES, deviceWriteFields, parseTags } from "../../lib/device-fields";
-
-export { parseTags };
-
-export function sanitizeDevice(body: Record<string, unknown>) {
-  const fields = deviceWriteFields(body);
-  return { ...fields, tags: JSON.stringify(fields.tags), updatedAt: new Date() };
-}
-
-export function presentDevice(row: typeof userDevices.$inferSelect) {
-  return { ...row, tags: parseTags(row.tags) };
-}
+import { CATEGORY_PATTERN, DEVICE_STATUSES } from "../../lib/device-fields";
+import { sanitizeDevice, presentDevice } from "../../lib/device-record";
 
 /** 设备列表 + 在役总数 + 总投入金额统计 */
 export async function GET(request: Request) {

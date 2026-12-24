@@ -1,6 +1,5 @@
-// @ts-expect-error Node loads the source TypeScript directly.
 import { deviceWriteFields } from "./device-fields.ts";
-import type { DevicePayload, DeviceWritePayload, SavedDevice } from "./client-api";
+import type { DevicePayload, DeviceWritePayload, SavedDevice } from "./client/devices";
 
 /** Build a patch without resending untouched fields from an old browser view. */
 export function changedFields<T extends object>(next: T, previous: T): Partial<T> {

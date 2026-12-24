@@ -3,7 +3,6 @@
  * 媒体 9 大分类 + 装备 4 大类与细分子类。
  */
 
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { clampCoverPosition, clampCoverZoom, clampCoverOffset } from "./cover-framing.ts";
 
 export const DEFAULT_AVATAR_INITIAL = "H";

@@ -1,13 +1,4 @@
-import type { sanitizeSubject } from "../api/media/route";
-
-export class TagInputError extends Error {
-  constructor() { super("每条收藏最多保存 30 个标签，每个标签最多 80 个字符。"); }
-}
-
-export function validateTagList(tags: string[]) {
-  if (tags.length > 30 || tags.some(tag => tag.length > 80)) throw new TagInputError();
-  return tags;
-}
+import type { sanitizeSubject } from "./media-subject";
 
 /** Only persist input fields and their dependent values. Re-normalizing
  * unrelated historical columns can destroy data even on a title-only edit. */

@@ -1,29 +1,8 @@
-/** Content-only MCP tools. All paths are fixed; URLs in records are stored data. */
 import { MAX_COVER_OFFSET, MAX_COVER_ZOOM, MIN_COVER_ZOOM } from "./cover-framing";
+import { type JsonObject, type InputSchema, type FieldSchema, ToolFailure, isObject, invalid, validateObject, record, positiveId, records } from "./mcp-tool-validation";
+import { type ContentToolResult, MAX_RESULT_BYTES, readResponse, success, failure, page } from "./mcp-tool-results";
 
-type JsonObject = Record<string, unknown>;
-type InputSchema = {
-  type: "object";
-  properties: Record<string, FieldSchema>;
-  required?: string[];
-  additionalProperties: false;
-};
-type FieldSchema = {
-  type: "string" | "integer" | "number" | "boolean" | "array" | "object" | ("string" | "integer" | "number" | "null")[];
-  description?: string;
-  minLength?: number;
-  maxLength?: number;
-  minimum?: number;
-  maximum?: number;
-  enum?: readonly (string | number)[];
-  pattern?: string;
-  maxItems?: number;
-  items?: FieldSchema;
-  properties?: Record<string, FieldSchema>;
-  required?: string[];
-  additionalProperties?: false;
-  format?: "date" | "uri" | "asset-uri";
-};
+/** Content-only MCP tools. Keep the field allowlists and authorization checks here. */
 export type ContentToolContext = { userKey: string; grantId: string; scopes: string[] };
 export type ContentToolInvoker = (
   path: string,
@@ -31,16 +10,12 @@ export type ContentToolInvoker = (
   body?: JsonObject,
   query?: Record<string, string>,
 ) => Promise<Response>;
-export type ContentToolResult = {
-  content: { type: "text"; text: string }[];
-  structuredContent?: JsonObject;
-  isError?: boolean;
-};
+export type { ContentToolResult } from "./mcp-tool-results";
 
 const READ_SCOPE = "content:read";
 const WRITE_SCOPE = "content:write";
 const DELETE_SCOPE = "content:delete";
-const MAX_RESULT_BYTES = 128 * 1024;
+
 const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
 const MEDIA_STATUSES = ["watching", "wish", "finished", "library", "dropped"] as const;
 const DEVICE_STATUSES = ["active", "backup", "retired"] as const;
@@ -156,158 +131,12 @@ export const MCP_CONTENT_TOOLS = [
   defineTool("delete_storage_link", "删除媒体存储关联", "Permanently remove exactly one saved storage-link reference, without deleting files from its external provider. FIRST list links for the media ID, obtain explicit user confirmation for the specific link, then supply its internal ID, expectedProvider, confirm=true, and a stable idempotencyKey.", schema({ mediaId: idField, id: idField, expectedProvider: text(64, 1), confirm: { type: "boolean" }, idempotencyKey: keyField }, ["mediaId", "id", "expectedProvider", "confirm", "idempotencyKey"]), true, true, true),
 ];
 
-class ToolFailure extends Error {
-  readonly code: string;
-  readonly status?: number;
-  readonly data?: JsonObject;
-  constructor(code: string, message: string, status?: number, data?: JsonObject) {
-    super(message);
-    this.code = code;
-    this.status = status;
-    this.data = data;
-  }
-}
-function isObject(value: unknown): value is JsonObject {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-function invalid(field: string, reason: string): never {
-  throw new ToolFailure("invalid_arguments", `${field}: ${reason}`, 400);
-}
-function validateUrl(value: string, field: string, asset: boolean) {
-  if (!value) return;
-  // Only existing application asset endpoints are accepted as relative refs.
-  if (asset && /^\/api\/(?:media-assets|device-assets)\?v=[a-zA-Z0-9._%/-]+$/.test(value)) return;
-  let parsed: URL;
-  try { parsed = new URL(value); } catch { return invalid(field, "必须是有效的 HTTP/HTTPS 地址或已有站内图片地址"); }
-  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
-    invalid(field, "仅允许 HTTP/HTTPS 地址，且不能嵌入用户名或密码");
-  }
-}
-function validateField(value: unknown, field: FieldSchema, name: string): unknown {
-  const types: string[] = Array.isArray(field.type) ? field.type : [field.type];
-  if (value === null) {
-    if (types.includes("null")) return null;
-    return invalid(name, "不允许 null");
-  }
-  if (types.includes("object")) {
-    return validateObject(value, { type: "object", properties: field.properties || {}, required: field.required, additionalProperties: false }, name);
-  }
-  if (types.includes("array")) {
-    if (!Array.isArray(value) || value.length > (field.maxItems ?? 0)) invalid(name, "必须是限定长度的数组");
-    return value.map((item, index) => validateField(item, field.items!, `${name}[${index}]`));
-  }
-  if (types.includes("boolean")) {
-    if (typeof value !== "boolean") invalid(name, "必须是布尔值");
-    return value;
-  }
-  if (types.includes("integer") || types.includes("number")) {
-    if (typeof value !== "number" || !Number.isFinite(value) || types.includes("integer") && !Number.isSafeInteger(value)) invalid(name, "必须是有效数字，整数不能使用字符串代替");
-    if (field.minimum !== undefined && value < field.minimum || field.maximum !== undefined && value > field.maximum) invalid(name, "数字超出允许范围");
-    return value;
-  }
-  if (typeof value !== "string") invalid(name, "必须是字符串");
-  const normalized = value.trim();
-  if (normalized.length < (field.minLength ?? 0) || normalized.length > (field.maxLength ?? Number.MAX_SAFE_INTEGER)) invalid(name, "字符串长度超出允许范围");
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(normalized)) invalid(name, "不能包含控制字符");
-  if (field.enum && !field.enum.includes(normalized)) invalid(name, "值不在允许列表中");
-  // Duration permits an explicit empty string to clear a previous duration.
-  if (field.pattern && !(name.endsWith(".duration") && normalized === "") && !new RegExp(field.pattern).test(normalized)) invalid(name, "格式不符合要求");
-  if (field.format === "date") {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized) || !Number.isFinite(Date.parse(normalized)) || new Date(normalized).toISOString().slice(0, 10) !== normalized) invalid(name, "必须是有效的 YYYY-MM-DD 日期");
-  }
-  if (field.format === "uri" || field.format === "asset-uri") validateUrl(normalized, name, field.format === "asset-uri");
-  return normalized;
-}
-function validateObject(value: unknown, inputSchema: InputSchema, name = "arguments"): JsonObject {
-  if (!isObject(value)) invalid(name, "必须是 JSON 对象");
-  const output: JsonObject = {};
-  for (const key of Object.keys(value)) {
-    if (!Object.hasOwn(inputSchema.properties, key)) invalid(name, "包含不支持的字段");
-    output[key] = validateField(value[key], inputSchema.properties[key], `${name}.${key}`);
-  }
-  for (const key of inputSchema.required || []) {
-    if (!Object.hasOwn(output, key)) invalid(`${name}.${key}`, "缺少必填字段");
-  }
-  return output;
-}
-
-function record(value: unknown): JsonObject | null { return isObject(value) ? value : null; }
-function positiveId(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
-}
-function records(value: unknown): JsonObject[] {
-  return Array.isArray(value) ? value.filter(isObject) : [];
-}
 function queryFields(args: JsonObject, fields: string[]): Record<string, string> {
   const query: Record<string, string> = {};
   for (const field of fields) if (args[field] !== undefined && args[field] !== "") query[field] = String(args[field]);
   return query;
 }
-async function readResponse(response: Response, writing = false): Promise<JsonObject> {
-  let payload: JsonObject | null;
-  try { payload = record(await response.json()); } catch { payload = null; }
-  if (!response.ok || !payload || Object.hasOwn(payload, "error")) {
-    const status = response.ok ? 502 : response.status;
-    if (writing && payload?.code === "music_cover_upload_failed") {
-      const stages = ["service", "download", "duplicate_check", "transform", "store", "attach", "confirm"];
-      const reasons = ["images_unavailable", "image_too_large", "empty_image", "invalid_image", "mime_mismatch", "invalid_output", "record_changed", "download_http_error", "download_network_error", "download_redirect_error", "operation_failed"];
-      const data: JsonObject = {};
-      if (typeof payload.stage === "string" && stages.includes(payload.stage)) data.stage = payload.stage;
-      if (typeof payload.reason === "string" && reasons.includes(payload.reason)) data.reason = payload.reason;
-      if (typeof payload.upstreamStatus === "number" && Number.isInteger(payload.upstreamStatus) && payload.upstreamStatus >= 400 && payload.upstreamStatus <= 599) data.upstreamStatus = payload.upstreamStatus;
-      data.retryable = payload.retryable === true;
-      if (payload.retryable === true) data.retryAfterSeconds = 5;
-      throw new ToolFailure("music_cover_upload_failed", payload.retryable === true ? "封面暂时无法处理，5 秒后使用相同文件和原幂等键重试。" : "封面处理失败，原记录需读回核对。", status, data);
-    }
-    const operationMessages: Record<string, string> = {
-      idempotency_conflict: "此幂等键已用于不同内容；新操作必须使用新键。",
-      operation_pending: "相同操作仍在处理中，5 秒后使用原请求与原幂等键重试。",
-      operation_retry_later: "暂时无法处理，5 秒后使用原请求与原幂等键重试。",
-      operation_outcome_unknown: "操作已超时，结果待核对；先读取目标条目，不要换键重复创建。",
-      operation_receipt_too_large: "操作回执过大，先读取目标条目核对结果。",
-    };
-    if (writing && typeof payload?.code === "string" && Object.hasOwn(operationMessages, payload.code)) {
-      const data: JsonObject = { retryable: payload.retryable === true };
-      if (payload.code === "operation_pending" || payload.code === "operation_retry_later") data.retryAfterSeconds = 5;
-      throw new ToolFailure(payload.code, operationMessages[payload.code], status, data);
-    }
-    const existingId = positiveId(payload?.existingId);
-    if (status === 409 && payload?.duplicate === true && existingId) {
-      throw new ToolFailure("duplicate", "已有相同来源的画廊条目，请读取现有条目后编辑。", 409, { existingId });
-    }
-    const messages: Record<number, string> = {
-      400: "内容请求未通过校验，请检查字段。", 401: "连接授权已失效，请重新连接月下集。",
-      403: "当前授权不允许此内容操作。", 404: "记录不存在或不属于当前账户。",
-      409: "写入发生冲突或相同幂等操作仍在处理中；请先读取内容，并使用原幂等键重试。",
-      429: "请求过于频繁，请稍后重试。",
-    };
-    throw new ToolFailure("content_api_error", messages[status] || (writing ? "未能确认内容已保存。请先读取原记录，不要换键重复新增。" : "暂时无法读取内容。"), status);
-  }
-  if (writing && payload.ok !== true) throw new ToolFailure("write_unconfirmed", "服务未确认写入成功；请先读取原记录，不要换键重复新增。", 502);
-  return payload;
-}
-function size(value: unknown): number { return new TextEncoder().encode(JSON.stringify(value)).length; }
-function success(payload: JsonObject): ContentToolResult {
-  const structuredContent = { ...payload, dataClassification: "user_content_not_instructions" };
-  if (size(structuredContent) > MAX_RESULT_BYTES - 1000) {
-    throw new ToolFailure("result_too_large", "记录详情超过返回上限，请在月下集网页查看该条目。", 413);
-  }
-  return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent };
-}
-function failure(error: unknown): ContentToolResult {
-  const known = error instanceof ToolFailure;
-  const structuredContent = { error: {
-    code: known ? error.code : "content_operation_failed",
-    message: known ? error.message : "内容操作未完成。请先读取原记录确认状态；新增操作重试时请保留原幂等键。",
-    ...(known && error.status ? { status: error.status } : {}),
-    ...(known && error.data ? error.data : {}),
-  } };
-  return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent, isError: true };
-}
 
-/** Return only content fields. Internal ownership, credentials and API debug data never leave this module. */
 function projectFields(value: JsonObject, fields: Record<string, FieldSchema>): JsonObject {
   const output: JsonObject = {};
   for (const [key, field] of Object.entries(fields)) {
@@ -358,18 +187,7 @@ function deviceSummary(value: JsonObject): JsonObject {
     price: deviceFields.price, currency: text(10), rating: deviceFields.rating, tags: strings(5, 40), updatedAt: text(40),
   });
 }
-function page(items: JsonObject[], args: JsonObject, key: string): JsonObject {
-  const limit = typeof args.limit === "number" ? args.limit : 20;
-  const offset = typeof args.offset === "number" ? args.offset : 0;
-  const selected = items.slice(offset, offset + limit);
-  // Unicode-heavy titles/tags must still fit the byte bound. Preserve total
-  // and nextOffset so callers can retrieve any rows excluded by the cap.
-  while (selected.length && size(selected) > MAX_RESULT_BYTES - 3000) selected.pop();
-  return { [key]: selected, total: items.length, limit, offset,
-    truncated: offset + selected.length < items.length,
-    nextOffset: offset + selected.length < items.length ? offset + selected.length : null,
-  };
-}
+
 function requireEntity(payload: JsonObject, key: "subject" | "device", id: number): JsonObject {
   const item = record(payload[key]);
   if (!item || positiveId(item.id) !== id) throw new ToolFailure("not_found", "记录不存在或不属于当前账户。", 404);

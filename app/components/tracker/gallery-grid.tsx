@@ -43,7 +43,7 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
   </button>;
 }
 
-type LoadedDrawer = typeof import("./media-modals").DetailDrawer;
+type LoadedDrawer = typeof import("./dialogs/detail-drawer").DetailDrawer;
 
 export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
   const starts = useMemo(() => galleryPageStarts(entries), [entries]);
@@ -93,7 +93,7 @@ export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails,
 
   useEffect(() => {
     if (canPrefetchGallery()) {
-      void import("./media-modals").then(module => { drawer.current = module.DetailDrawer; }).catch(() => undefined);
+      void import("./dialogs/detail-drawer").then(module => { drawer.current = module.DetailDrawer; }).catch(() => undefined);
     }
   }, []);
   const grid = useRef<HTMLDivElement>(null);

@@ -4,7 +4,7 @@ import { ActionButton, DialogActions, DialogHeading } from "./ui";
 
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useDialogBehavior } from "./use-dialog-behavior";
-import { uploadDeviceAsset } from "../../lib/client-api";
+import { uploadDeviceAsset } from "../../lib/client/devices";
 import { DEVICE_STATUSES, type DeviceCategoryDefinition, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap } from "../../lib/constants";
 import type { Device, DeviceForm } from "../../lib/tracker-types";
 import { defaultCoverFraming } from "../../lib/cover-framing";

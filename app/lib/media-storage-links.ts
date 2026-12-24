@@ -77,7 +77,7 @@ function nonNegativeInteger(value: unknown, field: string): number | null {
 
 function verificationTimestamp(value: unknown) {
   if (typeof value === "string") {
-    // The OpenClaw downloader sends ISO timestamps; API reads use Unix ms.
+    // The Hermes downloader sends ISO timestamps; API reads use Unix ms.
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) {
       throw new MediaStorageLinkValidationError("verifiedAt 必须是带时区的 ISO 8601 时间或 Unix 毫秒时间戳");
     }

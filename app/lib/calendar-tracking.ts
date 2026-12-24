@@ -1,6 +1,5 @@
 import type { MediaMetadata } from "./constants";
 import type { AiringSchedule, Anime, CalendarDay, CalendarEntry } from "./tracker-types";
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { formatWeekday, isLongRunningSchedule } from "./anime-airing-time.ts";
 
 type CalendarIdentity = Pick<CalendarEntry, "source" | "subjectId" | "sourceIds" | "title" | "jp">;
