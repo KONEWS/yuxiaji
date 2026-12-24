@@ -5,7 +5,7 @@ import { getDb } from "../../../../db";
 import { userDevices } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
-import { presentDevice, sanitizeDevice } from "../../devices/route";
+import { presentDevice, sanitizeDevice } from "../../../lib/device-record";
 
 const DEVICE_STATUSES = ["active", "backup", "retired"];
 const CATEGORY_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/i;

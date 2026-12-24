@@ -4,7 +4,7 @@ import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGall
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userSubjects } from "../../db/schema";
-import { mergeTags, parseMetadata, presentSubject, sanitizeSubject } from "../api/media/route";
+import { agentSubjectInput, parseMetadata, parseMetadataPatch, presentSubject, sanitizeSubject } from "./media-subject";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity, type AgentPermission } from "./agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "./agent-operations";
 import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "./gallery-images";
@@ -70,19 +70,6 @@ async function readJson(request: Request): Promise<Record<string, unknown> | Res
   }
 }
 
-function metadataPatch(value: unknown) {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-
 type GalleryDuplicate = {
   existingId: number;
   reason: "pixivPid already exists" | "sourceUrl already exists" | "twitterSource already exists" | "imageHash already exists";
@@ -93,7 +80,7 @@ function trimmedSource(value: unknown, max: number) {
 }
 
 function metadataImageHash(value: unknown) {
-  const metadata = metadataPatch(value);
+  const metadata = parseMetadataPatch(value);
   return trimmedSource(metadata.imageHash, 128);
 }
 
@@ -166,47 +153,10 @@ function normalizeVideoFields(input: Record<string, unknown>, body: Record<strin
   return normalized;
 }
 
-function rowInput(row: typeof userSubjects.$inferSelect) {
-  return {
-    type: row.type,
-    mediaType: row.type,
-    subjectId: row.subjectId ?? undefined,
-    title: row.title,
-    jp: row.jp,
-    note: row.note,
-    progress: row.progress,
-    total: row.total,
-    status: row.status,
-    kind: row.kind,
-    score: row.score ?? undefined,
-    next: row.next ?? undefined,
-    image: row.image || "",
-    cover: row.image || "",
-    globalScore: row.globalScore ?? undefined,
-    source: row.source,
-    collection: row.collection,
-    tags: mergeTags(row.tags, row.characterTags),
-    musicAlbum: row.musicAlbum,
-    musicArtist: row.musicArtist,
-    lyricist: row.lyricist,
-    composer: row.composer,
-    animeSong: Boolean(row.animeSong),
-    visualSubtype: row.visualSubtype,
-    videoSubtype: row.videoSubtype,
-    thumbnail: row.thumbnail,
-    sourceUrl: row.sourceUrl,
-    pixivPid: row.pixivPid,
-    author: row.author,
-    twitterSource: row.twitterSource,
-    characterTags: [],
-    metadata: parseMetadata(row.metadata),
-  };
-}
-
 function normalizedInput(type: AgentAssetType, body: Record<string, unknown>, existing?: typeof userSubjects.$inferSelect) {
-  const base = existing ? rowInput(existing) : {};
+  const base = existing ? agentSubjectInput(existing, "asset") : {};
   const metadata = existing
-    ? { ...parseMetadata(existing.metadata), ...metadataPatch(body.metadata) }
+    ? { ...parseMetadata(existing.metadata), ...parseMetadataPatch(body.metadata) }
     : body.metadata;
   const input = { ...base, ...body };
   const normalized = type === "video" ? normalizeVideoFields(input, body) : input;

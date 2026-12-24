@@ -1,8 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import type { getDb } from "../../db";
 import { userSubjectImages, userSubjects } from "../../db/schema";
-import { mediaPatch, TagInputError } from "./media-write";
-import type { sanitizeSubject } from "../api/media/route";
+import { mediaPatch } from "./media-write";
+import { TagInputError } from "./media-tags";
+import type { sanitizeSubject } from "./media-subject";
 import { hasAgentPermission, type AgentIdentity } from "./agent-auth";
 import { cleanupDeletedGalleryAssets, GalleryInputError, planSubjectGalleryUpdate, type GalleryImageInput } from "./gallery-images";
 import { mediaRevision, MediaConflictError, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";

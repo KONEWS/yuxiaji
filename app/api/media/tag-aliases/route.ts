@@ -3,7 +3,7 @@ import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
 import { guardBrowserApi } from "../../../lib/admin-auth";
 import { getCurrentUser } from "../../../lib/current-user";
-import { mergeTags } from "../route";
+import { mergeTags } from "../../../lib/media-tags";
 
 const headers = { "cache-control": "no-store" };
 

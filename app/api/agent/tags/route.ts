@@ -5,8 +5,7 @@ import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
 import { mediaRevision, mediaSnapshotSelection, MediaConflictError, writeMediaSnapshot } from "../../../lib/media-revisions";
-import { TagInputError, validateTagList } from "../../../lib/media-write";
-import { mergeTags, parseTags } from "../../media/route";
+import { mergeTags, parseTags, TagInputError, validateTagList } from "../../../lib/media-tags";
 
 export async function GET(request: Request) {
   const identity = authenticateAgent(request);
