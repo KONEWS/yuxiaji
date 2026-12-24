@@ -611,3 +611,52 @@ test("device recovery against the browser API retains ID, version and untouched 
   const rows = (await fixture.db.prepare("SELECT id,name,review,rating,tags,receipt_image FROM user_devices").all()).results;
   assert.deepEqual(rows, [{ id: recovered.id, name: "Changed", review: "memo", rating: 9, tags: JSON.stringify(draft.tags), receipt_image: draft.receiptImage }]);
 });
+
+test("scheduled backup failure keeps its alert and still expires due receipts", async t => {
+  const { worker, db, owner } = await isolatedWorker(t);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  await db.prepare("INSERT INTO user_subjects(user_key,type,title,thumbnail,updated_at) VALUES(?,'visual','Invalid','/api/media-assets?v=bad&unknown=test',1)").bind(owner).run();
+  for (const [key, action, status, deadline] of [["due","delete",200,1],["later","delete",200,Date.now()+86400000],["pending","create",102,1],["asset","upload",201,1]]) {
+    await db.prepare(`INSERT INTO agent_operations(user_key,agent,idempotency_key,resource,action,status_code,response_json,deletion_snapshot,redact_after,created_at)
+      VALUES(?,'nova',?,'media',?,?,'{"ok":true}','{}',?,1)`).bind(owner, key, action, status, deadline).run();
+  }
+  const service = await worker.getWorker();
+  const result = await service.scheduled();
+  assert.notEqual(result.outcome, "ok");
+  const alert = (await bucket.list()).objects.find(item => item.key.endsWith("/last-error.json"));
+  assert.ok(alert);
+  assert.match((await (await bucket.get(alert.key)).json()).error, /站内图片/);
+  const rows = (await db.prepare("SELECT idempotency_key,deletion_snapshot,response_json FROM agent_operations ORDER BY id").all()).results;
+  assert.equal(rows[0].deletion_snapshot, null);
+  assert.equal(JSON.parse(rows[0].response_json).code, "receipt_expired");
+  assert.ok(rows.slice(1).every(row => row.deletion_snapshot === "{}"));
+  await db.prepare("UPDATE user_subjects SET thumbnail=''").run();
+  assert.equal((await service.scheduled()).outcome, "ok");
+  assert.equal((await (await bucket.get(alert.key)).json()).error, null);
+});
+
+test("scheduled cleanup failure is observable without suppressing a successful backup", async t => {
+  const { worker, db } = await isolatedWorker(t);
+  await db.prepare("ALTER TABLE agent_operations RENAME COLUMN redact_after TO fixture_deadline").run();
+  const service = await worker.getWorker();
+  assert.notEqual((await service.scheduled()).outcome, "ok");
+  const bucket = await worker.getR2Bucket("BUCKET");
+  assert.ok((await bucket.list()).objects.some(item => item.key.includes("daily-")));
+});
+
+test("session listing omits idle, expired and pending sessions and reports the effective deadline", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const now = Date.now(), day = 86400000;
+  for (const [name, used, expires, pending] of [["idle",31,60,0],["expired",1,-1,0],["pending",1,1,1],["active",29,60,0],["short",1,2,0]]) {
+    await fixture.db.prepare("INSERT INTO admin_sessions(session_token_hash,device_name,created_at,last_used_at,expires_at,pending) VALUES(?,?,?,?,?,?)")
+      .bind(randomUUID(),name,now-45*day,now-used*day,now+expires*day,pending).run();
+  }
+  const result = await api("/api/auth/security");
+  assert.equal(result.status, 200);
+  const sessions = result.body.sessions;
+  assert.deepEqual(sessions.filter(s => !s.current).map(s => s.deviceName).sort(), ["active","short"]);
+  assert.equal(Date.parse(sessions.find(s => s.deviceName === "active").expiresAt), now+day);
+  assert.equal(Date.parse(sessions.find(s => s.deviceName === "short").expiresAt), now+2*day);
+  assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").first()).n, 6);
+});

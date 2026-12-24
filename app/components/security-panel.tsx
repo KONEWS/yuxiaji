@@ -112,17 +112,19 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
   const [sessionNameDrafts, setSessionNameDrafts] = useState<Record<number, string>>({});
   const [now, setNow] = useState(() => Date.now());
 
+  const sessions = data.sessions.filter(session => Date.parse(session.expiresAt) > now);
   const receiveSecurity = useCallback((security: Record<string, unknown>) => {
     const next = security as unknown as Security;
     if (typeof next.account?.mustChangePassword !== "boolean" || !Array.isArray(next.sessions) || !Array.isArray(next.durations)) {
       throw new Error("账号状态响应无效");
     }
+    if (!next.account.twoFactorEnabled) setBackupCodes([]);
     setData(next);
     setUsername(next.account.username);
     setSessionNameDrafts(Object.fromEntries(next.sessions.map((session) => [session.id, session.deviceName || ""])));
     setReady(true);
     setLoadError("");
-  }, []);
+  }, [setBackupCodes]);
 
   useEffect(() => {
     let active = true;
@@ -183,7 +185,8 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
         window.location.replace(destination);
         return payload;
       }
-      if (Array.isArray(payload.backupCodes)) setBackupCodes(payload.backupCodes.map(String));
+      if (body.action === "2fa-disable") setBackupCodes([]);
+      else if (Array.isArray(payload.backupCodes)) setBackupCodes(payload.backupCodes.map(String));
       setMessageTone("success");
       setMessage(successText);
       try {
@@ -460,13 +463,13 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
             )}
           </>
         )}
-        {backupCodes.length > 0 && <div className="backup-codes"><b>备用恢复码（仅显示本次，请立即妥善保存）</b><code>{backupCodes.join("\n")}</code></div>}
+        {ready && data.account.twoFactorEnabled && backupCodes.length > 0 && <div className="backup-codes"><b>备用恢复码（仅显示本次，请立即妥善保存）</b><code>{backupCodes.join("\n")}</code></div>}
       </section>
 
       <section className="security-card security-sessions-card">
         <div className="security-card-title">
           <div><h2 id="security-session-title">登录设备与会话</h2><p>修改密码会退出其他设备。连续 30 天未使用需重新登录。</p></div>
-          {ready && <span>{data.sessions.length} 台</span>}
+          {ready && <span>{sessions.length} 台</span>}
         </div>
         <div className="session-viewport" tabIndex={0} role="region" aria-labelledby="security-session-title">
           <div className="session-details-body">
@@ -487,12 +490,12 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
               }}>全部退出</ActionButton>
             </div>
             <div className="session-list">
-              {data.sessions.map((session) => {
+              {sessions.map((session) => {
                 const draft = sessionNameDrafts[session.id] ?? session.deviceName ?? "";
                 return <div className="session-row" key={session.id}>
                   <b>{draft || (session.current ? "当前设备" : "已登录设备")}{session.current ? "（当前）" : ""}</b>
                   <span>{session.userAgent || "未知浏览器"}</span>
-                  <small>{session.ip || "未知 IP"} · 有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small>
+                  <small>{session.ip || "未知 IP"} · 如不再使用，有效期至 {new Date(session.expiresAt).toLocaleString("zh-CN")}</small>
                   <div className="session-row-actions">
                     <input value={draft} maxLength={60} placeholder="备注设备名称" aria-label={`${session.current ? "当前" : "已登录"}设备名称`} onChange={(event) => setSessionNameDrafts((names) => ({ ...names, [session.id]: event.target.value }))} />
                     <ActionButton disabled={!draft.trim() || busy} onClick={() => action({ action: "session-rename", id: session.id, deviceName: draft }, "设备名称已保存")}>保存名称</ActionButton>
@@ -500,7 +503,7 @@ export function SecurityPanel({ draft, tab, back, close, sidebar, syncSettings, 
                   </div>
                 </div>;
               })}
-              {ready && data.sessions.length === 0 && <p>暂无登录设备</p>}
+              {ready && sessions.length === 0 && <p>暂无登录设备</p>}
             </div>
           </div>
         </div>

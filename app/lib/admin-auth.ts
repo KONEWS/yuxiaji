@@ -1,10 +1,16 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { adminAccount, adminAuthLogs, adminSessions } from "../../db/schema";
 
 const SESSION_COOKIE = "__Host-yuexiaji_session";
 const CHALLENGE_COOKIE = "__Host-yuexiaji_2fa";
 const PASSWORD_ITERATIONS = 100_000;
+const SESSION_IDLE_MS = 30 * 86400000;
+
+function sessionDeadline(session: typeof adminSessions.$inferSelect) {
+  return Math.min(session.expiresAt.getTime(), session.lastUsedAt.getTime() + SESSION_IDLE_MS);
+}
+
 const SESSION_DURATIONS = [86400, 604800, 1296000, 2592000, 31536000] as const;
 
 export type AdminAccount = typeof adminAccount.$inferSelect;
@@ -282,7 +288,7 @@ export async function getAdminSession(request: Request) {
   if (!current) return null;
   const { session } = current;
   const now = new Date();
-  if (session.expiresAt <= now || now.getTime() - session.lastUsedAt.getTime() > 30 * 86400000) return removeExpiredSession(session);
+  if (sessionDeadline(session) <= now.getTime()) return removeExpiredSession(session);
   if (now.getTime() - session.lastUsedAt.getTime() < 60_000) return current;
 
   // Concurrent requests may have already touched this session. Recheck the
@@ -294,7 +300,7 @@ export async function getAdminSession(request: Request) {
     lookup,
   ]);
   if (!fresh) return null;
-  return fresh.session.expiresAt <= new Date() ? removeExpiredSession(fresh.session) : fresh;
+  return sessionDeadline(fresh.session) <= Date.now() ? removeExpiredSession(fresh.session) : fresh;
 }
 
 export async function getPendingChallenge(request: Request) {
@@ -394,5 +400,11 @@ export async function newSessionCredential(duration: number) {
 }
 
 export async function listSessions() {
-  return getDb().select().from(adminSessions).where(eq(adminSessions.pending, false)).orderBy(desc(adminSessions.lastUsedAt));
+  const now = Date.now();
+  const active = await getDb().select().from(adminSessions).where(and(
+    eq(adminSessions.pending, false),
+    gt(adminSessions.expiresAt, new Date(now)),
+    gt(adminSessions.lastUsedAt, new Date(now - SESSION_IDLE_MS)),
+  )).orderBy(desc(adminSessions.lastUsedAt));
+  return active.map(session => ({ ...session, expiresAt: new Date(sessionDeadline(session)) }));
 }

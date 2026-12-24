@@ -211,8 +211,14 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
 const worker = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
-    await runScheduledBackup(env);
-    await expireReceipts(env.DB);
+    // A broken backup must not extend the retention of private snapshots.
+    // Wait for both tasks before failing the invocation. Backup details stay
+    // in the private backup status, never log database errors or asset URLs.
+    const [backup, receipts] = await Promise.allSettled([runScheduledBackup(env), expireReceipts(env.DB)]);
+    const failures = [];
+    if (backup.status === "rejected") failures.push("自动备份");
+    if (receipts.status === "rejected") failures.push("过期回执清理");
+    if (failures.length) throw new Error(failures.join("、") + "失败");
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return withSecurityHeaders(await handleRequest(request, env, ctx), request);
