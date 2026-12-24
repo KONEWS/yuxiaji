@@ -302,7 +302,9 @@ test("gallery warms beyond two pages, keeps near pages decoded and pauses on res
     async decode() { decoded.push(this.url); }
   }
   const descriptors = Object.getOwnPropertyDescriptors(globalThis);
-  const mocks = { window: globalThis, document: visibility, navigator: { connection }, Image: FakeImage };
+  let prefetchAll = false;
+  const mocks = { window: globalThis, document: visibility, navigator: { connection }, Image: FakeImage,
+    localStorage: { getItem: () => prefetchAll ? "1" : null } };
   try {
     for (const [key, value] of Object.entries(mocks)) Object.defineProperty(globalThis, key, { configurable: true, value });
     const run = () => prefetchGallery(wall, starts, 0, controller.signal);
@@ -312,6 +314,13 @@ test("gallery warms beyond two pages, keeps near pages decoded and pauses on res
     await run();
     assert.equal(requests.length, 0);
     connection.saveData = false;
+    connection.effectiveType = "3g";
+    await run();
+    assert.equal(requests.length, 120);
+    connection.effectiveType = "4g";
+    await run();
+    assert.equal(requests.length, 120);
+    prefetchAll = true;
     connection.effectiveType = "3g";
     await run();
     assert.equal(requests.length, 120);

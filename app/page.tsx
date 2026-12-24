@@ -286,6 +286,7 @@ export default function Home() {
   const [backgroundTransform, setBackgroundTransform] = useState(defaultBackgroundTransform);
   const [backgroundUploading, setBackgroundUploading] = useState(false);
   const [beijingTime, setBeijingTime] = useState("北京时间");
+  const [cloudChanged, setCloudChanged] = useState(false);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [toast, setToast] = useState("");
   const [preferencesReady, setPreferencesReady] = useState(false);
@@ -480,6 +481,19 @@ export default function Home() {
     libraryCache.current = cache;
     const stop = () => { active = false; controller.abort(); };
     const unsubscribe = watchLogout(stop);
+    let lastCheck = 0;
+    let checking = false;
+    const recheck = async () => {
+      if (!active || checking || document.hidden || Date.now() - lastCheck < 30000) return;
+      checking = true;
+      lastCheck = Date.now();
+      try {
+        if (await cache.changedSinceLoad() && active) setCloudChanged(true);
+      } catch { /* Retain drafts when offline, retry on focus. */ }
+      finally { checking = false; }
+    };
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
     void cache.load("airing", async () => (await loadAiringSchedules({}, controller.signal)).schedules,
       schedules => setAiringSchedules(schedules)).catch(() => { /* retain the last schedule */ });
 
@@ -515,7 +529,11 @@ export default function Home() {
     }).catch(() => {
       if (active) { setDevicesPersistable(false); setDeviceLoadError("藏品读取失败，暂不能保存或删除，请重新加载。"); }
     }).finally(() => { if (active) setDevicesLoaded(true); });
-    return () => { stop(); unsubscribe(); };
+    return () => {
+      stop(); unsubscribe();
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
+    };
   }, [applyState]);
 
   useEffect(() => {
@@ -985,6 +1003,7 @@ export default function Home() {
     return () => window.removeEventListener("popstate", pop);
   });
   const rateAnime = (id: number, score: number, now: number) => {
+    if (!stateLoaded || mediaLoadError) { setToast("待收藏核对完成后再修改"); return; }
     const current = anime.find((item) => item.id === id);
     if (!current || current.mediaType === "visual") return;
     saveInBackground({ ...current, score, updatedAt: now }, `已评分 ${score} · ${scoreLabels[score]}`);
@@ -992,6 +1011,7 @@ export default function Home() {
   };
 
   const adjust = (id: number, delta: number, now: number) => {
+    if (!stateLoaded || mediaLoadError) { setToast("待收藏核对完成后再修改"); return; }
     const current = anime.find((item) => item.id === id);
     const nextProgress = current ? Math.min(current.total, Math.max(0, current.progress + delta)) : 0;
     if (current) saveInBackground({ ...current, progress: nextProgress, status: current.status === "wish" && nextProgress > 0 ? "watching" : current.status, updatedAt: now }, delta > 0 ? "已记录一集" : "已撤销一集");
@@ -1348,6 +1368,13 @@ export default function Home() {
     <nav className="mobile-view-tabs" aria-label="一级导航"><button className={activeView === "acg" ? "active" : ""} onClick={() => setActiveView("acg")}>ACGNM</button><button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>藏品库</button></nav>
 
     <div className="page-wrap">
+      {((activeView === "acg" && anime.length > 0 && !stateLoaded) || (activeView === "devices" && devices.length > 0 && !devicesLoaded)
+        || (!preferencesReady && !preferencesError && (anime.length > 0 || devices.length > 0))) &&
+        <section className="save-notices" role="status">正在核对云端数据，请稍后再编辑。</section>}
+      {cloudChanged && <section className="save-notices"><div role="status"><span>云端版本已变化，刷新可查看最新内容。</span>
+        <button disabled={!!modal || preferencesSaving || hasUnconfirmedChanges} onClick={() => window.location.reload()}>刷新</button>
+        <button onClick={() => setCloudChanged(false)}>稍后</button>
+      </div></section>}
       {activeView === "devices" && searchingLibrary && devicesLoaded && !deviceLoadError && <div className="search-scope" role="status">
         <span>在当前藏品筛选中搜索 · {visibleDevices.length} 项</span>
         <button onClick={() => { setDeviceCategoryTab("all"); setDeviceSubCategory("all"); setDeviceStatusTab("all"); }}>扩大到全部藏品</button>

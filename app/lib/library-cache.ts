@@ -184,6 +184,19 @@ export class LibraryCache {
     }).catch(() => null);
   }
 
+  async changedSinceLoad() {
+    const baseline = await this.versions;
+    if (!baseline || baseline === "unauthorized" || this.signal.aborted) return false;
+    const signal = typeof AbortSignal.any === "function" ? AbortSignal.any([this.signal, AbortSignal.timeout(6000)]) : this.signal;
+    const current = await getVersions(signal);
+    if (!current || current === "unauthorized" || this.signal.aborted) return false;
+    if (current.scope !== baseline.scope) {
+      window.location.reload();
+      return false;
+    }
+    return sections.some(key => current[key] !== baseline[key]);
+  }
+
   // Edits are display-only until a complete read gives the section a new version.
   async save(key: Section, data: unknown, version = "") {
     if (!this.scope || this.signal.aborted) return;

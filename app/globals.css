@@ -930,3 +930,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .review-rows span { font-size: 12px; }
 
 .search-groups { display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex-basis:100%; }
+
+.cache-settings .cache-prefetch { display: flex; align-items: center; gap: 10px; min-height: 38px; cursor: pointer; }
+.cache-settings .cache-prefetch input[type="checkbox"] { width: 19px; height: 19px; flex: none; accent-color: var(--primary); }

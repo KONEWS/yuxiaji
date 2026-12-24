@@ -30,12 +30,18 @@ export function previewUrl(src: string) {
   return /^\/api\/media-assets\?v=[\w-]+$/.test(src) ? src + "&preview=wall" : src;
 }
 
+export const distantPrefetchKey = "yuexiaji:gallery-prefetch-all";
+export function distantPrefetchEnabled() {
+  try { return localStorage.getItem(distantPrefetchKey) === "1"; }
+  catch { return false; }
+}
+
 export function canPrefetchGallery(distant = false) {
   const connection = (navigator as Navigator & {
     connection?: { saveData?: boolean; type?: string; effectiveType?: string };
   }).connection;
   if (previewPrefetchPaused() || connection?.saveData || document.hidden) return false;
-  return !distant || (connection?.type !== "cellular" && !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? ""));
+  return !distant || (distantPrefetchEnabled() && connection?.type !== "cellular" && !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? ""));
 }
 
 export function wallSnapshot(items: GalleryPhoto[], finished = false) {
@@ -156,7 +162,7 @@ export async function prefetchGallery(entries: GalleryPhoto[], starts: number[],
   const nearEnd = starts[page + 3] ?? entries.length;
   await prepareWall(entries.slice(end, nearEnd), signal, "near");
   if (signal.aborted || !canPrefetchGallery(true)) return;
-  // Continue past the next two pages even when the user stays on this page.
+  // Only continue beyond the next two pages if explicitly enabled.
   // If they jumped ahead, fill any skipped pages last.
   await prepareWall(entries.slice(nearEnd), signal, "distant");
   if (!signal.aborted && page > 0) await prepareWall(entries.slice(0, starts[page]), signal, "distant");
