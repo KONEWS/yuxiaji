@@ -26,6 +26,21 @@ Actions 只在 production 部署任务提供密钥。部署脚本在切换前用
 
 自托管 Worker 的 `YUEXIAJI_TOTP_KEYS` 按“当前密钥,上一把密钥”的顺序填写，只有一把时不加逗号。使用本地发布入口时，未提供 A、B 槽将保留已有的 Worker Secret。每个环境单独配置，不复用外部服务令牌或其他凭据的加密密钥。
 
+### 存量迁移和回退
+
+第二阶段发布后，由已有的每五分钟任务在 Worker 内检查管理员当前记录。它先验证原记录，再将新密文用主密钥解开并比对，最后按原记录和启用状态做条件更新。遇到重新绑定或关闭两步验证，放弃本次更新。旧的时间步、恢复码和账户设置不变。密钥不可用、密文损坏或写入失败都不会改成明文，定时任务只报告失败类别。自动备份与过期回执清理仍独立执行。
+
+部署后等待一个调度周期，核对计划任务执行结果和存储格式。可在受信任的 D1 控制台运行下面的只读计数。单管理员开启时预期为 1、1、0，关闭时为 0、0、0。格式计数不等于密文认证，需结合下一次计划任务的成功结果检查。
+
+```sql
+SELECT count(*) AS enabled,
+  count(*) FILTER (WHERE totp_secret GLOB 'totp:v1:*') AS encrypted,
+  count(*) FILTER (WHERE length(totp_secret)=32 AND totp_secret NOT GLOB '*[^A-Z2-7]*') AS legacy
+FROM admin_account WHERE two_factor_enabled=1;
+```
+
+密钥轮换后应等待迁移结束，再以只含目标密钥的配置执行发布前兼容检查。保留旧密钥直到回退窗口及旧备份恢复需求解除。应急回退优先使用第一阶段的兼容版本，保留能读取当前密文的密钥。不要为了回退关掉两步验证。迁移时正在使用的备份二次验证授权可能失效，重新验证即可。
+
 ## 日常修改与自动部署
 
 建议在功能分支修改，通过 Pull Request 审阅后合并到 `master`。在具备仓库写入权限的 ChatGPT/Codex 环境中，后续 Agent 可按照同样的流程提交修改。
@@ -56,9 +71,11 @@ GitHub 工作流位于 [`.github/workflows/cloudflare.yml`](../.github/workflows
 npx wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc
 npx wrangler d1 execute yuexiaji-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;" --config wrangler.jsonc
 npm run verify:production-schema
-npx wrangler deploy --config wrangler.jsonc
+node scripts/deploy-cloudflare-worker.mjs
 npm run verify:content-connector
 ```
+
+发布脚本内部运行 `npx wrangler deploy --config wrangler.jsonc` 对应的锁定版本命令。首次配置或轮换密钥时使用已配置密钥槽的发布入口，脚本会做密钥兼容检查并附带临时密钥文件。直接调用 Wrangler 会跳过这两项。
 
 GitHub CI 无交互运行迁移，Wrangler 会跳过确认并捕获备份；失败的迁移会回滚，此前成功的迁移保持已应用状态。参考 [D1 迁移命令](https://developers.cloudflare.com/d1/wrangler-commands/#d1-migrations-apply)。任何一步失败都会停止后续部署。
 

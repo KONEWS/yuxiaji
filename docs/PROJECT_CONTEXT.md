@@ -377,6 +377,8 @@ npx wrangler deploy --config wrangler.jsonc
 
 `scripts/totp-release.mjs` 在发布前用聚合查询核对密钥标识与存储格式。[配置和轮换](GITHUB_CLOUDFLARE.md#两步验证密钥)只使用独立部署密钥。集成凭据、OpenList、Agent 和恢复码散列保持原样。
 
+现有 Worker 定时任务通过 `app/lib/totp-migration.ts` 在运行时验证密文，迁移旧种子及上一把密钥加密的记录。只有管理员编号、旧值、启用状态都匹配时才改动密钥列。已用当前密钥加密的记录仅验证，不重新写入。无新接口，无 D1 表结构变更。
+
 ## 删除恢复
 
 [最近删除](RECENT_DELETIONS.md) 在备份面板提供 30 天只读预览和恢复。入口为 `/api/deletions`，快照、恢复和到期清理见 `deletion-snapshot.ts`、`deletion-recovery.ts`、`gallery-images.ts`。保留期内展示图仍受引用保护。

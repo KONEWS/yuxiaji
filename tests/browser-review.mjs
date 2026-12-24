@@ -79,7 +79,7 @@ async function fixture(t, width, count) {
         if (!file.startsWith(client + sep) || !existsSync(file)) return await route.fulfill({ status: 404 });
         return await route.fulfill({ path: file, contentType: mime[extname(file)] });
       }
-      const headers = { ...req.headers(), cookie: "__Host-yuexiaji_session=" + token };
+      const headers = { ...req.headers(), cookie: control.anonymous ? "" : "__Host-yuexiaji_session=" + token };
       delete headers["accept-encoding"];
       delete headers["content-length"];
       const response = await worker.dispatchFetch(url.href, { method, headers, body: req.postDataBuffer() || undefined });
@@ -119,6 +119,42 @@ async function openLibrary(page) {
 }
 const addButton = page => page.locator(".add-trigger:visible, .mobile-nav-add:visible, .mobile-add:visible").first();
 const action = (page, name) => page.getByRole("button", { name, exact: true }).first();
+
+screens("login accepts recovery codes with letters, digits and punctuation", async ({ page, control, shot }) => {
+  control.anonymous = true;
+  const submissions = [];
+  control.before = async ({ path, req, route }) => {
+    if (path === "/api/auth/login") await route.fulfill({ json: { ok: true, requires2fa: true } });
+    else if (path === "/api/auth/2fa") {
+      submissions.push(req.postDataJSON());
+      await route.fulfill({ status: 401, json: { error: "验证码错误" } });
+    } else return false;
+    return true;
+  };
+  await page.goto("/login");
+  await page.getByLabel("密码", { exact: true }).fill("fixture-only");
+  await action(page, "登录").click();
+  const input = page.getByLabel("6 位验证码或恢复码", { exact: true });
+  await input.waitFor();
+  assert.equal(await input.getAttribute("inputmode"), "text");
+  assert.equal(await input.getAttribute("autocomplete"), "one-time-code");
+  assert.equal(await input.getAttribute("autocorrect"), "off");
+  assert.equal(await input.evaluate(field => field.spellcheck), false);
+  assert.equal(await page.locator('input[type="password"]').count(), 0);
+  for (const label of ["验证并登录", "返回密码登录"]) {
+    assert.ok((await action(page, label).boundingBox()).height >= 44);
+  }
+  if (page.viewportSize().width < 680) {
+    assert.ok(await input.evaluate(field => parseFloat(getComputedStyle(field).fontSize) >= 16));
+  }
+  await shot("login-recovery");
+  await input.pressSequentially("AB_1-CD23Z");
+  await action(page, "验证并登录").click();
+  await page.getByText("验证码错误", { exact: true }).waitFor();
+  assert.deepEqual(submissions, [{ code: "AB_1-CD23Z" }]);
+  await action(page, "返回密码登录").click();
+  assert.equal(await page.getByLabel("密码", { exact: true }).inputValue(), "");
+});
 
 screens("autofilled search keeps its rounded shell and cache help has breathing room", async ({ page, writes }) => {
   await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));

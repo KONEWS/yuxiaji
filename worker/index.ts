@@ -10,6 +10,7 @@ import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
 import { expireReceipts } from "../app/lib/deletion-snapshot";
 import { runScheduledBackup } from "../app/lib/backup-archive";
+import { migrateTotp } from "../app/lib/totp-migration";
 import { galleryBodyTooLarge } from "./gallery-request";
 import { withSecurityHeaders } from "./response-headers";
 
@@ -18,6 +19,7 @@ interface Env extends OpenListBackupEnv {
   TMDB_API_KEY?: string;
   BANGUMI_TOKEN_ENCRYPTION_KEY?: string;
   YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY?: string;
+  YUEXIAJI_TOTP_KEYS?: string;
   ANIMESCHEDULE_TOKEN?: string;
   IMAGES: {
     input(stream: ReadableStream): {
@@ -169,13 +171,15 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
 const worker = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
-    // A broken backup must not extend the retention of private snapshots.
-    // Wait for both tasks before failing the invocation. Backup details stay
-    // in the private backup status, never log database errors or asset URLs.
-    const [backup, receipts] = await Promise.allSettled([runScheduledBackup(env), expireReceipts(env.DB)]);
+    // Independent tasks finish even when another fails. Log no database errors,
+    // credential material or asset URLs.
+    const [backup, receipts, totp] = await Promise.allSettled([
+      runScheduledBackup(env), expireReceipts(env.DB), migrateTotp(env.DB, env.YUEXIAJI_TOTP_KEYS),
+    ]);
     const failures = [];
     if (backup.status === "rejected") failures.push("自动备份");
     if (receipts.status === "rejected") failures.push("过期回执清理");
+    if (totp.status === "rejected") failures.push("两步验证密钥检查");
     if (failures.length) throw new Error(failures.join("、") + "失败");
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

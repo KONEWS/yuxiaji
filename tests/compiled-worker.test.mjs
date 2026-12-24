@@ -1076,6 +1076,81 @@ async function totpFixture(t, keys) {
   return { db, worker, security, state, code, challenge, api };
 }
 
+test("scheduled TOTP migration is repeatable, retains recovery and replay state and accepts the original authenticator", async t => {
+  const setting = randomBytes(32).toString("base64url");
+  const { worker, db, challenge, code, state } = await totpFixture(t, setting);
+  const { openTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  const secret = "A".repeat(32);
+  const codes = JSON.stringify([createHash("sha256").update(randomUUID()).digest("hex")]);
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=?,last_totp_step=42,backup_codes=? WHERE id=1")
+    .bind(secret, codes).run();
+  const service = await worker.getWorker();
+  const first = await state();
+  assert.equal((await service.scheduled()).outcome, "ok");
+  const after = await state();
+  assert.match(after.totp_secret, /^totp:v1:/);
+  assert.deepEqual(after, { ...first, totp_secret: after.totp_secret });
+  assert.equal(await openTotp(1, after.totp_secret, await totpKeys(setting)), secret);
+  assert.equal((await service.scheduled()).outcome, "ok");
+  assert.deepEqual(await state(), after);
+  assert.equal((await (await challenge())(code())).status, 200);
+});
+
+test("scheduled TOTP rotation authenticates old ciphertext, skips disabled accounts, never rewrites unreadable data", async t => {
+  const { sealTotp, openTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
+  const a = randomBytes(32).toString("base64url");
+  const b = randomBytes(32).toString("base64url");
+  const [active, previous] = await totpKeys(b + "," + a);
+  const { db, worker, state } = await totpFixture(t, b + "," + a);
+  const service = await worker.getWorker();
+  const start = await state();
+  assert.equal((await service.scheduled()).outcome, "ok");
+  assert.deepEqual(await state(), start);
+  const secret = "A".repeat(32);
+  const stored = await sealTotp(1, secret, previous);
+  const set = value => db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=? WHERE id=1").bind(value).run();
+  await set(stored);
+  assert.equal((await service.scheduled()).outcome, "ok");
+  const rotated = (await state()).totp_secret;
+  assert.equal(await openTotp(1, rotated, [active]), secret);
+  await assert.rejects(openTotp(1, rotated, [previous]));
+  const other = (await totpKeys(randomBytes(32).toString("base64url")))[0];
+  for (const broken of [rotated.slice(0, -1), await sealTotp(1, secret, other), await sealTotp(2, secret, active)]) {
+    await set(broken);
+    assert.notEqual((await service.scheduled()).outcome, "ok");
+    assert.equal((await state()).totp_secret, broken);
+  }
+});
+
+test("TOTP migration compares the stored seed before updating, never re-enables a changed enrollment or leaks failures", async t => {
+  const { migrateTotp } = await import("../app/lib/totp-migration.ts");
+  const setting = randomBytes(32).toString("base64url");
+  const { db, state } = await totpFixture(t, setting);
+  const secret = "A".repeat(32);
+  const enable = () => db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=? WHERE id=1").bind(secret).run();
+  await enable();
+  await assert.rejects(migrateTotp(db, undefined), /^Error: 无法验证或迁移两步验证密钥$/);
+  assert.equal((await state()).totp_secret, secret);
+  for (const concurrent of ["two_factor_enabled=0,totp_secret=''", "totp_secret='" + "B".repeat(32) + "'"]) {
+    await enable();
+    const wrapper = { prepare(query) {
+      const actual = db.prepare(query);
+      if (!query.startsWith("SELECT")) return actual;
+      return { async first() {
+        const row = await actual.first();
+        await db.prepare("UPDATE admin_account SET " + concurrent + " WHERE id=1").run();
+        return row;
+      } };
+    } };
+    assert.equal(await migrateTotp(wrapper, setting), "changed");
+    assert.equal((await state()).totp_secret, concurrent.startsWith("two_") ? "" : "B".repeat(32));
+  }
+  await enable();
+  await db.prepare("CREATE TRIGGER abort_migration BEFORE UPDATE ON admin_account BEGIN SELECT RAISE(ABORT, 'private sentinel'); END").run();
+  await assert.rejects(migrateTotp(db, setting), /^Error: 无法验证或迁移两步验证密钥$/);
+  assert.equal((await state()).totp_secret, secret);
+});
+
 test("TOTP enrollment stores only authenticated ciphertext and enforces replay protection through login and sensitive writes", async t => {
   const setting = randomBytes(32).toString("base64url");
   const { state, code, security, challenge, api } = await totpFixture(t, setting);
