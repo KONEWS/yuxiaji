@@ -5,7 +5,7 @@ import { mediaPatch, TagInputError, validateTagList } from "../../lib/media-writ
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
 import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
-import { createWithGallery, initialGalleryImages, GalleryInputError, galleryWithNewCover, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planGalleryImageSync, type GalleryImageRow } from "../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, GalleryInputError, galleryImageAddress, galleryWithNewCover, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planGalleryImageSync, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
 import { groupStorageLinkRows } from "../../lib/media-storage-link-batches";
 import { presentMediaStorageLink } from "../../lib/media-storage-links";
@@ -52,6 +52,18 @@ function parseMetadataPatch(value: unknown): Record<string, unknown> {
   return candidate && typeof candidate === "object" && !Array.isArray(candidate)
     ? candidate as Record<string, unknown>
     : {};
+}
+
+function subjectThumbnail(type: string, body: Record<string, unknown>, patch: Record<string, unknown>) {
+  if (type !== "visual" && type !== "video") return "";
+  if (type === "video" || patch.images !== undefined) return parseText(body.thumbnail || body.image, 500);
+  // Keep an untouched historical value intact. Otherwise check the selected
+  // cover (including the empty-thumbnail fallback) before any truncation.
+  if (!["thumbnail", "thumbnailUrl", "image", "cover"].some(key => Object.hasOwn(patch, key))) {
+    return typeof body.thumbnail === "string" ? body.thumbnail : "";
+  }
+  const address = body.thumbnail === "" ? body.image : body.thumbnail ?? body.image;
+  return address == null || address === "" ? "" : galleryImageAddress(address);
 }
 
 export function sanitizeSubject(body: Record<string, unknown>, patch: Record<string, unknown> = body) {
@@ -104,7 +116,7 @@ export function sanitizeSubject(body: Record<string, unknown>, patch: Record<str
     animeSong: Boolean(body.animeSong),
     visualSubtype: normalizeMediaSubtype(body.visualSubtype),
     videoSubtype: normalizeMediaSubtype(body.videoSubtype),
-    thumbnail: ["visual", "video"].includes(type) ? parseText(body.thumbnail || body.image, 500) : "",
+    thumbnail: subjectThumbnail(type, body, patch),
     sourceUrl: parseText(body.sourceUrl, 1000),
     pixivPid: parseText(body.pixivPid, 80),
     author: parseText(body.author, 160),
@@ -289,8 +301,9 @@ export async function POST(request: Request) {
         if (images === undefined && updated.thumbnail && updated.thumbnail !== existing.thumbnail) {
           images = galleryWithNewCover(existingImages, existing.type === "visual" ? existing.thumbnail : "", updated.thumbnail);
         }
+        if (images === undefined && !existingImages.length && existing.thumbnail && !updated.thumbnail && expectedRevision === undefined) throw new MediaConflictError();
         if (images !== undefined) {
-          const plan = planGalleryImageSync(db, key, requestedId, images, existingImages);
+          const plan = planGalleryImageSync(db, key, requestedId, images, existingImages, existing.type === "visual" ? existing.thumbnail : "");
           writes.push(...plan.writes);
           unusedUrls.push(...plan.removedUrls);
         }
@@ -340,7 +353,7 @@ export async function POST(request: Request) {
       // second create or overwrite a success receipt that may have committed.
       return Response.json({ error: "收藏创建结果暂时无法确认，请保留原请求重试并核对收藏，不要重复新建。", code: "operation_outcome_unknown", retryable: false }, { status: 503, headers: { "cache-control": "no-store" } });
     }
-    if (error instanceof GalleryInputError || error instanceof TagInputError) return Response.json({ error: error.message }, { status: 400 });
+    if (error instanceof GalleryInputError || error instanceof TagInputError) return Response.json({ error: error.message, code: "media_input_invalid" }, { status: 400 });
     if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409, headers: { "cache-control": "no-store" } });
     return Response.json({ error: error instanceof Error ? error.message : "保存媒体记录失败" }, { status: 500 });
   }

@@ -466,3 +466,75 @@ screens("restored shared photos download only wall previews and reuse the distin
   await loaded();
   assert.equal(downloads.length, 2);
 }, 2);
+
+screens("correcting a rejected gallery create replaces the invalid payload but keeps the key", async ({ page, db, writes, shot }) => {
+  await openLibrary(page);
+  await addButton(page).click();
+  await page.locator(".media-type-picker button").filter({ hasText: "画廊" }).click();
+  await page.getByPlaceholder("作品名称", { exact: true }).fill("修正地址");
+  const add = async url => {
+    await page.getByLabel("画廊图片地址").fill(url);
+    await action(page, "添加地址").click();
+  };
+  await add("https://fixture.invalid/" + "z".repeat(502));
+  await action(page, "加入月下集").click();
+  const retry = action(page.locator(".overlay"), "重试保存");
+  await retry.waitFor();
+  assert.equal(writes[0].status, 400);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
+  await page.getByLabel("移除第 1 张图片").click();
+  await retry.scrollIntoViewIfNeeded();
+  await shot("gallery-retry");
+  const valid = "https://fixture.invalid/correct";
+  await add(valid);
+  await retry.click();
+  await page.locator("#add-title").waitFor({ state: "hidden" });
+  assert.deepEqual(writes.map(write => write.status), [400, 201]);
+  assert.ok(writes[0].body.idempotencyKey);
+  assert.equal(writes[0].body.idempotencyKey, writes[1].body.idempotencyKey);
+  const rows = (await db.prepare("SELECT thumbnail FROM user_subjects WHERE type='visual'").all()).results;
+  assert.deepEqual(rows, [{ thumbnail: valid }]);
+});
+
+for (const failure of ["unknown write", "lost receipt"]) {
+  screens("edited gallery draft retries original creation after " + failure, async ({ page, db, writes, control }) => {
+    const unknown = failure === "unknown write";
+    if (unknown) {
+      await db.prepare("CREATE TRIGGER fail_child BEFORE INSERT ON user_subject_images BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+    } else {
+      control.after = async ({ path, method, route }) => {
+        if (path !== "/api/media" || method !== "POST" || writes.length !== 1) return;
+        await route.abort();
+        return true;
+      };
+    }
+    await openLibrary(page);
+    await addButton(page).click();
+    await page.locator(".media-type-picker button").filter({ hasText: "画廊" }).click();
+    const title = page.getByPlaceholder("作品名称", { exact: true });
+    await title.fill("原始名称");
+    await page.getByLabel("画廊图片地址").fill("https://fixture.invalid/wall");
+    await action(page, "添加地址").click();
+    await action(page, "加入月下集").click();
+    const retry = action(page.locator(".overlay"), "重试保存");
+    await retry.waitFor();
+    assert.equal(writes[0].status, unknown ? 503 : 201);
+    assert.ok(writes[0].body.idempotencyKey);
+    await title.fill("修改名称");
+    await retry.click();
+    if (unknown) {
+      await page.getByText(/相同操作正在处理中/).first().waitFor();
+      assert.deepEqual(writes.map(w => w.status), [503, 409]);
+    } else {
+      await page.locator("#add-title").waitFor({ state: "hidden" });
+      assert.deepEqual(writes.map(w => w.status), [201, 201, 200]);
+      assert.ok(writes[2].body.expectedRevision);
+      assert.ok(writes[2].body.id);
+    }
+    assert.deepEqual(writes[0].body, writes[1].body);
+    const rows = (await db.prepare("SELECT title FROM user_subjects WHERE type='visual'").all()).results;
+    assert.deepEqual(rows, unknown ? [] : [{ title: "修改名称" }]);
+    const ops = (await db.prepare("SELECT status_code FROM agent_operations").all()).results;
+    assert.deepEqual(ops, [{ status_code: unknown ? 102 : 201 }]);
+  });
+}

@@ -307,7 +307,7 @@ export default function Home() {
   const confirmedMedia = useRef(new Map<number, Anime>());
   const failedMediaSaves = useRef(new Map<number, { item: Anime; original?: Anime }>());
   const pendingMediaChanges = useRef(new Map<number, Map<number, { patch: MediaUpdatePayload; originalRevision?: string }>>());
-  const createRequests = useRef(new Map<number, { key: string; payload: MediaRecordPayload }>());
+  const createRequests = useRef(new Map<number, { key: string; payload: MediaRecordPayload; correctable?: boolean }>());
   const addDraftId = useRef<number | null>(null);
   const detailRequest = useRef(0);
   const selectedDetailRequest = useRef<AbortController | null>(null);
@@ -634,11 +634,18 @@ export default function Home() {
         result = await saveMedia({ ...combined, id: existingId, expectedRevision: confirmed!.revision });
       } else {
         let creation = createRequests.current.get(queueId);
-        if (!creation) {
-          creation = { key: crypto.randomUUID(), payload: full };
+        if (!creation || creation.correctable) {
+          creation = { key: creation?.key ?? crypto.randomUUID(), payload: full };
           createRequests.current.set(queueId, creation);
         }
-        result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
+        try {
+          result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
+        } catch (error) {
+          // Only this pre-reservation rejection proves that no create was attempted.
+          // Lost replies and ambiguous failures must retry the original payload.
+          if (error instanceof ClientApiError && error.status === 400 && error.code === "media_input_invalid") creation.correctable = true;
+          throw error;
+        }
         const created = normalizeLoadedAnime(result.subject as Partial<Anime> & Record<string, unknown>);
         confirmedMedia.current.set(created.id, created);
         persistedMediaIds.current.add(created.id);
@@ -854,7 +861,7 @@ export default function Home() {
   };
   const recoverCreatedId = async (queueId: number) => {
     const creation = createRequests.current.get(queueId);
-    if (!creation) return undefined;
+    if (!creation || creation.correctable) return undefined;
     try {
       const result = await saveMedia({ ...creation.payload, idempotencyKey: creation.key });
       const saved = normalizeLoadedAnime(result.subject as Partial<Anime> & Record<string, unknown>);

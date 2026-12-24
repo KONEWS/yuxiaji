@@ -431,11 +431,12 @@ test("gallery reorder and cover-only changes preserve prepared metadata and orig
   for (const hash of hashes) await post(worker, nova, hash, id, hash, { sourceUrl: "https://example.invalid/" + hash[0] });
   const select = "SELECT id, thumbnail, image_hash, width, height, mime, source_url, created_at FROM user_subject_images ORDER BY sort_order";
   const before = (await db.prepare(select).all()).results;
-  const result = await worker.dispatchFetch("http://localhost/api/agent/gallery", {
-    method: "PATCH", headers: { authorization: "Bearer " + hikari, "idempotency-key": "reverse", "content-type": "application/json" },
-    body: JSON.stringify({ id, images: before.map(i => i.thumbnail).reverse() }),
-  });
-  assert.equal(result.status, 200);
+  const agent = agentApi(fixture, hikari);
+  const { gallery } = (await agent("gallery?id=" + id)).body;
+  const images = before.map(i => i.thumbnail).reverse();
+  assert.equal((await agent("gallery", "PATCH", { id, images })).status, 409);
+  assert.deepEqual((await db.prepare(select).all()).results, before);
+  assert.equal((await agent("gallery", "PATCH", { id, images, expectedRevision: gallery.revision })).status, 200);
   assert.deepEqual((await db.prepare(select).all()).results, before.reverse());
   const current = (await api("/api/media?id=" + id)).body.subjects[0];
   const cover = await api("/api/media", "POST", {
@@ -492,7 +493,9 @@ test("gallery input errors leave the browser create key free, uncertain database
   const api = await browserApi(fixture);
   const input = { mediaType: "visual", title: "Retry", idempotencyKey: "invalid-gallery" };
   for (const images of ["oops", null, [{}], ["/test/valid", false], Array.from({ length: 61 }, (_, i) => "/test/" + i)]) {
-    assert.equal((await api("/api/media", "POST", { ...input, images })).status, 400);
+    const rejected = await api("/api/media", "POST", { ...input, images });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.code, "media_input_invalid");
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
   }
   assert.equal((await api("/api/media", "POST", { ...input, images: ["/test/ok"] })).status, 201);
@@ -503,10 +506,10 @@ test("gallery input errors leave the browser create key free, uncertain database
   assert.equal((await db.prepare("SELECT status_code FROM agent_operations WHERE idempotency_key='uncertain'").first()).status_code, 102);
 });
 
-function agentApi({ worker, nova }) {
+function agentApi({ worker, nova }, token = nova) {
   return async (path, method = "GET", body, key = randomUUID()) => {
     const res = await worker.dispatchFetch("http://localhost/api/agent/" + path, {
-      method, headers: { authorization: "Bearer " + nova, "idempotency-key": key, "content-type": "application/json" },
+      method, headers: { authorization: "Bearer " + token, "idempotency-key": key, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     return { status: res.status, body: await res.json() };
@@ -738,4 +741,97 @@ test("legacy leading zeros select the exact display and preview keys for restore
   for (const version of ["123", "0", "0000000000000000", "invalid"]) {
     assert.equal((await api("/api/media-assets?v=" + version, "GET", undefined, true)).status, 404);
   }
+});
+
+for (const path of ["media", "gallery"]) {
+  test("Agent " + path + " refuses unversioned or stale gallery replacement and retains all objects", async t => {
+    const fixture = await isolatedWorker(t);
+    const { worker, nova } = fixture;
+    const api = agentApi(fixture);
+    const browser = await browserApi(fixture);
+    const { id } = (await browser("/api/media", "POST", { mediaType: "visual", title: "Protected" })).body.subject;
+    const first = await post(worker, nova, "first", id, "c".repeat(64));
+    const read = async () => (await api("media?id=" + id)).body.subject;
+    const before = await read();
+    const second = await post(worker, nova, "second", id, "d".repeat(64));
+    assert.equal(second.status, 201);
+    const current = await read();
+    assert.equal(current.images.length, 2);
+    for (const expectedRevision of [before.revision, undefined]) {
+      const result = await api(path, "PATCH", { id, expectedRevision, title: "Stale", images: before.images });
+      assert.equal(result.status, 409);
+      assert.equal((await read()).revision, current.revision);
+    }
+    const bucket = await worker.getR2Bucket("BUCKET");
+    for (const item of [first, second]) {
+      for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await bucket.head(item.body.objectKey + suffix));
+    }
+    const urls = current.images.map(image => image.thumbnail).reverse();
+    assert.equal((await api(path, "PATCH", { id, images: urls })).status, 409);
+    assert.equal((await api(path, "PATCH", { id, images: urls, expectedRevision: current.revision })).status, 200);
+    assert.deepEqual((await read()).images.map(item => item.imageHash), ["d".repeat(64), "c".repeat(64)]);
+    const extra = ["/test/addition", ...urls];
+    assert.equal((await api(path, "PATCH", { id, images: extra })).status, 200);
+    const changed = [{ thumbnail: urls[0], sourceUrl: "/test/changed" }, urls[1]];
+    assert.equal((await api(path, "PATCH", { id, images: ["/test/addition", ...changed, "/test/new"] })).status, 409);
+    assert.equal((await read()).images.length, 3);
+  });
+}
+
+test("all gallery list edits retain a legacy default cover, unversioned removal fails", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db, owner } = fixture;
+  const browser = await browserApi(fixture);
+  const agent = agentApi(fixture);
+  for (const [index, path] of ["media", "gallery", "/api/media", "/api/gallery/images"].entries()) {
+    const id = index + 1;
+    const old = "/test/old-" + id;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Legacy',?,1)").bind(id, owner, old).run();
+    const read = async () => (await browser("/api/media?id=" + id)).body.subjects[0];
+    const before = await read();
+    assert.equal((await browser("/api/media", "POST", { id, thumbnail: "" })).status, 409);
+    assert.equal((await agent("media", "PATCH", { id, thumbnail: "" })).status, 409);
+    assert.equal((await agent("media", "PATCH", { id, mediaType: "video" })).status, 409);
+    assert.equal((await agent("gallery", "PATCH", { id, images: ["/test/new"] })).status, 409);
+    assert.equal((await read()).revision, before.revision);
+    const images = ["/test/new", old];
+    const result = path.startsWith("/")
+      ? await browser(path, path === "/api/media" ? "POST" : "PATCH", { id, subjectId: id, images, expectedRevision: before.revision })
+      : await agent(path, "PATCH", { id, images });
+    assert.equal(result.status, 200, path);
+    const after = await read();
+    assert.equal(after.thumbnail, old);
+    assert.deepEqual(after.images.map(image => image.thumbnail), images);
+    assert.ok(after.images.every(image => image.id > 0));
+    assert.deepEqual(after.images.map(image => image.isCover), [false, true]);
+  }
+});
+
+test("a legacy gallery thumbnail is checked before clipping or reserving a create key", async t => {
+  const fixture = await isolatedWorker(t);
+  const browser = await browserApi(fixture);
+  const target = { title: "Legacy", mediaType: "visual", idempotencyKey: "legacy-thumbnail" };
+  const valid = "/test/" + "a".repeat(494);
+  for (const bad of [{ thumbnail: valid + "1" }, { image: valid + "2" }, { thumbnail: ["bad"] }, { thumbnail: "", image: valid + "4" }]) {
+    const result = await browser("/api/media", "POST", { ...target, ...bad });
+    assert.equal(result.status, 400);
+    assert.equal(result.body.code, "media_input_invalid");
+  }
+  assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
+  const created = await browser("/api/media", "POST", { ...target, thumbnail: valid });
+  assert.equal(created.status, 201);
+  const { id, revision } = created.body.subject;
+  assert.equal(created.body.subject.images[0].thumbnail, valid);
+  for (const field of ["thumbnail", "thumbnailUrl"]) {
+    const patch = await agentApi(fixture)("media", "PATCH", { id, [field]: valid + "3", expectedRevision: revision });
+    assert.equal(patch.status, 400);
+  }
+  assert.equal((await browser("/api/media?id=" + id)).body.subjects[0].revision, revision);
+
+  const historical = valid + "legacy";
+  await fixture.db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(99,?,'visual','Historical',?,1)")
+    .bind(fixture.owner, historical).run();
+  assert.equal((await agentApi(fixture)("media", "PATCH", { id: 99, title: "Edited" })).status, 200);
+  assert.equal((await fixture.db.prepare("SELECT thumbnail FROM user_subjects WHERE id=99").first()).thumbnail, historical);
+  assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM user_subject_images WHERE subject_id=99").first()).n, 0);
 });

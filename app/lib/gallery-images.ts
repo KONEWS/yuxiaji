@@ -38,7 +38,14 @@ function imageMime(value: unknown) {
 
 export class GalleryInputError extends Error {}
 
-export function sanitizeGalleryImages(value: unknown, existing: GalleryImageRow[] = []): GalleryImageInput[] {
+export function galleryImageAddress(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 500) {
+    throw new GalleryInputError("画廊图片地址不能为空或超过 500 个字符");
+  }
+  return value.trim();
+}
+
+export function sanitizeGalleryImages(value: unknown, existing: GalleryImageInput[] = []): GalleryImageInput[] {
   if (!Array.isArray(value)) throw new GalleryInputError("images 必须是数组");
   const byUrl = new Map(existing.map(row => [row.thumbnail, row]));
   const unique = new Set<string>();
@@ -46,11 +53,8 @@ export function sanitizeGalleryImages(value: unknown, existing: GalleryImageRow[
   for (const candidate of value) {
     const record = typeof candidate === "string" ? { thumbnail: candidate }
       : candidate && typeof candidate === "object" && !Array.isArray(candidate) ? candidate as Record<string, unknown> : null;
-    const address = record?.thumbnail ?? record?.url;
-    if (!record || typeof address !== "string" || !address.trim() || address.trim().length > 500) {
-      throw new GalleryInputError("画廊图片地址不能为空或超过 500 个字符");
-    }
-    const thumbnail = address.trim();
+    if (!record) throw new GalleryInputError("画廊图片必须提供图片地址");
+    const thumbnail = galleryImageAddress(record.thumbnail ?? record.url);
     if (unique.has(thumbnail)) continue;
     if (images.length >= MAX_GALLERY_IMAGES) throw new GalleryInputError(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
     unique.add(thumbnail);
@@ -187,7 +191,7 @@ export async function gallerySnapshot(db: Database, userKey: string, id: number)
 
 async function applyImages(db: Database, userKey: string, subjectId: number,
   current: Awaited<ReturnType<typeof gallerySnapshot>>, value: unknown) {
-  const plan = planGalleryImageSync(db, userKey, subjectId, value, current.rows);
+  const plan = planGalleryImageSync(db, userKey, subjectId, value, current.rows, current.legacy?.thumbnail);
   await writeMediaSnapshot(db, userKey, subjectId, current.snapshot, plan.writes);
   await removeUnusedAssets(db, userKey, plan.removedUrls);
   return galleryImagesForSubject(db, userKey, subjectId);
@@ -206,12 +210,13 @@ export function galleryWithNewCover(rows: GalleryImageRow[], legacy: string, thu
   return ordered;
 }
 
-/** Plan the browser's explicit image replacement without executing any writes.
+/** Plan image replacement without executing any writes.
  * The caller commits this together with its media snapshot guard in one D1
  * batch, so an Agent append cannot be mistaken for an intentional deletion.
  */
-export function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown, existing: GalleryImageRow[]) {
-  const images = sanitizeGalleryImages(value, existing);
+export function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown, existing: GalleryImageRow[], legacy = "") {
+  const original = existing.length || !legacy ? existing : sanitizeGalleryImages([legacy]);
+  const images = sanitizeGalleryImages(value, original);
   const retainedIds = new Set<number>();
   const writes: MediaWriteQuery[] = [];
   const now = new Date();
@@ -237,7 +242,7 @@ export function planGalleryImageSync(db: Database, userKey: string, subjectId: n
   writes.push(db.update(userSubjects).set({
     thumbnail: images.find((image) => image.isCover)?.thumbnail || images[0]?.thumbnail || "", updatedAt: now,
   }).where(and(eq(userSubjects.id, subjectId), eq(userSubjects.userKey, userKey), eq(userSubjects.type, "visual"))));
-  return { writes, removedUrls: removed.map((row) => row.thumbnail) };
+  return { original, images, writes, removedUrls: removed.map((row) => row.thumbnail) };
 }
 
 export async function appendGalleryImages(db: Database, userKey: string, subjectId: number, values: unknown[]) {
