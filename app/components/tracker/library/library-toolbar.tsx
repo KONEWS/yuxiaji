@@ -1,6 +1,6 @@
 "use client";
 
-import { CollectionSummary, OrganizeMedia } from "../organize-media";
+import { CollectionStats, OrganizeMedia } from "../organize-media";
 import { ArchiveReview } from "../archive-review";
 import { useMediaQuery } from "../use-media-query";
 import { useMemo, useState } from "react";
@@ -226,7 +226,7 @@ export function LibraryToolbar({
         </div>
       )}
       {props.ready && props.activeCollection !== "all" && (
-        <CollectionSummary items={props.anime} name={props.activeCollection} />
+        <CollectionStats items={props.anime} name={props.activeCollection} />
       )}
       {props.ready && selectionMode && (
         <OrganizeMedia

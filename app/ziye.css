@@ -77,8 +77,8 @@ html[data-theme="ziye"] {
   & :is(.collection-controls, .collection-row, .tag-library, .sort-filter-bar, .detail-divider,
     .detail-source, .modal-title, .calendar-day-title, .session-row, .connection-row, .calendar-list-row) { border-color: var(--line); }
   & :is(.new-collection, .collection-menu-button, .cover-position-heading button, .tag-manage-trigger, .tag-library-chips button, .batch-select-trigger,
-    .sort-filter-bar label, .status-more, .library-tools select, .sort-filter-bar select, .rating, .card-actions .square,
-    .anime-list-actions .square, .device-chips button, .device-status-select, .sync-type-options button, .source-sync-toggle,
+    .sort-filter-bar label, .library-tools select, .sort-filter-bar select, .rating, .card-actions .square,
+    .anime-list-actions .square, .device-chips button, .sync-type-options button, .source-sync-toggle,
     .save-notices button, .receipt-button, .file-picker) {
     background: var(--control-surface); border-color: var(--control-border); color: var(--ink); box-shadow: var(--glint);
   }
@@ -124,6 +124,12 @@ html[data-theme="ziye"] {
   & .progress-track { background: var(--line); }
   & .rating button:not(.on) { color: #b3a9c2; }
   & .rating button.on { color: var(--control-focus); }
+  & :is(.security-card-title > span.enabled, .backup-status[data-status="complete"], .backup-panel .backup-notice[data-tone="success"]) {
+    color: #a8e4c1;
+  }
+  & :is(.backup-label, .backup-status:not([data-status="complete"], [data-status="failed"]), .security-card p a) {
+    color: var(--control-focus);
+  }
   & :is(.sync-type-options button, .source-sync-toggle, .tag-library-chips button, .device-chips button):is(.active, [aria-pressed="true"]) {
     background: var(--control-selected); border-color: var(--control-selected-border);
   }

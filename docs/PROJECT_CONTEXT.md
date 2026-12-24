@@ -29,7 +29,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 | 首页与导航 | `app/page.tsx`、`app/components/tracker/home/` 的 `tracker-header.tsx`、`tracker-dialogs.tsx`、`use-library-navigation.ts` |
 | 读取、偏好和写入 | `home/use-library-data.ts`、`home/use-preferences.ts`、`home/use-media-writes.ts`、`home/use-media-deletion.ts`、`app/lib/client/media-save-queue.ts` |
 | 搜索与筛选 | `home/use-media-filters.ts`、`home/use-device-filters.ts`、`app/lib/collection-number.ts`、`app/lib/library-filters.ts` |
-| 整体外观和主题 | `app/globals.css`、`app/layout.tsx` |
+| 整体外观和主题 | `app/globals.css`、`app/yuehua*.css`、`app/ziye.css`、`app/preferences.css`、`app/layout.tsx` |
 | 媒体网格、列表和统计 | `app/components/tracker/media-library.tsx`、`library/`、`collection-summary.tsx`、`organize-media.tsx` |
 | 画廊图片墙、大图与详情 | `app/components/tracker/gallery-grid.tsx`、`gallery-viewer.tsx`、`app/lib/gallery-layout.ts`、`app/gallery.css` |
 | 添加、详情、画廊图片与存储关联 | `app/components/tracker/dialogs/` 的 `add-modal.tsx`、`detail-drawer.tsx`、`use-add-form.ts`、`use-detail-editor.ts` 和 `storage-links.tsx` |
@@ -198,7 +198,7 @@ npm run test:browser
 
 `npm test` 自带构建，依次运行 `package.json` 列出的所有测试。默认构建超时 180 秒，产物位于 `dist/client` 与 `dist/server`，成功后生成 `dist/verified-release.json`。
 
-`npm run test:browser` 需要本地 Playwright 和对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。
+`npm run test:browser` 需要本地 Playwright 和对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。浏览器回归通过 Chromium 的 `:autofill` 伪类复现搜索框的自动填充底色，不保存登录凭据。另检查缓存预取说明与统计卡片间距、首页统计卡片内边距、选中合集后的画廊分页间距与翻页操作，以及 320 至 1440 像素下的收藏筛选按钮。首页概览使用 `.collection-summary`，选中合集的统计使用 `.collection-stats`，保持两者布局独立。
 
 `npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 

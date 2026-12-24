@@ -32,6 +32,10 @@
 .theme-yuehua .yuehua-button:is([data-variant="danger"], .manager-delete-button) {
   border-color: var(--danger-border); background: var(--danger-surface); color: var(--danger-ink);
 }
+.theme-yuehua .subcategory-sort-list .manager-delete-button {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  font-size: 18px; line-height: 1;
+}
 .theme-yuehua .yuehua-button:disabled,
 .theme-yuehua .yuehua-segments > button:disabled { opacity: .5; cursor: not-allowed; }
 .theme-yuehua :is(.yuehua-button, .yuehua-segments > button):focus-visible {
