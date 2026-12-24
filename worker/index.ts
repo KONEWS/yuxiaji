@@ -10,6 +10,8 @@ import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
 import { expireReceipts } from "../app/lib/deletion-snapshot";
 import { runScheduledBackup } from "../app/lib/backup-archive";
+import { galleryBodyTooLarge } from "./gallery-request";
+import { withSecurityHeaders } from "./response-headers";
 
 interface Env extends OpenListBackupEnv {
   ASSETS: Fetcher;
@@ -29,70 +31,6 @@ interface Env extends OpenListBackupEnv {
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
-}
-
-// Image security config. SVG sources with .svg extension auto-skip the
-// optimization endpoint on the client side (served directly, no proxy).
-// To route SVGs through the optimizer (with security headers), set
-// dangerouslyAllowSVG: true in next.config.js and uncomment below:
-// const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
-
-/**
- * Baseline security headers for every response leaving this Worker,
- * including redirects, API errors and MCP discovery. A response that already
- * sets Content-Security-Policy (such as the MCP consent page) keeps its own,
- * stricter policy; otherwise only framing/base/form restrictions are added so
- * the app's existing inline styles and external cover images keep working.
- */
-const MCP_OWNED_PATHS = (pathname: string) =>
-  pathname === "/mcp"
-  || pathname.startsWith("/.well-known/oauth")
-  || pathname.startsWith("/api/mcp/oauth/")
-  || pathname === "/connect/chatgpt"
-  || pathname.startsWith("/connect/chatgpt/");
-
-function withSecurityHeaders(response: Response, request: Request) {
-  // The MCP/OAuth branches manage their own response headers (no-store,
-  // no-referrer, and a strict CSP on their HTML pages). Rebuilding those
-  // responses here also stalls the local Worker proxy after an early MCP
-  // rejection, so return them untouched.
-  if (MCP_OWNED_PATHS(new URL(request.url).pathname)) return response;
-  const headers = new Headers(response.headers);
-  if (!headers.has("strict-transport-security")) headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-  if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
-  if (!headers.has("x-frame-options")) headers.set("x-frame-options", "DENY");
-  if (!headers.has("referrer-policy")) headers.set("referrer-policy", "same-origin");
-  if (!headers.has("permissions-policy")) headers.set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
-  if (!headers.has("content-security-policy")) headers.set("content-security-policy", "frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-// The route enforces file sizes separately. Leave room for form fields and
-// multipart boundaries, matching the framework limit in next.config.ts.
-const galleryBodyLimit = 21 * 1024 * 1024;
-
-async function galleryBodyTooLarge(request: Request) {
-  const length = request.headers.get("content-length");
-  if (length !== null && /^\d+$/.test(length)) return Number(length) > galleryBodyLimit;
-  if (!request.body) return false;
-
-  // Chunked requests have no declared length. Count a bounded copy before
-  // dispatch so the multipart parser can still read the original stream.
-  const reader = request.clone().body!.getReader();
-  let bytes = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) return false;
-      bytes += chunk.value.byteLength;
-      if (bytes > galleryBodyLimit) {
-        await Promise.allSettled([reader.cancel(), request.body.cancel()]);
-        return true;
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
