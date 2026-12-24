@@ -106,6 +106,7 @@ const groups = [
     deviceUpdatedAt: timestamp("updated_at"),
   }, { deviceRows: null, deviceLegacyTags: tagText("tags") }),
   group("user_state", {
+    tagAliasesJson: optional("tag_aliases_json", invalidJson("tag_aliases_json", "array")),
     preferenceArrays: ["collections_json", "bangumi_sync_types_json", "media_order_json"]
       .map(column => invalidJson(column, "array")).join(" OR "),
     preferenceObjects: ["sync_settings_json", "device_subcategories_json", "device_category_labels_json",

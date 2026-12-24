@@ -139,8 +139,8 @@ test("malformed JSON, wrong shapes and out-of-range fields are counted even in u
       VALUES('private-fixture',1,'p','bad','${"x".repeat(64)}',-1,-1,1,1);
     INSERT INTO user_devices(user_key,name,status,category,tags,price,rating,cover_zoom,updated_at)
       VALUES('private-fixture','','oops','custom','"broken',-1,11,501,-1);
-    INSERT INTO user_state(user_key,anime_json,collections_json,background_transform_json,softness,updated_at)
-      VALUES('  ','[]','{}','{',101,1);
+    INSERT INTO user_state(user_key,anime_json,collections_json,background_transform_json,tag_aliases_json,softness,updated_at)
+      VALUES('  ','[]','{}','{','{}',101,1);
     INSERT INTO anime_airing_schedule(subject_id,title,weekday,season,year,source,last_checked,metadata,created_at,updated_at)
       VALUES(42,'test',8,'summer',2026,'custom',-1,'null',1,1);
     INSERT INTO restored_cover_hashes VALUES('private-fixture','/unused','abc');
@@ -157,7 +157,7 @@ test("malformed JSON, wrong shapes and out-of-range fields are counted even in u
     imageFields: 1, imageDimensions: 1, imageDates: 1,
     storageLocation: 1, storageState: 1, storageFields: 1, storageManifest: 1, storageDates: 1,
     deviceIdentity: 1, deviceStatus: 1, deviceAmount: 1, deviceRating: 1, deviceFraming: 1, deviceTagsJson: 1, deviceUpdatedAt: 1,
-    preferenceArrays: 1, preferenceObjects: 1, preferenceFields: 1, scheduleFields: 1, scheduleMetadataJson: 1, scheduleDates: 1,
+    preferenceArrays: 1, preferenceObjects: 1, preferenceFields: 1, tagAliasesJson: 1, scheduleFields: 1, scheduleMetadataJson: 1, scheduleDates: 1,
     restoredCoverFields: 1, operationFields: 1, operationReceiptJson: 1, deletionSnapshotJson: 1,
   });
 });
