@@ -7,7 +7,7 @@ import { userSubjects } from "../../../../db/schema";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity } from "../../../lib/agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../../lib/agent-operations";
 import { mergeTags, parseMetadata, presentSubject, sanitizeSubject } from "../../media/route";
-import { createWithGallery, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../../lib/media-storage-link-store";
 
 const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
@@ -146,7 +146,8 @@ async function writeMedia(request: Request, identity: AgentIdentity, action: "cr
       status = 200;
     } else {
       const next = sanitizeSubject(body);
-      const created = await createWithGallery(db, { ...next, userKey: identity.userKey }, body.images);
+      const subject = { ...next, userKey: identity.userKey };
+      const created = await createWithGallery(db, subject, initialGalleryImages(subject, body.images));
       [row] = await db.select().from(userSubjects).where(mediaScope(created.id, identity.userKey)).limit(1);
       if (!row) throw new Error("写入后的媒体记录无法读取");
     }

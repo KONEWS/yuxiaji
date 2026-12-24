@@ -29,7 +29,7 @@
 - `POST /api/bangumi/sync`：按媒体类型刷新当前用户已绑定的 Bangumi 条目；默认使用公开 API，可通过 `x-bangumi-user-token` 或请求体中的 `userToken` 预留 user token。同一接口另支持 `mode: "import"` 按用户名导入 Bangumi 收藏；账户绑定与收藏拉取/推送见 `/api/bangumi/account` 与 `/api/bangumi/account/sync`。
 - `GET/POST /api/avatar`：读取或上传当前用户头像。
 - `GET /api/cover?q=`：按查询代理返回封面图片。
-- `GET/POST/PATCH/DELETE /api/gallery/images`：管理画廊条目的多张图片。
+- `GET/POST/PATCH/DELETE /api/gallery/images` 管理画廊图片。GET 返回与媒体详情相同的 `revision`，PATCH 全量替换必须提交 `expectedRevision`。缺少版本或版本过期返回 409，请重新读取后核对。POST 追加和 DELETE 按图片 ID 删除仍可独立调用。
 - `GET /api/anime/airing`、`POST /api/anime/airing/sync`、`POST/PATCH/DELETE /api/anime/airing/custom`：读取、同步放送日历及管理自定义放送数据。
 - `GET/POST/DELETE /api/bangumi/account`、`POST /api/bangumi/account/sync`：管理 Bangumi 账户绑定，并拉取或推送收藏。
 - `GET /api/background`：读取当前用户背景。

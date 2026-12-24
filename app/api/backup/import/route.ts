@@ -8,7 +8,7 @@ import {
   type BackupSubject, type CollectionBackup,
 } from "../../../lib/collection-backup";
 import { getCurrentUser } from "../../../lib/current-user";
-import { sanitizeGalleryImages } from "../../../lib/gallery-images";
+import { GalleryInputError, sanitizeGalleryImages } from "../../../lib/gallery-images";
 import { MediaStorageLinkValidationError, sanitizeMediaStorageLink } from "../../../lib/media-storage-links";
 import {
   COLLECTION_BACKUP_TABLE_NAMES, exportCollectionSnapshot, siteBackupFingerprint,
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
     // Validate before the transaction; never discard a malformed attachment
     // after its old associations have already been removed.
     const prepared = backup.subjects.map((subject) => {
-      const sanitizedImages = sanitizeGalleryImages(subject.images) ?? [];
+      const sanitizedImages = sanitizeGalleryImages(subject.images);
       if (sanitizedImages.length !== subject.images.length) throw new CollectionBackupError(`《${subject.title}》的画廊图片存在重复或无效项`);
       // The backup parser already checked every source line. Preserve its raw
       // text instead of applying the ordinary form input's whitespace cleanup.
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
     }
     return Response.json({ ok: true, mode: "import", created: plan.create, updated: plan.update, skippedLinks: 0, errors: [], preImportBackup }, { headers });
   } catch (error) {
-    const validation = error instanceof CollectionBackupError || error instanceof MediaStorageLinkValidationError;
+    const validation = error instanceof GalleryInputError || error instanceof CollectionBackupError || error instanceof MediaStorageLinkValidationError;
     return Response.json({
       ok: false, error: error instanceof Error ? error.message : "导入收藏失败", rolledBack: true,
       ...(error instanceof SiteBackupError ? { code: error.code } : {}),

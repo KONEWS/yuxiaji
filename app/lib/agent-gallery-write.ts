@@ -3,7 +3,7 @@ import type { getDb } from "../../db";
 import { userSubjectImages, userSubjects } from "../../db/schema";
 import type { sanitizeSubject } from "../api/media/route";
 import { hasAgentPermission, type AgentIdentity } from "./agent-auth";
-import { cleanupDeletedGalleryAssets, MAX_GALLERY_IMAGES, planGalleryImageSync, sanitizeGalleryImages } from "./gallery-images";
+import { cleanupDeletedGalleryAssets, GalleryInputError, galleryWithNewCover, planGalleryImageSync, sanitizeGalleryImages } from "./gallery-images";
 import { mediaRevision, MediaConflictError, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
 
 export class GalleryPermissionError extends Error {
@@ -11,7 +11,7 @@ export class GalleryPermissionError extends Error {
 }
 
 export function agentWriteStatus(error: unknown) {
-  return error instanceof GalleryPermissionError ? 403 : error instanceof MediaConflictError ? 409 : 500;
+  return error instanceof GalleryInputError ? 400 : error instanceof GalleryPermissionError ? 403 : error instanceof MediaConflictError ? 409 : 500;
 }
 
 export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity: AgentIdentity,
@@ -28,15 +28,12 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
   if (next.type === "visual") {
     let images = body.images;
     if (images === undefined && next.thumbnail && next.thumbnail !== existing.thumbnail) {
-      const found = rows.some(row => row.thumbnail === next.thumbnail);
-      if (!found && rows.length >= MAX_GALLERY_IMAGES) throw new MediaConflictError();
-      const ordered = rows.map(row => ({ ...row, isCover: row.thumbnail === next.thumbnail }));
-      images = found ? ordered : [...ordered, { thumbnail: next.thumbnail, isCover: true }];
+      images = galleryWithNewCover(rows, existing.type === "visual" ? existing.thumbnail : "", next.thumbnail);
     }
     // A legacy gallery may still have only a subject thumbnail.
     if (existing.type === "visual" && !rows.length && existing.thumbnail && !canRemove &&
         (images === undefined ? next.thumbnail !== existing.thumbnail :
-          !sanitizeGalleryImages(images)?.some(image => image.thumbnail === existing.thumbnail))) throw new GalleryPermissionError();
+          !sanitizeGalleryImages(images).some(image => image.thumbnail === existing.thumbnail))) throw new GalleryPermissionError();
     if (images !== undefined) {
       const plan = planGalleryImageSync(db, userKey, id, images, rows);
       if (plan.removedUrls.length && !canRemove) throw new GalleryPermissionError();

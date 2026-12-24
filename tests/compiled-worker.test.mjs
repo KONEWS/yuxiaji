@@ -51,8 +51,9 @@ test("a declared oversized gallery upload is rejected without waiting for its bo
   assert.equal(JSON.parse(json).code, "upload_too_large");
 });
 
-async function post(worker, token, key, gallery, source) {
+async function post(worker, token, key, gallery, source, options = {}) {
   const form = new FormData();
+  for (const [field, value] of Object.entries(options)) form.set(field, String(value));
   form.set("galleryId", String(gallery));
   form.set("uploadMode", "prepared-v1");
   form.set("sourceSha256", source);
@@ -339,4 +340,164 @@ test("receipt cleanup retains shared device references and never deletes the oth
     assert.equal(Boolean(await bucket.head(prefix + "/receipt/999")), id === 1);
     assert.ok(await bucket.head(prefix + "/cover/999"));
   }
+});
+
+async function browserApi({ db, worker }) {
+  const token = randomUUID();
+  const hash = createHash("sha256").update(token).digest("hex");
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO admin_account(id,username,password_hash,created_at,updated_at) VALUES(1,'admin','unused',1,1)"),
+    db.prepare("INSERT INTO admin_sessions(session_token_hash,created_at,expires_at,last_used_at) VALUES(?,?,?,?)").bind(hash, now, now + 600000, now),
+  ]);
+  return async (path, method = "GET", body) => {
+    const response = await worker.dispatchFetch("http://localhost" + path, {
+      method, headers: { cookie: "__Host-yuexiaji_session=" + token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+}
+
+test("gallery replacement requires the version of the returned list and keeps both R2 pairs on conflict", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, nova } = fixture;
+  const api = await browserApi(fixture);
+  const { id } = (await api("/api/media", "POST", { mediaType: "visual", title: "Snapshots" })).body.subject;
+  const path = "/api/gallery/images?subjectId=" + id;
+  const first = await post(worker, nova, "first", id, "a".repeat(64));
+  const initial = (await api(path)).body;
+  const second = await post(worker, nova, "second", id, "b".repeat(64));
+  assert.equal(second.status, 201);
+  for (const expectedRevision of [initial.revision, undefined]) {
+    const result = await api(path, "PATCH", { subjectId: id, images: initial.images, expectedRevision });
+    assert.equal(result.status, 409);
+    assert.equal(result.body.code, "media_conflict");
+  }
+  const current = (await api(path)).body;
+  assert.equal(current.images.length, 2);
+  assert.match(initial.revision, /^[a-f0-9]{64}$/);
+  assert.notEqual(current.revision, initial.revision);
+  assert.equal(current.revision, (await api("/api/media?id=" + id)).body.subjects[0].revision);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  for (const item of [first, second]) {
+    for (const suffix of ["", ".wall-v1.webp"]) assert.ok(await r2.head(item.body.objectKey + suffix));
+  }
+  const ok = await api(path, "PATCH", { subjectId: id, images: current.images.reverse(), expectedRevision: current.revision });
+  assert.equal(ok.status, 200);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").first()).n, 2);
+});
+
+test("gallery limits count every unique image, reject the whole overflow and leave the last R2 pair intact", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, nova } = fixture;
+  const api = await browserApi(fixture);
+  const urls = Array.from({ length: 59 }, (_, i) => "/test/" + i);
+  const fields = { mediaType: "visual", title: "Capacity" };
+  const created = await api("/api/media", "POST", { ...fields, images: urls });
+  const { id, images } = created.body.subject;
+  assert.equal(images.length, 59);
+  const last = await post(worker, nova, "last", id, "c".repeat(64));
+  assert.equal(last.status, 201);
+  const full = (await api("/api/media?id=" + id)).body.subjects[0];
+  assert.equal(full.images.length, 60);
+  const overflow = ["/test/extra", ...full.images];
+  for (const [path, method, body] of [
+    ["/api/media", "POST", { ...fields, images: overflow }],
+    ["/api/media", "POST", { id, expectedRevision: full.revision, images: overflow, title: "no" }],
+    ["/api/gallery/images", "PATCH", { subjectId: id, expectedRevision: full.revision, images: overflow }],
+    ["/api/gallery/images", "POST", { subjectId: id, images: [urls[0], "/test/extra"] }],
+  ]) {
+    const result = await api(path, method, body);
+    assert.equal(result.status, 400);
+    assert.match(result.body.error, /60/);
+  }
+  assert.deepEqual((await api("/api/media?id=" + id)).body.subjects[0], full);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subjects").first()).n, 1);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  assert.equal((await r2.list()).objects.length, 2);
+  const dedup = await api("/api/media", "POST", { id, expectedRevision: full.revision, images: [urls[0], ...full.images] });
+  assert.equal(dedup.status, 200);
+  assert.deepEqual(dedup.body.subject.images.map(i => i.id), full.images.map(i => i.id));
+});
+
+test("gallery reorder and cover-only changes preserve prepared metadata and original deduplication", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, nova, hikari } = fixture;
+  const api = await browserApi(fixture);
+  const { id } = (await api("/api/media", "POST", { mediaType: "visual", title: "Order" })).body.subject;
+  const hashes = ["a".repeat(64), "b".repeat(64)];
+  for (const hash of hashes) await post(worker, nova, hash, id, hash, { sourceUrl: "https://example.invalid/" + hash[0] });
+  const select = "SELECT id, thumbnail, image_hash, width, height, mime, source_url, created_at FROM user_subject_images ORDER BY sort_order";
+  const before = (await db.prepare(select).all()).results;
+  const result = await worker.dispatchFetch("http://localhost/api/agent/gallery", {
+    method: "PATCH", headers: { authorization: "Bearer " + hikari, "idempotency-key": "reverse", "content-type": "application/json" },
+    body: JSON.stringify({ id, images: before.map(i => i.thumbnail).reverse() }),
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual((await db.prepare(select).all()).results, before.reverse());
+  const current = (await api("/api/media?id=" + id)).body.subjects[0];
+  const cover = await api("/api/media", "POST", {
+    id, expectedRevision: current.revision, images: current.images.map((i, index) => ({ url: i.thumbnail, isCover: index === 0 })),
+  });
+  assert.equal(cover.status, 200);
+  assert.equal(cover.body.subject.thumbnail, before[0].thumbnail);
+  assert.deepEqual((await db.prepare(select).all()).results, before);
+  const reused = await post(worker, nova, "repeat", id, hashes[0]);
+  assert.equal(reused.status, 200);
+  assert.equal(reused.body.skipped, true);
+  assert.equal(reused.body.images.length, 2);
+  assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 4);
+});
+
+test("gallery first append materializes a historical thumbnail once and respects explicit cover choice", async t => {
+  const fixture = await isolatedWorker(t);
+  const { worker, db, owner, nova } = fixture;
+  const api = await browserApi(fixture);
+  for (const id of [1, 2, 3, 4]) {
+    const old = "/test/legacy-" + id;
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(?,?,'visual','Legacy',?,1)").bind(id, owner, old).run();
+    const path = "/api/gallery/images?subjectId=" + id;
+    const isCover = id === 2;
+    const result = id < 3
+      ? await post(worker, nova, "legacy-" + id, id, String(id).repeat(64), { isCover })
+      : await api(path, "POST", { subjectId: id, images: [old, ...(id === 3 ? ["/test/new"] : [])] });
+    assert.equal(result.status, 201);
+    const images = (await api(path)).body.images;
+    assert.equal(images.length, id === 4 ? 1 : 2);
+    assert.equal(images[0].thumbnail, old);
+    assert.ok(images[0].id > 0);
+    assert.equal(images.filter(i => i.isCover).length, 1);
+    assert.equal(images[0].isCover, !isCover);
+    const saved = (await api("/api/media?id=" + id)).body.subjects[0];
+    assert.equal(saved.thumbnail, isCover ? images[1].thumbnail : old);
+  }
+});
+
+test("gallery legacy cover and prepared append roll back together on insert failure", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,thumbnail,updated_at) VALUES(1,?,'visual','Legacy','/test/legacy',1)").bind(owner).run();
+  await db.prepare("CREATE TRIGGER fail_second BEFORE INSERT ON user_subject_images WHEN NEW.sort_order=1 BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+  const result = await post(worker, nova, "fail-second", 1, "a".repeat(64));
+  assert.equal(result.status, 500);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").first()).n, 0);
+  assert.equal((await db.prepare("SELECT thumbnail FROM user_subjects").first()).thumbnail, "/test/legacy");
+  assert.equal((await (await worker.getR2Bucket("BUCKET")).list()).objects.length, 0);
+});
+
+test("gallery input errors leave the browser create key free, uncertain database writes stay locked", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db } = fixture;
+  const api = await browserApi(fixture);
+  const input = { mediaType: "visual", title: "Retry", idempotencyKey: "invalid-gallery" };
+  for (const images of ["oops", null, [{}], ["/test/valid", false], Array.from({ length: 61 }, (_, i) => "/test/" + i)]) {
+    assert.equal((await api("/api/media", "POST", { ...input, images })).status, 400);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM agent_operations").first()).n, 0);
+  }
+  assert.equal((await api("/api/media", "POST", { ...input, images: ["/test/ok"] })).status, 201);
+  await db.prepare("CREATE TRIGGER fail_child BEFORE INSERT ON user_subject_images BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+  const uncertain = await api("/api/media", "POST", { ...input, idempotencyKey: "uncertain", images: ["/test/a"] });
+  assert.equal(uncertain.status, 503);
+  assert.equal(uncertain.body.code, "operation_outcome_unknown");
+  assert.equal((await db.prepare("SELECT status_code FROM agent_operations WHERE idempotency_key='uncertain'").first()).status_code, 102);
 });

@@ -110,6 +110,7 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
   onActivity?: (activity: FieldActivity) => void;
 }) {
   const [urlDraft, setUrlDraft] = useState("");
+  const [capacityError, setCapacityError] = useState("");
   const [batchUploading, setBatchUploading] = useState(false);
   const hasAddress = !!urlDraft.trim();
   useEffect(() => {
@@ -120,12 +121,12 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
   const busy = uploading || batchUploading;
   const pickerDisabled = busy || normalized.length >= MAX_GALLERY_IMAGES || (onActivity !== undefined && hasAddress);
   const commit = (next: MediaImage[]) => {
+    setCapacityError("");
     const ordered = normalizeMediaImages(next.map((image, index) => ({ ...image, sortOrder: index })));
     onChange(ordered);
   };
   const appendUrls = (urls: string[]) => {
-    const available = Math.max(0, MAX_GALLERY_IMAGES - normalized.length);
-    const next = [...normalized, ...urls.filter(Boolean).slice(0, available).map((url, index) => ({ url, thumbnail: url, sortOrder: normalized.length + index, isCover: normalized.length === 0 && index === 0 }))];
+    const next = [...normalized, ...urls.filter(Boolean).map((url, index) => ({ url, thumbnail: url, sortOrder: normalized.length + index, isCover: normalized.length === 0 && index === 0 }))];
     commit(next);
   };
   const addUrl = () => {
@@ -135,10 +136,15 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
     setUrlDraft("");
   };
   const uploadFiles = async (files: File[]) => {
+    if (files.length + normalized.length > MAX_GALLERY_IMAGES) {
+      setCapacityError(`最多保存 ${MAX_GALLERY_IMAGES} 张图片，还可添加 ${MAX_GALLERY_IMAGES - normalized.length} 张。本次未上传。`);
+      return;
+    }
+    setCapacityError("");
     setBatchUploading(true);
     const urls: string[] = [];
     try {
-      for (const file of files.slice(0, Math.max(0, MAX_GALLERY_IMAGES - normalized.length))) {
+      for (const file of files) {
         const url = await uploadImage(file, "gallery");
         if (url) urls.push(url);
       }
@@ -160,6 +166,7 @@ function GalleryImagesField({ images, inputId, uploading, onChange, uploadImage,
     <div className="gallery-images-heading"><div><b id={`${inputId}-label`}>画廊图片</b><small>仅保存压缩缩略图，最多 {MAX_GALLERY_IMAGES} 张</small></div><span>{normalized.length} 张</span></div>
     <span className="file-picker gallery-file-picker"><input id={inputId} className="file-picker-input" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ""; void uploadFiles(files); }} disabled={pickerDisabled} /><ActionButton type="button" className="file-picker-button" onClick={() => document.getElementById(inputId)?.click()} disabled={pickerDisabled}>{busy ? "上传中…" : "选择多张图片"}</ActionButton><small>{normalized.length >= MAX_GALLERY_IMAGES ? "已达到图片数量上限" : normalized.length ? `已加入 ${normalized.length} 张，可继续添加` : "可一次选择多张 JPG、PNG 或 WebP"}</small></span>
     {normalized.length > 0 ? <div className="gallery-image-editor">{normalized.map((image, index) => { const src = mediaImageUrl(image); return <article className={image.isCover ? "cover" : ""} key={`${image.id || "new"}:${src}`}><div className="gallery-image-preview"><GalleryImage src={src} alt={`画廊图片 ${index + 1}`} loading="lazy" decoding="async" referrerPolicy="no-referrer" />{image.isCover && <span>封面</span>}</div><div className="gallery-image-controls"><button type="button" onClick={() => move(index, -1)} disabled={index === 0} aria-label={`将第 ${index + 1} 张前移`} title="前移">←</button><button type="button" onClick={() => move(index, 1)} disabled={index === normalized.length - 1} aria-label={`将第 ${index + 1} 张后移`} title="后移">→</button><button type="button" className="set-cover" onClick={() => setCover(index)} disabled={Boolean(image.isCover)}>{image.isCover ? "主图" : "设为主图"}</button><button type="button" className="remove" onClick={() => remove(index)} aria-label={`移除第 ${index + 1} 张图片`}>删除</button></div></article>; })}</div> : <p className="gallery-images-empty">还没有图片。上传多张图片后，第一张会作为条目封面。</p>}
+    {capacityError && <small role="alert">{capacityError}</small>}
     <div className="gallery-image-add-row"><input type="url" value={urlDraft} onChange={(event) => setUrlDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addUrl(); } }} placeholder="粘贴一张图片地址" aria-label="画廊图片地址" disabled={busy || normalized.length >= MAX_GALLERY_IMAGES} /><button type="button" onClick={addUrl} disabled={busy || !urlDraft.trim() || normalized.length >= MAX_GALLERY_IMAGES}>添加地址</button></div>
   </section>;
 }

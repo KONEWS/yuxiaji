@@ -4,7 +4,7 @@ import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../db/
 import { normalizeMediaSource } from "../../lib/media-source";
 import { getCurrentUser } from "../../lib/current-user";
 import { normalizeMediaMetadata, normalizeMediaSubtype, normalizeMediaType } from "../../lib/constants";
-import { createWithGallery, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planGalleryImageSync, MAX_GALLERY_IMAGES, type GalleryImageRow } from "../../lib/gallery-images";
+import { createWithGallery, initialGalleryImages, GalleryInputError, galleryWithNewCover, presentGalleryImage, presentLegacyGalleryImage, galleryDeletionCandidates, cleanupDeletedGalleryAssets, planGalleryImageSync, type GalleryImageRow } from "../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../lib/media-storage-link-store";
 import { groupStorageLinkRows } from "../../lib/media-storage-link-batches";
 import { presentMediaStorageLink } from "../../lib/media-storage-links";
@@ -285,9 +285,7 @@ export async function POST(request: Request) {
       if (updated.type === "visual") {
         let images = body.images;
         if (images === undefined && updated.thumbnail && updated.thumbnail !== existing.thumbnail) {
-          const found = existingImages.some((image) => image.thumbnail === updated.thumbnail);
-          if (!found && existingImages.length >= MAX_GALLERY_IMAGES) return Response.json({ error: `每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片` }, { status: 400 });
-          images = [...existingImages.map((image) => ({ ...image, isCover: image.thumbnail === updated.thumbnail })), ...(!found ? [{ thumbnail: updated.thumbnail, isCover: true }] : [])];
+          images = galleryWithNewCover(existingImages, existing.type === "visual" ? existing.thumbnail : "", updated.thumbnail);
         }
         if (images !== undefined) {
           const plan = planGalleryImageSync(db, key, requestedId, images, existingImages);
@@ -306,6 +304,7 @@ export async function POST(request: Request) {
       const subject = await readSavedSubject(db, key, requestedId);
       return Response.json({ ok: true, subject }, { headers: { "cache-control": "no-store" } });
     }
+    const images = initialGalleryImages({ ...next, userKey: key }, body.images);
     // A stable browser key makes a lost response safe to retry. Older clients
     // without a key remain compatible; a provided invalid key must fail closed.
     if (Object.prototype.hasOwnProperty.call(body, "idempotencyKey") || request.headers.has("idempotency-key") || request.headers.has("x-idempotency-key")) {
@@ -326,7 +325,7 @@ export async function POST(request: Request) {
       }
       createOperationId = reservation.id;
     }
-    const created = await createWithGallery(db, { ...next, userKey: key }, body.images);
+    const created = await createWithGallery(db, { ...next, userKey: key }, images);
     const payload = { ok: true, subject: await readSavedSubject(db, key, created.id) };
     if (createOperationId !== null) await finishAgentOperation(createOperationId, 201, payload);
     return Response.json(payload, { status: 201, headers: { "cache-control": "no-store" } });
@@ -337,6 +336,7 @@ export async function POST(request: Request) {
       // second create or overwrite a success receipt that may have committed.
       return Response.json({ error: "收藏创建结果暂时无法确认，请保留原请求重试并核对收藏，不要重复新建。", code: "operation_outcome_unknown", retryable: false }, { status: 503, headers: { "cache-control": "no-store" } });
     }
+    if (error instanceof GalleryInputError) return Response.json({ error: error.message }, { status: 400 });
     if (error instanceof MediaConflictError) return Response.json({ error: error.message, code: "media_conflict" }, { status: 409, headers: { "cache-control": "no-store" } });
     return Response.json({ error: error instanceof Error ? error.message : "保存媒体记录失败" }, { status: 500 });
   }

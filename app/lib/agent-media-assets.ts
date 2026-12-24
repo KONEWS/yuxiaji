@@ -7,7 +7,7 @@ import { userSubjects } from "../../db/schema";
 import { mergeTags, parseMetadata, presentSubject, sanitizeSubject } from "../api/media/route";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity, type AgentPermission } from "./agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "./agent-operations";
-import { createWithGallery, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "./gallery-images";
+import { createWithGallery, initialGalleryImages, cleanupDeletedGalleryAssets, galleryDeletionCandidates, galleryImagesBySubjectIds, type GalleryImageRow } from "./gallery-images";
 import { mediaStorageLinksByMediaIds } from "./media-storage-link-store";
 
 export type AgentAssetType = "visual" | "video";
@@ -255,7 +255,8 @@ async function writeAsset(request: Request, identity: AgentIdentity, type: Agent
       if (!row) throw new Error("保存后的画廊记录无法读取");
       status = 200;
     } else {
-      const created = await createWithGallery(db, { ...next, userKey: identity.userKey }, body.images);
+      const subject = { ...next, userKey: identity.userKey };
+      const created = await createWithGallery(db, subject, initialGalleryImages(subject, body.images));
       [row] = await db.select().from(userSubjects).where(and(eq(userSubjects.id, created.id), eq(userSubjects.userKey, identity.userKey), eq(userSubjects.type, type))).limit(1);
       if (!row) throw new Error("写入后的记录无法读取");
     }

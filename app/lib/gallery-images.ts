@@ -3,7 +3,7 @@ import { getDb } from "../../db";
 import { userDevices, userSubjectImages, userSubjects } from "../../db/schema";
 import { removeOwnedAsset, assetIdentity } from "./media-storage";
 import { groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "./gallery-image-batches";
-import { mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
+import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages, writeMediaSnapshot, type MediaWriteQuery } from "./media-revisions";
 
 export const MAX_GALLERY_IMAGES = 60;
 
@@ -36,33 +36,42 @@ function imageMime(value: unknown) {
   return ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"].includes(mime) ? mime : "";
 }
 
-export function sanitizeGalleryImages(value: unknown): GalleryImageInput[] | null {
-  if (!Array.isArray(value)) return null;
+export class GalleryInputError extends Error {}
+
+export function sanitizeGalleryImages(value: unknown, existing: GalleryImageRow[] = []): GalleryImageInput[] {
+  if (!Array.isArray(value)) throw new GalleryInputError("images 必须是数组");
+  const byUrl = new Map(existing.map(row => [row.thumbnail, row]));
   const unique = new Set<string>();
   const images: GalleryImageInput[] = [];
-  for (const candidate of value.slice(0, MAX_GALLERY_IMAGES)) {
-    if (!candidate || Array.isArray(candidate)) continue;
-    const record = typeof candidate === "string" ? { thumbnail: candidate } : typeof candidate === "object" ? candidate as Record<string, unknown> : null;
-    if (!record) continue;
-    const thumbnail = textValue(record.thumbnail ?? record.url, 500);
-    if (!thumbnail || unique.has(thumbnail)) continue;
+  for (const candidate of value) {
+    const record = typeof candidate === "string" ? { thumbnail: candidate }
+      : candidate && typeof candidate === "object" && !Array.isArray(candidate) ? candidate as Record<string, unknown> : null;
+    const address = record?.thumbnail ?? record?.url;
+    if (!record || typeof address !== "string" || !address.trim() || address.trim().length > 500) {
+      throw new GalleryInputError("画廊图片地址不能为空或超过 500 个字符");
+    }
+    const thumbnail = address.trim();
+    if (unique.has(thumbnail)) continue;
+    if (images.length >= MAX_GALLERY_IMAGES) throw new GalleryInputError(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
     unique.add(thumbnail);
-    const rawId = Number(record.id);
+    // A URL is unique within a gallery. Never inherit metadata by ID alone
+    // when the request actually replaces an image with a different URL.
+    const old = byUrl.get(thumbnail);
     images.push({
-      ...(Number.isInteger(rawId) && rawId > 0 ? { id: rawId } : {}),
+      id: old?.id,
       thumbnail,
-      sourceUrl: textValue(record.sourceUrl, 1000),
-      imageHash: textValue(record.imageHash, 128),
+      sourceUrl: old && record.sourceUrl === undefined ? old.sourceUrl : textValue(record.sourceUrl, 1000),
+      imageHash: old && record.imageHash === undefined ? old.imageHash : textValue(record.imageHash, 128),
       sortOrder: images.length,
       isCover: Boolean(record.isCover),
-      width: positiveDimension(record.width),
-      height: positiveDimension(record.height),
-      mime: imageMime(record.mime ?? record.contentType),
+      width: old && record.width === undefined ? old.width : positiveDimension(record.width),
+      height: old && record.height === undefined ? old.height : positiveDimension(record.height),
+      mime: old && record.mime === undefined && record.contentType === undefined ? old.mime : imageMime(record.mime ?? record.contentType),
     });
   }
-  const requestedCover = images.findIndex((image) => image.isCover);
-  const coverIndex = requestedCover >= 0 ? requestedCover : images.length ? 0 : -1;
-  return images.map((image, index) => ({ ...image, sortOrder: index, isCover: index === coverIndex }));
+  const cover = images.find(image => image.isCover) ?? images.find(image => byUrl.get(image.thumbnail)?.isCover) ?? images[0];
+  for (const image of images) image.isCover = image === cover;
+  return images;
 }
 
 export function presentGalleryImage(row: GalleryImageRow) {
@@ -146,14 +155,15 @@ async function removeUnusedAssets(db: Database, userKey: string, candidates: str
   for (const url of remaining.values()) await removeOwnedAsset(url, userKey);
 }
 
+export function initialGalleryImages(subject: typeof userSubjects.$inferInsert, value: unknown) {
+  if (subject.type !== "visual") return [];
+  return sanitizeGalleryImages(value === undefined ? (subject.thumbnail ? [subject.thumbnail] : []) : value);
+}
+
 /** AUTOINCREMENT makes the new subject the highest id. D1 serializes the
  * entire batch, so no other subject can be inserted between these statements.
  * Separate child inserts stay below D1's per-statement parameter limit. */
-export async function createWithGallery(db: Database, subject: typeof userSubjects.$inferInsert, value: unknown) {
-  const images = subject.type === "visual"
-    ? sanitizeGalleryImages(value === undefined ? (subject.thumbnail ? [subject.thumbnail] : []) : value)
-    : [];
-  if (!images) throw new Error("images 必须是数组");
+export async function createWithGallery(db: Database, subject: typeof userSubjects.$inferInsert, images: GalleryImageInput[]) {
   const thumbnail = subject.type === "visual" ? images.find(image => image.isCover)?.thumbnail ?? "" : subject.thumbnail;
   const insert = db.insert(userSubjects).values({ ...subject, thumbnail }).returning();
   const now = new Date();
@@ -166,12 +176,13 @@ export async function createWithGallery(db: Database, subject: typeof userSubjec
   return created[0];
 }
 
-async function gallerySnapshot(db: Database, userKey: string, id: number) {
+export async function gallerySnapshot(db: Database, userKey: string, id: number) {
   const [row] = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(
     eq(userSubjects.userKey, userKey), eq(userSubjects.id, id), eq(userSubjects.type, "visual"),
   )).limit(1);
-  if (!row) throw new Error("画廊不存在");
-  return { snapshot: row.snapshot, rows: snapshotGalleryImages(row.snapshot) };
+  if (!row) throw new MediaConflictError();
+  const rows = snapshotGalleryImages(row.snapshot);
+  return { snapshot: row.snapshot, rows, legacy: !rows.length ? presentLegacyGalleryImage(row) : null };
 }
 
 async function applyImages(db: Database, userKey: string, subjectId: number,
@@ -182,8 +193,17 @@ async function applyImages(db: Database, userKey: string, subjectId: number,
   return galleryImagesForSubject(db, userKey, subjectId);
 }
 
-export async function syncGalleryImages(db: Database, userKey: string, subjectId: number, value: unknown) {
-  return applyImages(db, userKey, subjectId, await gallerySnapshot(db, userKey, subjectId), value);
+export async function syncGalleryImages(db: Database, userKey: string, subjectId: number, value: unknown, expectedRevision: unknown) {
+  const current = await gallerySnapshot(db, userKey, subjectId);
+  if (expectedRevision !== await mediaRevision(current.snapshot)) throw new MediaConflictError();
+  return applyImages(db, userKey, subjectId, current, value);
+}
+
+export function galleryWithNewCover(rows: GalleryImageRow[], legacy: string, thumbnail: string) {
+  const images = rows.length ? rows : legacy ? [{ thumbnail: legacy }] : [];
+  const ordered = images.map(image => ({ ...image, isCover: image.thumbnail === thumbnail }));
+  if (!ordered.some(image => image.isCover)) ordered.push({ thumbnail, isCover: true });
+  return ordered;
 }
 
 /** Plan the browser's explicit image replacement without executing any writes.
@@ -191,24 +211,19 @@ export async function syncGalleryImages(db: Database, userKey: string, subjectId
  * batch, so an Agent append cannot be mistaken for an intentional deletion.
  */
 export function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown, existing: GalleryImageRow[]) {
-  const images = sanitizeGalleryImages(value);
-  if (!images) throw new Error("images 必须是数组");
-  const existingById = new Map(existing.map((row) => [row.id, row]));
-  const existingByUrl = new Map(existing.map((row) => [row.thumbnail, row]));
+  const images = sanitizeGalleryImages(value, existing);
   const retainedIds = new Set<number>();
   const writes: MediaWriteQuery[] = [];
   const now = new Date();
   for (const image of images) {
-    const byId = image.id ? existingById.get(image.id) : undefined;
-    const match = byId?.thumbnail === image.thumbnail ? byId : existingByUrl.get(image.thumbnail);
     const values = {
       sourceUrl: image.sourceUrl, imageHash: image.imageHash, sortOrder: image.sortOrder,
       isCover: image.isCover, width: image.width, height: image.height, mime: image.mime, updatedAt: now,
     };
-    if (match) {
-      retainedIds.add(match.id);
+    if (image.id) {
+      retainedIds.add(image.id);
       writes.push(db.update(userSubjectImages).set(values).where(and(
-        eq(userSubjectImages.id, match.id), eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, subjectId),
+        eq(userSubjectImages.id, image.id), eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, subjectId),
       )));
     } else {
       writes.push(db.insert(userSubjectImages).values({ ...values, userKey, subjectId, thumbnail: image.thumbnail, createdAt: now }));
@@ -227,18 +242,17 @@ export function planGalleryImageSync(db: Database, userKey: string, subjectId: n
 
 export async function appendGalleryImages(db: Database, userKey: string, subjectId: number, values: unknown[]) {
   const current = await gallerySnapshot(db, userKey, subjectId);
-  const next: GalleryImageInput[] = [...current.rows];
+  const next: GalleryImageInput[] = current.legacy ? sanitizeGalleryImages([current.legacy]) : [...current.rows];
   const chosen: string[] = [];
   const added = new Set<string>();
-  let changed = false;
+  let changed = Boolean(current.legacy && values.length);
   for (const value of values) {
-    const [image] = sanitizeGalleryImages([value]) ?? [];
-    if (!image) throw new Error("缺少有效的画廊图片地址");
+    const [image] = sanitizeGalleryImages([value]);
     const duplicate = next.find(row => row.thumbnail === image.thumbnail || Boolean(image.imageHash && row.imageHash === image.imageHash));
     const chosenUrl = duplicate?.thumbnail ?? image.thumbnail;
     chosen.push(chosenUrl);
     if (!duplicate) {
-      if (next.length >= MAX_GALLERY_IMAGES) throw new Error(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
+      if (next.length >= MAX_GALLERY_IMAGES) throw new GalleryInputError(`每个画廊条目最多保存 ${MAX_GALLERY_IMAGES} 张图片`);
       next.push({ ...image, id: undefined, isCover: !next.length });
       changed = true;
       added.add(chosenUrl);
