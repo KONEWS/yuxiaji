@@ -7,7 +7,7 @@ import type { HealthReport, ConnectionItem, MediaType, SyncTarget } from "../../
 
 function SyncMenu({ close, syncing, open }: { close: () => void; syncing: SyncTarget | null; open: (target: SyncTarget) => void }) {
   return <div className="sync-menu"><div className="popover-head"><b>同步收藏</b><button onClick={close}>×</button></div>
-    <button disabled={Boolean(syncing)} onClick={() => open("bangumi_pull")}><i className="cyan">↓</i><span><b>从 Bangumi 导入</b><small>选择范围后拉取账号收藏、状态、评分与进度</small></span><em>→</em></button>
+    <button disabled={Boolean(syncing)} onClick={() => open("bangumi_pull")}><i className="cyan">↓</i><span><b>从 Bangumi 导入</b><small>导入新收藏，更新已有条目的状态与进度</small></span><em>→</em></button>
     <button disabled={Boolean(syncing)} onClick={() => open("bangumi_push")}><i className="purple">↑</i><span><b>同步到 Bangumi</b><small>选择范围后写回来源条目的状态与进度</small></span><em>→</em></button>
     <button disabled={Boolean(syncing)} onClick={() => open("bangumi")}><i className="dual">番</i><span><b>刷新条目资料</b><small>选择范围后更新标题、评分与封面</small></span><em>→</em></button>
   </div>;
@@ -16,7 +16,7 @@ function SyncMenu({ close, syncing, open }: { close: () => void; syncing: SyncTa
 function SyncModal({ target, close, run, syncing, bangumiSyncTypes, toggleBangumiType }: { target: SyncTarget; close: () => void; run: (target: SyncTarget) => void; syncing: SyncTarget | null; bangumiSyncTypes: MediaType[]; toggleBangumiType: (type: MediaType) => void }) {
   const syncOptions: Array<[MediaType, string]> = [["anime", "动画"], ["game", "游戏"], ["light_novel", "书籍"], ["manga", "漫画"], ["music", "音乐"]];
   const labels: Record<SyncTarget, { eyebrow: string; description: string; action: string; busy: string; hint: string }> = {
-    bangumi_pull: { eyebrow: "从 Bangumi 导入", description: "选择需要导入月下集的 Bangumi 收藏类型。已有 Bangumi 条目会更新，其他来源的数据不会被覆盖。", action: "开始导入收藏", busy: "正在导入收藏", hint: "拉取账号收藏、状态、评分与进度" },
+    bangumi_pull: { eyebrow: "从 Bangumi 导入", description: "选择要导入的收藏类型。已有条目只同步状态和进度，保留本地评分、备注、标签和系列。", action: "开始导入收藏", busy: "正在导入收藏", hint: "拉取新收藏及已有条目的状态与进度" },
     bangumi_push: { eyebrow: "同步到 Bangumi", description: "选择需要写回 Bangumi 的来源类型。只处理来源为 Bangumi 的条目，不会删除月下集数据。", action: "开始写入 Bangumi", busy: "正在写入 Bangumi", hint: "写回状态、评分、标签、备注与进度" },
     bangumi: { eyebrow: "刷新条目资料", description: "选择需要从 Bangumi 公共目录刷新的媒体类型；字段更新遵循来源同步设置。", action: "立即刷新已选目录", busy: "正在刷新已选目录", hint: "按来源同步设置更新标题、评分与封面" },
   };
