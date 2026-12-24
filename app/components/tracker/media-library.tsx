@@ -1,5 +1,6 @@
 "use client";
 
+import { CollectionSummary, OrganizeMedia } from "./organize-media";
 import { ArchiveReview } from "./archive-review";
 import { lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { highResCoverUrl } from "../../lib/client-api";
@@ -307,6 +308,8 @@ export function MediaLibrary(props: MediaLibraryProps) {
       <button type="button" className="batch-select-trigger" onClick={toggleSelectAll} disabled={!pageTotal}>{allVisibleSelected ? "取消全选" : "全选筛选结果"}</button>
       <button type="button" className="batch-delete-button" onClick={() => void deleteSelected()} disabled={!selectedVisibleIds.length}>删除已选作品 {selectedVisibleIds.length}</button>
     </div>}
+    {props.ready && props.activeCollection !== "all" && <CollectionSummary items={props.anime} name={props.activeCollection} />}
+    {props.ready && selectionMode && <OrganizeMedia selected={props.visibleAnime.filter(item => selectedIds.has(item.id))} collections={props.collections} editor={props.galleryEditor} />}
     {(!gallery || filtersOpen) && <>
     <div className="collection-controls"><div className="media-tabs" aria-label="媒体分类">{orderedMediaMeta.filter(([id]) => id === "all" || isCollectionMediaType(id)).map(([id, label, icon], index) => <button key={id} draggable={canDragMedia && id !== "all"} onDragStart={() => { if (canDragMedia && id !== "all") props.mediaDragIndex.current = index; }} onDragEnd={() => { props.mediaDragIndex.current = null; }} onDragOver={(event) => { if (canDragMedia && id !== "all") event.preventDefault(); }} onDrop={() => { if (canDragMedia && id !== "all") props.moveMediaTab(index); }} title={id === "all" ? "全部收藏（不含音乐、画廊和视频）" : canDragMedia ? "拖动排序" : label} className={props.activeMedia === id && (id !== "all" || !props.includeStandaloneMedia) ? "active" : ""} onClick={() => selectMedia(id as MediaType | "all")}><i>{icon}</i>{id === "all" ? "综合收藏" : label}</button>)}</div><div className="library-tools"><button className="new-collection" onClick={props.openCollection}>＋ 新建合集</button><button className="collection-menu-button" onClick={props.openCollectionManager} aria-label="管理合集" title="管理合集">☰</button></div></div>
     {props.collections.length > 0 && <nav className="collection-chips collection-row" aria-label="合集">{props.collections.map((name) => <button key={name} className={props.activeCollection === name ? "active" : ""} onClick={() => props.selectCollection(name)}>{name}</button>)}</nav>}

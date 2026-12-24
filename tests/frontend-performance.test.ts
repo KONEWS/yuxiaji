@@ -474,3 +474,18 @@ test("library URL restores validated navigation fields, never free-text queries"
   });
   assert.equal(libraryLocation("?page=-5").page, 0);
 });
+
+// @ts-expect-error Node loads the source TypeScript directly.
+import { planOrganization } from "../app/lib/organize-media.ts";
+
+test("organization appends only new tags and skips missing revisions, occupied collections and excess tags", () => {
+  const original = entry(1, { revision: "v1", score: 9, note: "保留", tags: ["原标签"], collection: "已有" });
+  const missing = entry(2, {});
+  const full = entry(3, { revision: "v2", tags: Array.from({ length: 30 }, (_, i) => String(i)) });
+  const result = planOrganization([original, missing, full], { field: "tags", value: "原标签,新增，新增" });
+  assert.deepEqual(result, { updates: [{ original, next: { ...original, tags: ["原标签", "新增"] } }], skipped: 2 });
+  assert.deepEqual(original.tags, ["原标签"]);
+  assert.equal(planOrganization([original], { field: "collection", value: "换组" }).skipped, 1);
+  assert.equal(planOrganization([{ ...original, mediaType: "visual" }], { field: "status", value: "wish" }).skipped, 1);
+  assert.deepEqual(planOrganization([original], { field: "status", value: "wish" }).updates[0].next, { ...original, status: "wish" });
+});

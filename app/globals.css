@@ -933,3 +933,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .cache-settings .cache-prefetch { display: flex; align-items: center; gap: 10px; min-height: 38px; cursor: pointer; }
 .cache-settings .cache-prefetch input[type="checkbox"] { width: 19px; height: 19px; flex: none; accent-color: var(--primary); }
+
+.organize-media { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; min-width: 0; margin: 14px 0; padding: 12px 14px 15px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 18px; }
+.organize-media legend, .collection-summary { padding: 0 5px; font-size: 14px; overflow-wrap: anywhere; }
+.organize-media input, .organize-media select { color: inherit; padding: 8px 10px; background: color-mix(in srgb, currentColor 10%, transparent); min-width: 0; max-width: 100%; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 12px; }
+.organize-media select option { background: Canvas; color: CanvasText; }
+.organize-media input, .organize-media select:nth-of-type(2) { flex: 1 1 160px; }
+.organize-media small { width: 100%; }
