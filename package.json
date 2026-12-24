@@ -22,7 +22,7 @@
     "db:tables:remote": "wrangler d1 execute yuexiaji-db --remote --command \"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;\" --config wrangler.jsonc",
     "verify:content-connector": "node scripts/verify-content-connector.mjs",
     "verify:release": "node scripts/check-release-source.mjs && node scripts/verified-output.mjs verify && node scripts/operation-schema.mjs",
-    "deploy:built": "npm run verify:release && npm run db:migrate:remote && npm run db:tables:remote && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
+    "deploy:built": "npm run verify:release && node scripts/record-deployment.mjs && npm run db:migrate:remote && npm run db:tables:remote && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
     "deploy": "npm run check && npm test && npm run deploy:built"
   },
   "dependencies": {

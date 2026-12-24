@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { ESLint } from "eslint";
 import ts from "typescript";
 import { checkReleaseSource } from "../scripts/check-release-source.mjs";
+import { previousVersions } from "../scripts/record-deployment.mjs";
 import { verifyOutput } from "../scripts/verified-output.mjs";
 import { checkJournal, checkOperations, remoteSchema } from "../scripts/operation-schema.mjs";
 
@@ -152,4 +153,17 @@ test("only the canonical 0026 migration owns request_hash, including on legacy p
   checkJournal(directory);
   put(extra);
   assert.throws(() => checkJournal(directory), /迁移文件/);
+});
+
+test("release summary picks the latest traffic split and rejects malformed deployment metadata", () => {
+  const one = { version_id: "00000000-0000-4000-8000-000000000001", percentage: 80 };
+  const two = { version_id: "00000000-0000-4000-8000-000000000002", percentage: 20 };
+  const latest = { created_on: "2026-12-22T08:00:00Z", versions: [one, two] };
+  const older = { created_on: "2026-12-21T08:00:00Z", versions: [{ ...one, percentage: 100 }] };
+  for (const history of [[older, latest], [latest, older]]) {
+    assert.equal(previousVersions(history), one.version_id + " (80%), " + two.version_id + " (20%)");
+  }
+  assert.match(previousVersions([]), /首次部署/);
+  assert.throws(() => previousVersions([{ ...latest, versions: [one] }]));
+  assert.throws(() => previousVersions([{ ...latest, versions: [{ ...one, version_id: "invalid" }, two] }]));
 });
