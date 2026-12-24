@@ -37,7 +37,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.72.3",
     "@tailwindcss/postcss": "4.3.5",
-    "@types/node": "22.19.19",
+    "@types/node": "22.20.8",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
@@ -45,13 +45,13 @@
     "drizzle-kit": "0.31.11",
     "eslint": "9.39.4",
     "eslint-config-next": "16.5.3",
-    "miniflare": "5.20261216.0",
+    "miniflare": "5.20261217.0",
     "react-server-dom-webpack": "19.3.1",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
     "vinext": "1.4.9",
-    "vite": "8.4.4",
-    "wrangler": "4.176.0"
+    "vite": "8.4.5",
+    "wrangler": "4.176.1"
   },
   "type": "module",
   "displayName": "月下集",
