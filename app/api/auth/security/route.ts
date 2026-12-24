@@ -1,7 +1,8 @@
 import { eq, ne, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { adminAccount, adminSessions } from "../../../../db/schema";
-import { newSessionCredential, consumeTotp, reserveAuthAttempt, throttled, createBackupCodes, csrfFailure, generateTotpSecret, getAdminSession, hashPassword, listSessions, publicAccount, requireAdminSession, sessionDurations, totpUri, verifyPassword, verifyTotp, writeAuthLog, type AdminAccount } from "../../../lib/admin-auth";
+import { newSessionCredential, createBackupCodes, csrfFailure, generateTotpSecret, getAdminSession, hashPassword, listSessions, publicAccount, requireAdminSession, sessionDurations, totpUri, verifyTotp, writeAuthLog } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
 
 const allowedDurations = new Set<number>(sessionDurations());
 
@@ -15,19 +16,6 @@ async function logSecurityWrite(request: Request, current: Awaited<ReturnType<ty
     sessionId: current.session.id,
     metadata,
   });
-}
-
-async function sensitiveCheck(_request: Request, account: AdminAccount, body: Record<string, unknown>) {
-  const clear = await reserveAuthAttempt(_request, "sensitive", account.username);
-  if (!clear) return throttled();
-  const password = typeof body.currentPassword === "string" ? body.currentPassword : "";
-  if (!await verifyPassword(password, account.passwordHash)) return Response.json({ error: "当前密码错误" }, { status: 401 });
-  if (account.twoFactorEnabled) {
-    const code = typeof body.totpCode === "string" ? body.totpCode : "";
-    if (!await consumeTotp(account, code)) return Response.json({ error: "TOTP 验证码错误" }, { status: 401 });
-  }
-  await clear();
-  return null;
 }
 
 export async function GET(request: Request) {

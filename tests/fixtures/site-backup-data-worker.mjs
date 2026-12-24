@@ -1,6 +1,6 @@
 import * as collectionExport from "../../app/api/backup/export/route.ts";
 import * as collectionImport from "../../app/api/backup/import/route.ts";
-import { createSession } from "../../app/lib/admin-auth.ts";
+import { createSession, hashPassword } from "../../app/lib/admin-auth.ts";
 import {
   exportSiteBackup,
   parseSiteBackup,
@@ -15,7 +15,7 @@ const testWorker = {
     const url = new URL(request.url);
     try {
       if (url.pathname === "/__test/setup") {
-        await env.DB.prepare("INSERT INTO admin_account (id,username,password_hash,created_at,updated_at) VALUES (1,'fixture','excluded-password-hash',1,1)").run();
+        await env.DB.prepare("INSERT INTO admin_account (id,username,password_hash,created_at,updated_at) VALUES (1,'fixture',?,1,1)").bind(await hashPassword(await request.text())).run();
         const { cookie } = await createSession(request, 1, 86400);
         return Response.json({ ok: true }, { headers: { "set-cookie": cookie } });
       }
@@ -74,7 +74,7 @@ const testWorker = {
           return Response.json({ error: error.message, code: error.code, raced }, { status: error.status ?? 500 });
         }
       }
-      if (url.pathname === "/api/backup/export") return collectionExport.GET(request);
+      if (url.pathname === "/api/backup/export") return collectionExport[request.method]?.(request) ?? new Response(null, { status: 405 });
       if (url.pathname === "/api/backup/import") return collectionImport.POST(request);
       return new Response("Not found", { status: 404 });
     } catch (error) {

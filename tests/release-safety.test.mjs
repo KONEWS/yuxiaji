@@ -180,26 +180,44 @@ test("offline inventory follows real object versions, includes derivatives and w
   const media = "media-assets/" + createHash("sha256").update(user).digest("hex") + "/gallery/";
   db = new DatabaseSync(database);
   db.exec(`
-    CREATE TABLE user_subjects(user_key TEXT, image TEXT, thumbnail TEXT, metadata TEXT);
+    CREATE TABLE user_subjects(user_key TEXT, image TEXT, thumbnail TEXT, metadata TEXT, note TEXT);
     CREATE TABLE user_subject_images(user_key TEXT, thumbnail TEXT);
-    CREATE TABLE user_devices(user_key TEXT, cover_image TEXT, receipt_image TEXT);
-    INSERT INTO user_subjects VALUES('fixture', '', '/api/media-assets?v=000123&ref=0', '{}');
+    CREATE TABLE user_devices(user_key TEXT, cover_image TEXT, receipt_image TEXT, review TEXT);
+    CREATE TABLE media_storage_links(user_key TEXT, url TEXT, path TEXT, note TEXT);
+    INSERT INTO user_subjects VALUES('fixture', '', '/api/media-assets?v=000123&ref=0', '{}', '');
     INSERT INTO user_subject_images VALUES('fixture', '/api/media-assets?ref=1&v=000123');
-    INSERT INTO user_devices VALUES('fixture', '/api/device-assets?purpose=cover&v=000456', '');
+    INSERT INTO user_devices VALUES('fixture', '/api/device-assets?purpose=cover&v=000456', '', '');
     INSERT INTO user_subject_images VALUES('other-user', '/api/media-assets?v=0');
   `);
   put("objects.json", JSON.stringify([media + "000123", media + "000123.wall-v1.webp",
     "device-assets/fixture/cover/000456", "unrelated", media + "987654"]));
-  const run = () => {
-    const output = execFileSync(process.execPath, ["scripts/asset-inventory.mjs", database, inventory, user],
+  const run = (scope = user) => {
+    const output = execFileSync(process.execPath, ["scripts/asset-inventory.mjs", database, inventory, scope],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     assert.doesNotMatch(output, /media-assets|000123|fixture|987654/);
     return JSON.parse(output);
   };
   assert.deepEqual(run(), { references: 3, restored: 2, invalid: 0, objects: 4, candidates: 1, missing: 0 });
+  const wrong = run("wrong-domain");
+  assert.equal(wrong.candidates, null);
+  assert.match(wrong.warning, /用户域/);
+  assert.equal(wrong.objects, 0);
   db.exec("INSERT INTO user_subject_images VALUES('fixture', '/api/media-assets?v=0000000000000000')");
   assert.deepEqual(run(), { references: 3, restored: 2, invalid: 1, objects: 4, candidates: null, missing: 0 });
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").get().n, 3);
+  db.exec(`
+    DELETE FROM user_subject_images WHERE user_key='fixture' AND thumbnail LIKE '%0000000000000000';
+    UPDATE user_subjects SET note='图 [封面](/api/media-assets?v=987654)。';
+    UPDATE user_devices SET review='凭证 /api/device-assets?v=11';
+    INSERT INTO media_storage_links VALUES('fixture', '/api/media-assets?v=22', '/api/media-assets?v=33', '见 /api/media-assets?ref=1&v=44');
+    INSERT INTO media_storage_links VALUES('other', '/api/media-assets?v=55', '', '');
+  `);
+  put("objects.json", JSON.stringify([media + "000123", media + "987654", media + "22", media + "33",
+    media + "44", media + "55", "device-assets/fixture/cover/000456", "device-assets/fixture/receipt/11"]));
+  assert.deepEqual(run(), { references: 8, restored: 3, invalid: 0, objects: 8, candidates: 1, missing: 0 });
+  put("objects.json", JSON.stringify([media + "55"]));
+  assert.equal(run().candidates, null);
+  assert.match(run().warning, /离线副本/);
 });
 
 test("the documentation gate compares the last successful production tree even when master advanced twice", async t => {
@@ -356,10 +374,11 @@ test("offline inventory withholds counts on unreadable backdrops and rejects inc
   const key = "media-assets/" + createHash("sha256").update(user).digest("hex") + "/gallery/000123";
   db = new DatabaseSync(database);
   db.exec(`
-    CREATE TABLE user_subjects(user_key TEXT, image TEXT, thumbnail TEXT, metadata TEXT);
+    CREATE TABLE user_subjects(user_key TEXT, image TEXT, thumbnail TEXT, metadata TEXT, note TEXT);
     CREATE TABLE user_subject_images(user_key TEXT, thumbnail TEXT);
-    CREATE TABLE user_devices(user_key TEXT, cover_image TEXT, receipt_image TEXT);
-    INSERT INTO user_subjects VALUES('fixture','','','{}'), ('other','','','broken');
+    CREATE TABLE user_devices(user_key TEXT, cover_image TEXT, receipt_image TEXT, review TEXT);
+    CREATE TABLE media_storage_links(user_key TEXT, url TEXT, path TEXT, note TEXT);
+    INSERT INTO user_subjects VALUES('fixture','','','{}',''), ('other','','','broken','');
   `);
   put("objects.json", JSON.stringify([key, key + ".wall-v1.webp"]));
   const run = () => JSON.parse(execFileSync(process.execPath, ["scripts/asset-inventory.mjs", database, inventory, user],
@@ -371,7 +390,9 @@ test("offline inventory withholds counts on unreadable backdrops and rejects inc
   assert.deepEqual(run(), { references: 1, restored: 1, invalid: 0, objects: 2, candidates: 0, missing: 0 });
   for (const damaged of [metadata.slice(0, -1), JSON.stringify({ backdropImage: [url] }), JSON.stringify([url])]) {
     set.run(damaged);
-    assert.deepEqual(run(), { references: 0, restored: 0, invalid: 1, objects: 2, candidates: null, missing: 0 });
+    const { warning, ...counts } = run();
+    assert.deepEqual(counts, { references: 0, restored: 0, invalid: 1, objects: 2, candidates: null, missing: 0 });
+    assert.match(warning, /用户域/);
     assert.equal(db.prepare("SELECT metadata FROM user_subjects WHERE user_key='fixture'").get().metadata, damaged);
   }
   for (const malformed of [JSON.stringify([key]).slice(0, -1), JSON.stringify(key), JSON.stringify([key, null])]) {

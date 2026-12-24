@@ -12,6 +12,7 @@ import { GalleryImage } from "./gallery-image";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
 
 type GalleryProps = {
+  pageSignature: string;
   ready: boolean;
   editor: GalleryEditor;
   entries: GalleryPhoto[];
@@ -65,9 +66,9 @@ const GalleryTile = memo(function GalleryTile({ photo, size, attempt, selected, 
   </article>;
 });
 
-export function GalleryGrid({ ready, editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
+export function GalleryGrid({ pageSignature, ready, editor, entries, photos, labels, onDetails, selectionMode, selectedIds, onSelect }: GalleryProps) {
   const starts = useMemo(() => galleryPageStarts(entries), [entries]);
-  const { items, anchor, range, total, go } = useCollectionPage(entries, "", starts, ready && "gallery");
+  const { items, anchor, range, total, go } = useCollectionPage(entries, pageSignature, starts, ready && "gallery");
   const [viewer, setViewer] = useState<{ photos: GalleryPhoto[]; index: number; details: boolean } | null>(null);
   const open = useCallback((photo: GalleryPhoto, details: boolean) => {
     if (!photo.src) onDetails(photo.item.id);

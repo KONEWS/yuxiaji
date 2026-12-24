@@ -9,7 +9,7 @@ import { deleteMediaAsset } from "../../app/lib/media-storage.ts";
 import * as deviceAssets from "../../app/api/device-assets/route.ts";
 import * as avatar from "../../app/api/avatar/route.ts";
 import * as background from "../../app/api/background/route.ts";
-import { createSession } from "../../app/lib/admin-auth.ts";
+import { createSession, hashPassword } from "../../app/lib/admin-auth.ts";
 import { backupSha256, downloadBackupArchive, listBackupArchives, parseArchiveManifest, rewriteRestoredBackupUrls, runScheduledBackup } from "../../app/lib/backup-archive.ts";
 import { exportSiteBackup, parseSiteBackup, siteBackupFingerprint } from "../../app/lib/site-backup-data.ts";
 
@@ -19,7 +19,7 @@ const testWorker = {
     const url = new URL(request.url);
     try {
       if (url.pathname === "/__test/setup") {
-        await env.DB.prepare("INSERT INTO admin_account (id,username,password_hash,created_at,updated_at) VALUES (1,'fixture','not-a-real-password',1,1)").run();
+        await env.DB.prepare("INSERT INTO admin_account (id,username,password_hash,created_at,updated_at) VALUES (1,'fixture',?,1,1)").bind(await hashPassword(await request.text())).run();
         const { cookie } = await createSession(request, 1, 86400);
         return Response.json({ ok: true }, { headers: { "set-cookie": cookie } });
       }

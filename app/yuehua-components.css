@@ -141,3 +141,10 @@ fieldset.editor-fields { min-inline-size: 0; margin: 0; border: 0; }
   .security-group { --security-card-gap: 10px; grid-template-columns: minmax(0,1fr); }
   .security-footer { padding: 8px 14px max(10px,env(safe-area-inset-bottom)); }
 }
+
+.sensitive-dialog {
+  width: min(380px, calc(100vw - 32px)); margin: auto; padding: 0; border: 0; border-radius: 18px;
+  color: var(--ink); background: var(--paper); box-shadow: 0 24px 70px #21183438;
+}
+.sensitive-dialog::backdrop { background: #231a414f; }
+.sensitive-dialog .security-card { border-radius: inherit; }

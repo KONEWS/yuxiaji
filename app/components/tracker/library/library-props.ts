@@ -16,6 +16,7 @@ import type { NumberSearch } from "../common";
 import type { GalleryEditor } from "../gallery-viewer";
 
 export type MediaLibraryProps = {
+  pageSignature: string;
   batch: BatchAccess;
   searchQuery: string;
   searchGroups: Map<MediaType, number>;

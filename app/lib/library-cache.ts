@@ -183,7 +183,9 @@ export class LibraryCache {
     this.scope = navigationScope();
     imageScope = this.scope;
     const request = typeof AbortSignal.any === "function" ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : signal;
-    this.versions = getVersions(request).then(versions => {
+    this.versions = getVersions(request).catch(() => null).then(versions => {
+      // Publish the scope and the completion flag in the same microtask.
+      this.versionChecked = true;
       if (signal.aborted || versions === "unauthorized") return "unauthorized";
       if (versions && this.scope && this.scope !== versions.scope) {
         window.location.reload();
@@ -191,7 +193,7 @@ export class LibraryCache {
       }
       if (versions) imageScope = this.scope = versions.scope;
       return versions;
-    }).catch(() => null).finally(() => { this.versionChecked = true; });
+    });
   }
 
   async changedSinceLoad() {
@@ -239,7 +241,8 @@ export class LibraryCache {
       // The subscriber below handles any error, including one before mount.
       void request().catch(() => undefined);
     });
-    return (display: (value: T, confirmed: boolean) => void) => this.load(key, request, display, cached);
+    return (display: (value: T, confirmed: boolean) => void, confirm?: (value: T) => void) =>
+      this.load(key, request, display, cached, confirm);
   }
 
   async load<T>(
@@ -247,13 +250,13 @@ export class LibraryCache {
     download: () => Promise<T>,
     display: (value: T, confirmed: boolean) => void,
     cached = readSnapshot(key),
+    confirm?: (value: T) => void,
   ) {
     let timer: number | undefined;
     const timeout = new Promise<undefined>(resolve => { timer = window.setTimeout(() => resolve(undefined), 900); });
     const snapshot = await Promise.race([cached, timeout]);
     clearTimeout(timer);
     if (this.signal.aborted) return;
-    let previewed = false;
     const show = (confirmed: boolean) => {
       if (!snapshot || !this.scope || snapshot.scope !== this.scope || this.generation !== generation) return false;
       try {
@@ -267,17 +270,22 @@ export class LibraryCache {
         return true;
       } catch { return false; }
     };
-    // If validation already finished, avoid applying the same cached
-    // preferences and rebuilding the same indexes twice.
-    if (this.scope && !this.versionChecked) previewed = show(false);
+    // The navigation scope permits an early preview. If it matches, enable
+    // writes without reapplying preferences or rebuilding the same indexes.
+    const previewed = !this.versionChecked && show(false);
     const versions = await this.versions;
     if (this.signal.aborted) return;
     if (versions === "unauthorized") throw new Error("登录状态已变化");
-    if (versions && snapshot?.version === versions[key] && show(true)) return;
-    if (!previewed) show(false);
+    const matches = !!versions && snapshot?.version === versions[key] && this.generation === generation;
+    const shown = previewed || show(matches);
+    if (matches && shown) {
+      confirm?.(snapshot.data as T);
+      return;
+    }
     const data = await download();
     if (this.signal.aborted) return;
     display(data, true);
+    confirm?.(data);
     if (versions) void this.save(key, data, versions[key]);
   }
 }

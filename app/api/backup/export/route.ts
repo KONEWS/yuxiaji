@@ -1,16 +1,22 @@
 import { getDb } from "../../../../db";
-import { guardBrowserApi } from "../../../lib/admin-auth";
+import { csrfFailure, requireAdminSession } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
 import { buildCollectionBackup } from "../../../lib/collection-backup-store";
 import { collectionBackupFileName } from "../../../lib/collection-backup";
 import { getCurrentUser } from "../../../lib/current-user";
 
 /**
  * 收藏导出（备份组件，独立路由）。
- * 只读收藏三张表，不读、不返回任何管理员、会话、Token、凭据表。
+ * 验证管理员身份后，备份仅包含收藏三张表。
  */
-export async function GET(request: Request) {
-  const guard = await guardBrowserApi(request);
-  if (guard) return guard;
+export async function POST(request: Request) {
+  const csrf = csrfFailure(request);
+  if (csrf) return csrf;
+  const session = await requireAdminSession(request);
+  if (session instanceof Response) return session;
+  const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+  const denied = await sensitiveCheck(request, session.account, body);
+  if (denied) return denied;
   const key = getCurrentUser();
   try {
     const backup = await buildCollectionBackup(getDb(), key);

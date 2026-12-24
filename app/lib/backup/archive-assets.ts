@@ -23,27 +23,29 @@ function resolveSource(value: string, user: string, hash: string): AssetSource |
 function parseMetadataForBackup(value: string): Record<string, unknown> {
   try { return JSON.parse(value) ?? {}; } catch { return {}; }
 }
-export async function collectSources(data: SiteBackup, user: string, strict = false) {
+export async function collectSources(data: SiteBackup, user: string) {
   const urls = new Set<string>();
   function visit(value: unknown, depth = 0) {
     if (depth > 35) return;
     if (typeof value === "string") {
       for (const line of value.split(/\r\n|\r|\n/)) if (line.trim().startsWith("/api/")) urls.add(line.trim());
-      if (value.startsWith("{") || value.startsWith("[")) { try { visit(JSON.parse(value), depth + 1); } catch { /* Ordinary text. */ } }
+      if (/^\s*[[{]/.test(value)) { try { visit(JSON.parse(value), depth + 1); } catch { /* Ordinary text. */ } }
     } else if (Array.isArray(value)) value.forEach((v) => visit(v, depth + 1));
     else if (value && typeof value === "object") Object.values(value).forEach((v) => visit(v, depth + 1));
   }
-  // Only enforce known image slots. A note mentioning an API path is ordinary text.
-  if (strict) {
-    const hash = await backupSha256(user);
-    for (const rows of Object.values(data.tables)) for (const row of rows) {
-      const metadata = "metadata" in row && typeof row.metadata === "string" ? parseMetadataForBackup(row.metadata) : {};
-      for (const [field, value] of Object.entries({ ...row, backdropImage: metadata.backdropImage })) {
-        if (!["image", "thumbnail", "cover_image", "receipt_image", "avatar_image", "backdropImage"].includes(field) || typeof value !== "string") continue;
-        for (const part of value.split(/\r?\n/)) {
-          if (part.trim().startsWith("/api/") && !resolveSource(part.trim(), user, hash)) {
-            throw new SiteBackupError("发现无法识别的站内图片地址，请检查图片后重新备份");
-          }
+  // Export and import must enforce the same image slots. Notes mentioning
+  // unrelated API paths remain ordinary text, including in old v1 archives.
+  const hash = await backupSha256(user);
+  for (const rows of Object.values(data.tables)) for (const row of rows) {
+    const metadata = "metadata" in row && typeof row.metadata === "string" ? parseMetadataForBackup(row.metadata) : {};
+    if (metadata.backdropImage != null && typeof metadata.backdropImage !== "string") {
+      throw new SiteBackupError("背景图片地址格式无效，请检查图片后重新备份");
+    }
+    for (const [field, value] of Object.entries({ ...row, backdropImage: metadata.backdropImage })) {
+      if (!["image", "thumbnail", "cover_image", "receipt_image", "avatar_image", "backdropImage"].includes(field) || typeof value !== "string") continue;
+      for (const part of value.split(/\r\n|\r|\n/)) {
+        if (part.trim().startsWith("/api/") && !resolveSource(part.trim(), user, hash)) {
+          throw new SiteBackupError("发现无法识别的站内图片地址，请检查图片后重新备份");
         }
       }
     }
@@ -51,7 +53,6 @@ export async function collectSources(data: SiteBackup, user: string, strict = fa
   visit(data.tables);
   for (const row of data.tables.user_state) if (Number(row.background_version) > 0) urls.add("/api/background?v=" + row.background_version);
   const sources = new Map<string, AssetSource>();
-  const hash = await backupSha256(user);
   for (const url of urls) {
     const source = resolveSource(url, user, hash); if (!source) continue;
     const previous = sources.get(source.key);

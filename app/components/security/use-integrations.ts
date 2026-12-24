@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { RequestProof } from "./sensitive-dialog";
 import { requestAccount } from "../../lib/client/account";
 
 type BangumiBinding = {
@@ -33,6 +34,7 @@ export function useIntegrations(
   enabled: boolean,
   { bangumiToken, setBangumiToken, animeScheduleToken, setAnimeScheduleToken }: TokenDraft,
   setBusy: (busy: boolean) => void,
+  requestProof: RequestProof,
 ) {
   const [bangumi, setBangumi] = useState<BangumiBinding | null>(null);
   const [bangumiValidityDays, setBangumiValidityDays] = useState(7);
@@ -98,6 +100,8 @@ export function useIntegrations(
   }, [enabled]);
 
   async function bindBangumi() {
+    const proof = await requestProof("保存 Bangumi 令牌");
+    if (!proof) return;
     setBusy(true);
     setBangumiError(false);
     setBangumiMessage("正在验证 Access Token...");
@@ -105,7 +109,7 @@ export function useIntegrations(
       await requestAccount("/api/bangumi/account", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ accessToken: bangumiToken, tokenValidityDays: bangumiValidityDays }),
+        body: JSON.stringify({ ...proof, accessToken: bangumiToken, tokenValidityDays: bangumiValidityDays }),
       });
       const refreshed = await requestAccount("/api/bangumi/account", { cache: "no-store" });
       const account = (refreshed.account || null) as BangumiBinding | null;
@@ -159,11 +163,17 @@ export function useIntegrations(
 
   async function unbindBangumi() {
     if (!window.confirm("解除绑定后不会删除已有媒体记录，确认继续？")) return;
+    const proof = await requestProof("解除 Bangumi 绑定");
+    if (!proof) return;
     setBusy(true);
     setBangumiError(false);
     setBangumiMessage("正在解除绑定...");
     try {
-      await requestAccount("/api/bangumi/account", { method: "DELETE" });
+      await requestAccount("/api/bangumi/account", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(proof),
+      });
       setBangumi(null);
       setBangumiMessage("已解除 Bangumi 绑定，原有媒体记录已保留");
     } catch (error) {
@@ -175,6 +185,8 @@ export function useIntegrations(
   }
 
   async function bindAnimeSchedule() {
+    const proof = await requestProof("保存 AnimeSchedule 令牌");
+    if (!proof) return;
     setBusy(true);
     setAnimeScheduleError(false);
     setAnimeScheduleMessage("正在验证 Application Token...");
@@ -182,7 +194,7 @@ export function useIntegrations(
       const payload = await requestAccount("/api/integrations/animeschedule", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token: animeScheduleToken }),
+        body: JSON.stringify({ ...proof, token: animeScheduleToken }),
       });
       setAnimeSchedule(payload as unknown as AnimeScheduleBinding);
       setAnimeScheduleToken("");
@@ -197,10 +209,16 @@ export function useIntegrations(
 
   async function unbindAnimeSchedule() {
     if (!window.confirm("确认移除当前保存的 AnimeSchedule 令牌吗？")) return;
+    const proof = await requestProof("移除 AnimeSchedule 令牌");
+    if (!proof) return;
     setBusy(true);
     setAnimeScheduleError(false);
     try {
-      const payload = await requestAccount("/api/integrations/animeschedule", { method: "DELETE" });
+      const payload = await requestAccount("/api/integrations/animeschedule", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(proof),
+      });
       setAnimeSchedule(payload as unknown as AnimeScheduleBinding);
       setAnimeScheduleMessage(payload.configured ? "已切回服务端环境变量令牌" : "已解除 AnimeSchedule 连接");
     } catch (error) {
