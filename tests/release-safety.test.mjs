@@ -218,6 +218,17 @@ test("offline inventory follows real object versions, includes derivatives and w
   put("objects.json", JSON.stringify([media + "55"]));
   assert.equal(run().candidates, null);
   assert.match(run().warning, /离线副本/);
+  db.exec("CREATE TABLE agent_operations(user_key TEXT, deletion_snapshot TEXT)");
+  const add = db.prepare("INSERT INTO agent_operations VALUES(?,?)");
+  const snapshot = JSON.stringify({ subject: { thumbnail: "/api/media-assets?ref=2&v=55" } });
+  add.run("other", snapshot);
+  assert.equal(run().candidates, null);
+  add.run(user, snapshot);
+  assert.deepEqual(run(), { references: 9, restored: 4, invalid: 0, objects: 1, candidates: 0, missing: 7 });
+  db.exec("UPDATE agent_operations SET deletion_snapshot=NULL WHERE user_key='fixture'");
+  assert.equal(run().candidates, null);
+  add.run(user, "{");
+  assert.equal(run().invalid, 1);
 });
 
 test("the documentation gate compares the last successful production tree even when master advanced twice", async t => {

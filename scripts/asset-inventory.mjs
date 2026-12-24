@@ -1,5 +1,5 @@
 // Offline only. No credentials, network access, object names in output or deletion mode.
-import { assetVersion } from "../app/lib/asset-version.mjs";
+import { assetMentions, assetVersion } from "../app/lib/asset-version.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -44,10 +44,20 @@ for (const query of queries) for (const row of db.prepare(query + " WHERE user_k
     if (["note", "review", "url", "path"].includes(field)) {
       // Notes may embed several links in prose or Markdown. Count even a
       // possible local reference conservatively, without fetching the URL.
-      for (const [link] of value.matchAll(/\/api\/(?:media|device)-assets\b(?:\?[A-Za-z0-9_%&=+.-]*)?/g)) {
-        recordReference(link.replace(/\.+$/, ""));
-      }
+      for (const link of assetMentions(value)) recordReference(link);
     } else if (value.trim().startsWith("/api/")) recordReference(value.trim());
+  }
+}
+// Receipts were added after the first offline exports. Count every retained
+// snapshot until it has actually been consumed or redacted by the Worker.
+if (db.prepare("PRAGMA table_info(agent_operations)").all().some(column => column.name === "deletion_snapshot")) {
+  const rows = db.prepare("SELECT deletion_snapshot AS snapshot FROM agent_operations WHERE user_key=? AND deletion_snapshot IS NOT NULL");
+  for (const { snapshot } of rows.iterate(user)) {
+    try {
+      const value = JSON.parse(snapshot);
+      if (!value || typeof value !== "object") { counts.invalid++; continue; }
+      for (const link of assetMentions(JSON.stringify(value))) recordReference(link);
+    } catch { counts.invalid++; }
   }
 }
 db.close();

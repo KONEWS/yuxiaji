@@ -297,6 +297,29 @@ test("restored references share a display asset and preview until final snapshot
   }
 });
 
+test("expired snapshots retain media still referenced in notes or storage beside punctuation", async t => {
+  const { db, worker, owner, nova } = await isolatedWorker(t);
+  const r2 = await worker.getR2Bucket("BUCKET");
+  const prefix = "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/";
+  for (const version of ["123", "456"]) {
+    await r2.put(prefix + version, display);
+    await r2.put(prefix + version + ".wall-v1.webp", preview);
+  }
+  await db.batch([
+    db.prepare("INSERT INTO user_subjects(id,user_key,type,title,image,thumbnail,updated_at) VALUES(1,?,'anime','Deleted','/api/media-assets?v=123','/api/media-assets?v=456',1)").bind(owner),
+    db.prepare("INSERT INTO user_subjects(id,user_key,type,title,note,updated_at) VALUES(2,?,'anime','Keep','封面见 /api/media-assets?ref=1&v=123。',1)").bind(owner),
+    db.prepare("INSERT INTO media_storage_links(user_key,media_id,provider,path,is_primary,note,created_at,updated_at) VALUES(?,2,'nas','/fixtures/files',1,'附图 /api/media-assets?v=456.',1,1)").bind(owner),
+  ]);
+  const response = await worker.dispatchFetch("http://localhost/api/agent/media?id=1", {
+    method: "DELETE", headers: { authorization: "Bearer " + nova, "Idempotency-Key": "referenced-cover" },
+  });
+  assert.equal(response.status, 200);
+  await expireDeletion(worker, db, "referenced-cover");
+  for (const version of ["123", "456"]) for (const suffix of ["", ".wall-v1.webp"]) {
+    assert.ok(await r2.head(prefix + version + suffix), "retain " + version + suffix);
+  }
+});
+
 test("sensitive actions require credentials and password rotation invalidates old sessions", async t => {
   const { worker, db } = await isolatedWorker(t);
   const { pbkdf2Sync } = await import("node:crypto");
@@ -1149,6 +1172,27 @@ test("restoring a primary storage link reverses only the automatic promotion", a
     assert.equal((await restore([link.id])).status, 200);
     assert.equal((await db.prepare("SELECT id FROM media_storage_links WHERE is_primary=1").first()).id, changed ? 22 : 21);
   }
+});
+
+test("restoring multiple link deletions together with their parent preserves the original primary", async t => {
+  const { db, api, owner, list, restore } = await recoveryFixture(t);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(7,?,'anime','Seven',1)").bind(owner).run();
+  for (const id of [21, 22, 23]) {
+    await db.prepare("INSERT INTO media_storage_links(id,user_key,media_id,provider,path,is_primary,created_at,updated_at) VALUES(?,?,7,'baidu',?,?,1,1)")
+      .bind(id, owner, "/path-" + id, Number(id === 21)).run();
+  }
+  const primary = () => db.prepare("SELECT id FROM media_storage_links WHERE media_id=7 AND is_primary=1").first("id");
+  for (let i = 0; i < 2; i++) {
+    const id = await primary();
+    assert.equal((await api("/api/media/storage?mediaId=7&id=" + id, "DELETE")).status, 200);
+  }
+  assert.equal((await api("/api/media?id=7", "DELETE")).status, 200);
+  const ids = (await list()).map(item => item.id);
+  assert.equal(ids.length, 3);
+  assert.equal((await restore(ids.reverse())).status, 200);
+  assert.equal(await primary(), 21);
+  assert.deepEqual((await db.prepare("SELECT id FROM media_storage_links WHERE media_id=7 AND updated_at>1 ORDER BY id").all()).results,
+    [{ id: 21 }, { id: 22 }, { id: 23 }]);
 });
 
 test("single-field device and storage writes require current versions, including primary changes and replay", async t => {

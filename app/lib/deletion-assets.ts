@@ -1,3 +1,4 @@
+import { assetMentions } from "./asset-version.mjs";
 import { assetIdentity } from "./media-storage";
 
 type Fields = Record<string, unknown>;
@@ -16,7 +17,5 @@ export function deletedAssets(snapshot: Fields): string[] {
 
 export function protectMentions(remaining: Map<string, string>, text: string | null) {
   if (!text) return;
-  for (const match of text.matchAll(/\/api\/(?:media|device)-assets\?[^\s"'<>\\)\]]+/g)) {
-    remaining.delete(assetIdentity(match[0]) ?? "");
-  }
+  for (const url of assetMentions(text)) remaining.delete(assetIdentity(url) ?? "");
 }

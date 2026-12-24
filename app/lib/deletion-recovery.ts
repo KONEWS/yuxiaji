@@ -94,6 +94,10 @@ export async function recentDeletions(user: string, before: number) {
 
 type BusinessTable = typeof userSubjects | typeof userDevices | typeof mediaStorageLinks | typeof userSubjectImages;
 
+function restoredVersion(value: unknown, now: number) {
+  return Math.max(now, Number(value) + 1);
+}
+
 // Column names come exclusively from the deployed schema. Never REPLACE a row:
 // even a child ID conflict must roll back the entire selected set.
 function insertRows(table: BusinessTable, rows: Fields[], now: number) {
@@ -101,7 +105,7 @@ function insertRows(table: BusinessTable, rows: Fields[], now: number) {
   const values = rows.map(row => fields.map(field => {
     const value = row[field];
     check(typeof value === "string" || typeof value === "number" || value === null);
-    return field === "updated_at" ? Math.max(now, Number(value) + 1) : value;
+    return field === "updated_at" ? restoredVersion(value, now) : value;
   }));
   return env.DB.prepare(`INSERT INTO ${getTableName(table)} (${fields.join(",")})
     SELECT ${fields.map((_, i) => "json_extract(value, '$[" + i + "]')").join(",")} FROM json_each(?)`).bind(JSON.stringify(values));
@@ -111,7 +115,7 @@ function guard(condition: string, ...args: unknown[]) {
   return env.DB.prepare(`SELECT CASE WHEN ${condition} THEN 1 ELSE json('restore_conflict') END`).bind(...args);
 }
 
-function restoreLinks(user: string, row: Fields, now: number) {
+function restoreLinks(user: string, row: Fields, now: number, restored: Map<unknown, Fields>) {
   const parent = row.media_id;
   const statements = [
     guard(`EXISTS(SELECT 1 FROM user_subjects WHERE user_key=? AND id=? AND (? IS NULL OR title=?))
@@ -124,9 +128,15 @@ function restoreLinks(user: string, row: Fields, now: number) {
   // Never demote a primary link chosen after the deletion. Undo only the
   // automatic promotion recorded by the same deletion.
   if (row.is_primary && row.promotedId && row.promotedAt) {
+    // A later deletion of the promoted link (or its parent) may be part
+    // of this very recovery. Compare against the new clock only when the
+    // snapshot proves the automatic promotion was still untouched.
+    const prior = restored.get(row.promotedId);
+    const expected = prior && prior.media_id === parent && prior.is_primary && prior.updated_at === row.promotedAt
+      ? restoredVersion(prior.updated_at, now) : row.promotedAt;
     statements.push(env.DB.prepare(`UPDATE media_storage_links SET is_primary=0, updated_at=max(updated_at+1, ?)
       WHERE user_key=? AND media_id=? AND id=? AND updated_at=? AND is_primary=1`)
-      .bind(now, user, parent, row.promotedId, row.promotedAt));
+      .bind(now, user, parent, row.promotedId, expected));
   }
   statements.push(insertRows(mediaStorageLinks, [{ ...row, is_primary: 0 }], now));
   statements.push(env.DB.prepare(`UPDATE media_storage_links SET is_primary=1 WHERE id=? AND user_key=? AND media_id=?
@@ -157,6 +167,7 @@ export async function recoverDeletions(user: string, ids: number[]) {
   const now = Date.now();
   const checks: D1PreparedStatement[] = [], parents: D1PreparedStatement[] = [], children: D1PreparedStatement[] = [];
   const urls = new Set<string>();
+  const restoredLinks = new Map<unknown, Fields>();
   for (const receipt of rows) {
     const entry = readSnapshot(receipt, user);
     checks.push(guard(`EXISTS(SELECT 1 FROM agent_operations WHERE id=? AND user_key=? AND deletion_snapshot=?
@@ -167,9 +178,11 @@ export async function recoverDeletions(user: string, ids: number[]) {
       if (entry.kind === "media") {
         if (entry.images.length) parents.push(insertRows(userSubjectImages, entry.images, now));
         if (entry.links.length) parents.push(insertRows(mediaStorageLinks, entry.links, now));
+        for (const link of entry.links) restoredLinks.set(link.id, link);
       }
     } else if (entry.kind === "storage") {
-      children.push(...restoreLinks(user, entry.row, now));
+      children.push(...restoreLinks(user, entry.row, now, restoredLinks));
+      restoredLinks.set(entry.row.id, entry.row);
     } else {
       const tags = JSON.stringify(entry.tags);
       children.push(guard(`(SELECT COUNT(*) FROM json_each(?) j JOIN user_subjects s ON s.user_key=? AND s.id=json_extract(j.value,'$.id')
