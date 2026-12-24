@@ -131,14 +131,12 @@ export function GalleryImagesField({
   const appendUrls = (urls: string[]) => {
     const next = [
       ...normalized,
-      ...urls
-        .filter(Boolean)
-        .map((url, index) => ({
-          url,
-          thumbnail: url,
-          sortOrder: normalized.length + index,
-          isCover: normalized.length === 0 && index === 0,
-        })),
+      ...urls.filter(Boolean).map((url, index) => ({
+        url,
+        thumbnail: url,
+        sortOrder: normalized.length + index,
+        isCover: normalized.length === 0 && index === 0,
+      })),
     ];
     commit(next);
   };

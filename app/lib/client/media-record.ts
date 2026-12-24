@@ -1,4 +1,4 @@
-import type { MediaRecordPayload } from "./media";
+import type { MediaRecordPayload, SavedMediaRecord } from "./media";
 import { normalizeMediaMetadata, normalizeMediaType, normalizeMediaSubtype } from "../constants.ts";
 import { mediaSettings, sanitizeCollectionName, splitTags } from "../tracker-data.ts";
 import { mediaTags } from "../organize-media.ts";
@@ -28,8 +28,7 @@ function normalizeLoadedTags(value: unknown) {
   return Array.from(new Set(values.map((tag) => String(tag).trim()).filter(Boolean)));
 }
 
-export function normalizeLoadedAnime(row: MediaRecordPayload, index = 0): Anime {
-  const item = row as Partial<Anime> & Record<string, unknown>;
+export function normalizeLoadedAnime(item: SavedMediaRecord, index = 0): Anime {
   const mediaType = normalizeMediaType(
     typeof item.mediaType === "string" ? item.mediaType : typeof item.type === "string" ? item.type : "anime",
   );
@@ -130,7 +129,7 @@ export function normalizeLoadedAnime(row: MediaRecordPayload, index = 0): Anime 
     platform: typeof item.platform === "string" ? item.platform : undefined,
     creator: typeof item.creator === "string" ? item.creator : undefined,
     duration: typeof item.duration === "string" ? item.duration : undefined,
-    storageLinks: Array.isArray(item.storageLinks) ? (item.storageLinks as Anime["storageLinks"]) : [],
+    storageLinks: Array.isArray(item.storageLinks) ? item.storageLinks : [],
     updatedAt:
       typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) && item.updatedAt >= 0
         ? item.updatedAt

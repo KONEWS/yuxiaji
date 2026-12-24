@@ -1,8 +1,9 @@
 "use client";
 
-import { lazy, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_AVATAR_INITIAL, type SyncField, type SyncProvider, type SyncSettings } from "../../lib/constants";
 import type { BackgroundTransform } from "../../lib/cover-framing";
+import { useMediaQuery } from "./use-media-query";
 import { ThemeSelector } from "./theme";
 import { LazyPanel } from "./lazy-panel";
 import { SettingsFrame, settingsTitles, type SettingsPage } from "./settings-frame";
@@ -53,14 +54,6 @@ function initialPage(): SettingsPage {
   return "account";
 }
 
-const desktopQuery = "(min-width: 900px)";
-function subscribeLayout(update: () => void) {
-  const query = window.matchMedia(desktopQuery);
-  query.addEventListener("change", update);
-  return () => query.removeEventListener("change", update);
-}
-const isDesktop = () => window.matchMedia(desktopQuery).matches;
-
 // Sensitive drafts belong to this dialog only. Never put them in preferences or browser storage.
 export function useSecurityDraft() {
   const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "", totpCode: "" });
@@ -91,7 +84,7 @@ export function SettingsModal(props: {
   initialSecurityOpen?: boolean;
   onSecurityClosed?: () => void;
 }) {
-  const desktop = useSyncExternalStore(subscribeLayout, isDesktop, () => false);
+  const desktop = useMediaQuery("(min-width: 900px)");
   const avatarInput = useRef<HTMLInputElement>(null);
   const draft = useSecurityDraft();
   const [page, setPage] = useState<SettingsPage | undefined>(() => props.initialSecurityOpen ? initialPage() : undefined);

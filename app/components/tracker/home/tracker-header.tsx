@@ -1,4 +1,5 @@
 import { DEFAULT_AVATAR_INITIAL } from "../../../lib/constants";
+import { useMediaQuery } from "../use-media-query";
 import { SyncMenu } from "../lazy-dialogs";
 import { MoonThemeButton } from "../theme";
 import { LazyPanel } from "../lazy-panel";
@@ -40,6 +41,16 @@ export function TrackerHeader({
   const { activeView, listQuery, setListQuery } = navigation;
   const { modal, setModal, closeSecondary } = dialogs;
   const { syncing, openSyncDialog } = sync;
+  // The blurred header contains fixed descendants. On phones the menu must anchor to the viewport.
+  const compact = useMediaQuery("(max-width: 680px)");
+  const syncMenu = modal === "sync" && (
+    <>
+      <button className="popover-dismiss" onClick={() => closeSecondary()} aria-label="关闭同步菜单" />
+      <LazyPanel close={() => closeSecondary()}>
+        <SyncMenu close={() => closeSecondary()} syncing={syncing} open={openSyncDialog} />
+      </LazyPanel>
+    </>
+  );
   return (
     <>
       <header className="topbar">
@@ -87,17 +98,11 @@ export function TrackerHeader({
             <button className="avatar" onClick={() => setModal("settings")} aria-label="打开偏好设置">
               {avatarUrl ? <img src={avatarUrl} alt="自定义头像" /> : DEFAULT_AVATAR_INITIAL}
             </button>
-            {modal === "sync" && (
-              <>
-                <button className="popover-dismiss" onClick={() => closeSecondary()} aria-label="关闭同步菜单" />
-                <LazyPanel close={() => closeSecondary()}>
-                  <SyncMenu close={() => closeSecondary()} syncing={syncing} open={openSyncDialog} />
-                </LazyPanel>
-              </>
-            )}
+            {!compact && syncMenu}
           </div>
         </div>
       </header>
+      {compact && syncMenu}
       <ViewTabs className="mobile-view-tabs" navigation={navigation} />
     </>
   );

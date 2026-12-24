@@ -79,8 +79,16 @@ export type MediaStorageLink = {
   updatedAt?: number;
 };
 
+export type SavedMediaRecord = MediaRecordPayload & {
+  id: number;
+  updatedAt?: number;
+  /** Compatibility with previously saved records. */
+  type?: string;
+  unit?: string;
+};
+
 export type MediaListPayload = {
-  subjects: Array<MediaRecordPayload & { id: number; updatedAt?: number }>;
+  subjects: SavedMediaRecord[];
   stats: { count: number; active: number };
 };
 
@@ -112,7 +120,7 @@ export async function saveMedia(subject: MediaUpdatePayload) {
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(subject),
   });
-  return readJson<{ ok: boolean; subject: MediaRecordPayload & { id: number } }>(response);
+  return readJson<{ ok: boolean; subject: SavedMediaRecord }>(response);
 }
 
 export async function removeMedia(id: number) {

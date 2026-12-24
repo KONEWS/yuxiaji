@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { refreshBangumiRecords } from "../../../lib/agent-hikari";
 import type { MediaType, SyncTarget } from "../../../lib/tracker-types";
 import type { Notify } from "./use-toast";
 import type { LibraryData } from "./use-library-data";
@@ -25,6 +24,7 @@ export function useSyncDialog(
   const [syncDialogTarget, setSyncDialogTarget] = useState<SyncTarget | null>(null);
 
   const refreshBangumi = async () => {
+    const { refreshBangumiRecords } = await import("../../../lib/client/refresh-bangumi");
     const result = await refreshBangumiRecords(anime, bangumiSyncTypes, undefined, syncSettings);
     setAnime(result.anime);
     await Promise.all(result.anime.filter((item) => queue.isPersisted(item.id)).map((item) => persistAnime(item)));

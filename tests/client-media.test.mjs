@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {
+  countTags,
+  hiddenTagLabels,
+  mediaSearchGroups,
+  mediaSearchIndex,
+  compareMedia,
+} from "../app/lib/library-filters.ts";
 import { ClientApiError } from "../app/lib/client/http.ts";
 import { MediaSaveQueue } from "../app/lib/client/media-save-queue.ts";
 import { mediaPayload, normalizeLoadedAnime } from "../app/lib/client/media-record.ts";
@@ -228,4 +235,123 @@ test("device edits round-trip fixed ids, timestamps and tags containing punctuat
   assert.equal(patch.expectedUpdatedAt, 98765);
   assert.equal(patch.price, 12.33);
   assert.deepEqual(patch.tags, device.tags);
+});
+
+test("a blocked write must not hold up unrelated media or leak its pending fields", async () => {
+  const slow = Promise.withResolvers();
+  const next = normalizeLoadedAnime({ ...stored, id: 13, title: "次日" });
+  const requests = [];
+  const fx = fixture(async (body) => {
+    requests.push(body);
+    if (body.id === 12) return slow.promise;
+    return updated({ ...next, revision: "second", progress: 5 });
+  });
+  fx.queue.load([original, next], true);
+  const one = fx.write({ ...original, note: "第一条备注" }, original);
+  const two = fx.write({ ...next, progress: 5 }, next);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fx.queue.current(12), original);
+  assert.deepEqual(requests[1], { id: 13, expectedRevision: "v1", progress: 5 });
+  assert.equal(fx.queue.current(13).revision, "second");
+  slow.resolve(updated({ note: "第一条备注" }));
+  await Promise.all([one, two]);
+  assert.equal(fx.queue.current(12).note, "第一条备注");
+  assert.equal(fx.queue.current(13).note, "保留笔记");
+  assert.equal(fx.statuses.size, 0);
+});
+
+test("deletion failure during creation restores the server number and permits retry by that number", async () => {
+  const ids = [];
+  const fx = fixture(
+    async () => updated({ id: 101 }),
+    async (id) => {
+      ids.push(id);
+      return { ok: ids.length > 1 };
+    },
+  );
+  const draft = mediaFromDraft({ ...emptyAddForm(), title: "临时" }, -2, 100);
+  const save = fx.write(draft);
+  const erase = fx.erase(-2);
+  await save;
+  await assert.rejects(erase, /未确认删除/);
+  assert.equal(fx.queue.current(-2).id, 101);
+  assert.equal(fx.queue.current(-2), fx.queue.current(101));
+  assert.equal(fx.queue.keyFor(101), -2);
+  await fx.erase(101);
+  assert.deepEqual(ids, [101, 101]);
+  assert.deepEqual(fx.queue.snapshot(), [original]);
+  assert.equal(fx.queue.keyFor(101), 101);
+});
+
+test("a negative save acknowledgement keeps the previous snapshot and draft for retry", async () => {
+  const fx = fixture(async () => ({ ...updated({ progress: 10 }), ok: false }));
+  await assert.rejects(fx.write({ ...original, progress: 10 }, original), /未确认/);
+  assert.equal(fx.queue.current(12), original);
+  assert.equal(fx.queue.failedDraft(12).item.progress, 10);
+});
+
+test("a delete after a lost create response only removes the id returned on replay", async () => {
+  const requests = [];
+  const removed = [];
+  const fx = fixture(
+    async (body) => {
+      requests.push(body);
+      if (requests.length === 1) throw new Error("no reply");
+      return updated({ id: 77 });
+    },
+    async (id) => {
+      removed.push(id);
+      return { ok: true };
+    },
+  );
+  const draft = mediaFromDraft({ ...emptyAddForm(), title: "临时" }, -3, 100);
+  await assert.rejects(fx.write(draft), /no reply/);
+  await fx.erase(-3);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.deepEqual(removed, [77]);
+  assert.equal(fx.queue.hasChanges(-3), false);
+  assert.deepEqual(fx.queue.snapshot(), [original]);
+});
+
+test("search covers gallery, music and storage paths without counting hidden aliases", () => {
+  const prefs = { aliases: { 春: "花开", 花: "花开" }, hidden: ["春"], pinned: [] };
+  const rows = [
+    original,
+    normalizeLoadedAnime({ id: 20, title: "晨", type: "music", musicArtist: "Fixture Artist" }),
+    normalizeLoadedAnime({ id: 21, title: "画", mediaType: "visual", author: "FIxTURE" }),
+    normalizeLoadedAnime({ id: 22, title: "fixture", mediaType: "visual", tags: ["春"] }),
+    normalizeLoadedAnime({ id: 23, title: "fixture", mediaType: "game", tags: ["花"] }),
+  ];
+  const hidden = hiddenTagLabels(prefs);
+  const index = mediaSearchIndex(rows);
+  assert.deepEqual(
+    [...mediaSearchGroups(rows, index, "fixture", hidden, prefs)],
+    [
+      ["anime", 1],
+      ["music", 1],
+      ["visual", 1],
+    ],
+  );
+  assert.equal(mediaSearchGroups(rows, null, "fixture", hidden, prefs).size, 0);
+  assert.deepEqual([...mediaSearchGroups(rows, index, "/fixture", hidden, prefs)], [["anime", 1]]);
+});
+
+test("tag counts deduplicate aliases per item and creation order ignores edits", () => {
+  const prefs = { aliases: { 椿: "花", 樱: "花" }, pinned: ["樱"], hidden: [] };
+  const rows = [
+    { ...original, updatedAt: 900, tags: ["椿", "樱"] },
+    { ...original, id: 13, updatedAt: 10, tags: ["椿"] },
+  ];
+  assert.deepEqual(countTags(rows, prefs), [
+    { label: "花", rawTags: ["椿", "樱"], count: 2, pinned: true, hidden: false },
+  ]);
+  assert.deepEqual(
+    rows.toSorted((a, b) => compareMedia(a, b, "newest")).map((row) => row.id),
+    [13, 12],
+  );
+  assert.deepEqual(
+    rows.toSorted((a, b) => compareMedia(a, b, "oldest")).map((row) => row.id),
+    [12, 13],
+  );
 });

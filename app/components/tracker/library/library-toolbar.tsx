@@ -2,7 +2,8 @@
 
 import { CollectionSummary, OrganizeMedia } from "../organize-media";
 import { ArchiveReview } from "../archive-review";
-import { useEffect, useMemo, useState } from "react";
+import { useMediaQuery } from "../use-media-query";
+import { useMemo, useState } from "react";
 import { mediaMeta, primaryStatusMeta, secondaryStatusMeta } from "../../../lib/tracker-data";
 import { isCollectionMediaType } from "../../../lib/constants";
 import type { MediaTab, MediaType, Status } from "../../../lib/tracker-types";
@@ -42,20 +43,13 @@ export function LibraryToolbar({
     toggleSelectAll,
     deleteSelected,
   } = selection;
-  const [canDragMedia, setCanDragMedia] = useState(true);
+  const canDragMedia = useMediaQuery("(min-width: 681px)", true);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const isGallery = props.activeMedia === "visual";
 
   const filterCount = props.activeTags.length + Number(props.activeCollection !== "all");
 
-  useEffect(() => {
-    const mediaQuery = window.matchMedia("(min-width: 681px)");
-    const update = () => setCanDragMedia(mediaQuery.matches);
-    update();
-    mediaQuery.addEventListener?.("change", update);
-    return () => mediaQuery.removeEventListener?.("change", update);
-  }, []);
   const orderedMediaMeta = useMemo(
     () =>
       props.mediaOrder

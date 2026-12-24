@@ -57,7 +57,7 @@ export class MediaSaveQueue {
     return Array.from(this.confirmed.values());
   }
   current(id: number) {
-    return this.confirmed.get(id);
+    return this.confirmed.get(this.rows.get(id)?.serverId ?? id);
   }
   isPersisted(id: number) {
     return this.persisted.has(id);
@@ -95,8 +95,9 @@ export class MediaSaveQueue {
   }
 
   private async write(payload: MediaUpdatePayload) {
-    const { subject } = await this.transport.save(payload);
+    const { ok, subject } = await this.transport.save(payload);
     if (
+      ok !== true ||
       !subject ||
       !Number.isSafeInteger(subject.id) ||
       subject.id <= 0 ||
@@ -240,7 +241,8 @@ export class MediaSaveQueue {
         (this.isPersisted(id) ? id : this.isPersisted(row.key) ? row.key : undefined) ??
         (await this.recoverCreation(row));
       if (persistedId) {
-        await this.transport.remove(persistedId);
+        const receipt = await this.transport.remove(persistedId);
+        if (receipt.ok !== true) throw new Error("服务器未确认删除结果，请刷新核对收藏。");
         this.confirmed.delete(persistedId);
       }
       const ids = new Set([id, row.key]);

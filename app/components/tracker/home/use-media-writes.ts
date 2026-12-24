@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { loadMedia, type MediaStorageLink } from "../../../lib/client/media";
-import { uploadMediaImage } from "../../../lib/client/uploads";
 import { protectUnsavedChanges } from "../use-dialog-behavior";
 import { flushClientCache } from "../../../lib/client-cache";
 import type { Anime } from "../../../lib/tracker-types";
@@ -123,6 +122,7 @@ export function useMediaWrites(library: LibraryData, dialogs: DialogState, setTo
     if (!file) return null;
     setThumbnailUploading(true);
     try {
+      const { uploadMediaImage } = await import("../../../lib/client/uploads");
       const payload = await uploadMediaImage(file, purpose);
       setToast("图片已压缩并上传");
       return payload.url;
