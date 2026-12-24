@@ -77,6 +77,8 @@ path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 
 
 先应用原图方向，保留透明通道。建议对两个编码结果做本地解码检查。原图按现有流程归档，网站不接收原图。生成失败或网站返回 400、413、415、422 时检查并修正请求。成功返回 200 或 201，核对 `ok`、`uploadMode`、`imageHash`、`thumbnailUrl`，保留重复警告。
 
+网站的首次响应和幂等重放均省略 `objectKey` 与 `asset.objectKey`。使用 `thumbnailUrl` 访问展示图，不拼接 R2 路径。独立上传的 `assetId` 为正整数。关联已有画廊时，复用外链、复用或原位修复备份图及浏览器 UUID 图可能返回 `assetId: null`。此时按 [Skill 回执核验规则](README.md#画廊上传与网盘归档) 逐项回读 `galleryImage`，保留原有图片编号。历史回执损坏时返回 409 和 `invalid_upload_receipt`，不得自动重传。
+
 请求超时先查询 `GET /api/agent/operations?idempotencyKey=…`。重试要复用同一幂等键、业务字段和两张图的确切字节。原图摘要、展示图、预览图任一改变都会影响请求摘要。遇到 409 时核对操作状态与目标条目，不换键盲重试。新上传的展示图带 R2 自定义元数据 `wallPreview=provided`，复制或迁移对象时应保留此标记，以便预览缺失时直接回退展示图。
 
 ### 其他 Agent 接口

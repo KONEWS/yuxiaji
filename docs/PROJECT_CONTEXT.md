@@ -136,7 +136,9 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 | `/api/agent/sync` | POST 仅读取网站绑定的 Bangumi 账号，独立验证 Agent 身份和幂等键。与网页共用 `app/lib/bangumi-sync.ts` 的字段限制 |
 | `/api/agent/anime/airing` | Nova/Hikari/Codex 的 `airing:read` 权限；复用网站加密 AnimeSchedule 凭据；只返回日程字段 |
 
-`id`、`mediaId`、`galleryId` 对应月下集数据库内部主键；不能将 Bangumi ID、Pixiv PID、VNDB ID 或上传返回的 `assetId` 当作媒体 ID。`/api/agent/gallery/upload` 的 `assetId` 来自操作记录 ID，已有画廊附图时另有 `galleryImage.id`。
+`id`、`mediaId`、`galleryId` 对应月下集数据库内部主键。不能将 Bangumi ID、Pixiv PID、VNDB ID 或上传返回的 `assetId` 当作媒体 ID。新上传的站内图使用操作记录 ID 作为 `assetId`。已有画廊复用外链、复用或原位修复备份图和浏览器 UUID 图时，`assetId` 可为 `null`，应按 [Skill 核验规则](../README.md#画廊上传与网盘归档) 回读 `galleryImage.id` 所在的同一行。
+
+`/api/agent/gallery/upload` 不在回执中返回 R2 对象键。历史 `gallery_asset/upload` 在 `app/lib/agent-operations.ts` 重放时仅移除响应副本中的 `objectKey` 和 `asset.objectKey`，保留原审计、其他元数据和网盘归档字段。损坏的回执返回 409 和 `invalid_upload_receipt`，不自动重试。
 
 画廊上传前可用 `GET /api/agent/gallery/upload` 读取 405 响应中的 `uploadModes`。Worker 在分派前检查 multipart 请求总量，已声明长度超过 21 MiB 会立即返回 413，分块传输则按实际字节检查。
 
