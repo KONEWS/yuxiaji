@@ -1,7 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../../db/schema";
-import { guardBrowserApi } from "../../../lib/admin-auth";
+import { csrfFailure, requireAdminSession } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
 import { buildCollectionBackup } from "../../../lib/collection-backup-store";
 import {
   CollectionBackupError, parseCollectionBackup, planCollectionImport,
@@ -29,8 +30,10 @@ async function collectionRevision(snapshot: SiteBackup) {
 
 /** Legacy JSON import: validate everything, then merge in ONE D1 transaction. */
 export async function POST(request: Request) {
-  const guard = await guardBrowserApi(request);
-  if (guard) return guard;
+  const csrf = csrfFailure(request);
+  if (csrf) return csrf;
+  const session = await requireAdminSession(request);
+  if (session instanceof Response) return session;
   const key = getCurrentUser();
   let preImportBackup: CollectionBackup | undefined;
   try {
@@ -41,6 +44,10 @@ export async function POST(request: Request) {
       body = parsed as Record<string, unknown>;
     } catch {
       return Response.json({ error: "请求体必须是有效 JSON 对象", rolledBack: true }, { status: 400, headers });
+    }
+    if (body.mode === "import") {
+      const denied = await sensitiveCheck(request, session.account, body);
+      if (denied) return denied;
     }
     const backup = parseCollectionBackup(body.backup);
     // Validate before the transaction; never discard a malformed attachment
@@ -62,12 +69,13 @@ export async function POST(request: Request) {
 
     const db = getDb();
     const current = await exportCollectionSnapshot(db.$client, key);
-    preImportBackup = await buildCollectionBackup(db, key, current);
     const plan = planCollectionImport(current.tables.user_subjects.map((row) => ({
       id: Number(row.id), type: String(row.type), subjectId: row.subject_id === null ? null : Number(row.subject_id), title: String(row.title),
     })), backup);
     const revision = await collectionRevision(current);
     if (body.mode !== "import") return Response.json({ ok: true, mode: "preview", plan, revision }, { headers });
+    // Preview and its error paths must never expose a session-only export.
+    preImportBackup = await buildCollectionBackup(db, key, current);
     if (body.confirmed !== true) return Response.json({ error: "导入前请先预览并确认", plan, preImportBackup, rolledBack: true }, { status: 400, headers });
     if (body.expectedRevision !== undefined && body.expectedRevision !== revision) {
       return Response.json({ error: "预览后收藏已更新，请重新预览后再导入。", code: "backup_conflict", rolledBack: true, preImportBackup }, { status: 409, headers });

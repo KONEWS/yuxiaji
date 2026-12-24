@@ -71,7 +71,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
     go: goPage,
   } = useCollectionPage(
     props.visibleAnime,
-    musicShelf ? musicGroupMode : "",
+    props.pageSignature + (musicShelf ? musicGroupMode : ""),
     undefined,
     props.ready && !props.numberSearch && !isGallery && "media",
   );
@@ -199,6 +199,7 @@ export function MediaLibrary(props: MediaLibraryProps) {
             >
               {emptyState}
               <GalleryGrid
+                pageSignature={props.pageSignature}
                 ready={props.ready && !props.numberSearch}
                 editor={props.galleryEditor}
                 entries={gallery.wall}

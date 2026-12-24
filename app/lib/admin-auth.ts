@@ -383,6 +383,10 @@ export async function reserveAuthAttempt(request: Request, kind: "password" | "t
     RETURNING id`);
   if (!result) return null;
   return async () => {
+    if (kind === "agent") {
+      await getDb().delete(adminAuthLogs).where(and(eq(adminAuthLogs.id, result.id), eq(adminAuthLogs.event, event)));
+      return;
+    }
     await getDb().update(adminAuthLogs).set({ event: "attempt_cleared" }).where(and(
       eq(adminAuthLogs.event, event), eq(adminAuthLogs.username, username), eq(adminAuthLogs.ip, ip),
       sql`${adminAuthLogs.id} <= ${result.id}`,

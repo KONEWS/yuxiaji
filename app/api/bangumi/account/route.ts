@@ -4,6 +4,7 @@ import { bangumiAccount } from "../../../../db/schema";
 import { encryptBangumiToken } from "../../../lib/bangumi-account";
 import { getBangumiCurrentUser } from "../../../lib/bangumi-api";
 import { csrfFailure, requireAdminSession } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
 
 function publicBinding(row: typeof bangumiAccount.$inferSelect | null) {
   if (!row) return null;
@@ -30,7 +31,9 @@ export async function POST(request: Request) {
   const current = await requireAdminSession(request);
   if (current instanceof Response) return current;
   try {
-    const body = await request.json() as Record<string, unknown>;
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const denied = await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     const token = typeof body.accessToken === "string" ? body.accessToken.trim() : typeof body.token === "string" ? body.token.trim() : "";
     // Older clients did not send a validity period. Keep that route usable
     // while new clients can still mirror the lifetime chosen on Bangumi.
@@ -65,6 +68,9 @@ export async function DELETE(request: Request) {
   const current = await requireAdminSession(request);
   if (current instanceof Response) return current;
   try {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const denied = await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     await getDb().delete(bangumiAccount).where(eq(bangumiAccount.adminId, current.account.id));
     return Response.json({ ok: true });
   } catch (error) {

@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { externalServiceCredentials } from "../../../../db/schema";
 import { csrfFailure, requireAdminSession } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
 import { encryptCredential } from "../../../lib/bangumi-account";
 import { ANIMESCHEDULE_PROVIDER, getAnimeScheduleCredential, hasEnvironmentAnimeScheduleToken } from "../../../lib/integration-credentials";
 
@@ -42,6 +43,8 @@ export async function POST(request: Request) {
   if (current instanceof Response) return current;
   try {
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const denied = await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     const token = typeof body.token === "string" ? body.token.trim().replace(/^Bearer\s+/i, "") : "";
     if (!token || token.length > 1024) return Response.json({ error: "请填写有效的 AnimeSchedule Application Token" }, { status: 400 });
     await verifyToken(token);
@@ -66,6 +69,9 @@ export async function DELETE(request: Request) {
   const current = await requireAdminSession(request);
   if (current instanceof Response) return current;
   try {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const denied = await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     await getDb().delete(externalServiceCredentials).where(and(eq(externalServiceCredentials.provider, ANIMESCHEDULE_PROVIDER), eq(externalServiceCredentials.adminId, current.account.id)));
     return Response.json({ ok: true, configured: hasEnvironmentAnimeScheduleToken(), source: hasEnvironmentAnimeScheduleToken() ? "environment" : null });
   } catch (error) {

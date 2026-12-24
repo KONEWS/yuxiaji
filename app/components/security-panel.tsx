@@ -7,6 +7,7 @@ import { useSecurityPanel, type SecurityPanelProps } from "./security/use-securi
 import { CredentialForms } from "./security/credentials";
 import { TwoFactorCard } from "./security/two-factor-card";
 import { SessionList } from "./security/session-list";
+import { SensitiveDialog } from "./security/sensitive-dialog";
 import { IntegrationCards } from "./security/integration-cards";
 
 const BackupPanel = loadPanel(async () => ({ default: (await import("./backup-panel")).BackupPanel }));
@@ -29,6 +30,8 @@ export function SecurityPanel(props: SecurityPanelProps) {
     canClose,
     logout,
     page,
+    prompt,
+    requestProof,
     credentials,
     twoFactor,
     activeSessions,
@@ -74,23 +77,24 @@ export function SecurityPanel(props: SecurityPanelProps) {
               </div>
             </div>
           )}
-          {page === "integrations" && (
+          {page === "integrations" && ready && (
             <div className="security-group sources-group">
               <IntegrationCards {...integrations} />
             </div>
           )}
-          {page === "backup" && (
+          {page === "backup" && ready && (
             <div className="security-group backup-group">
               <LazyPanel
                 close={back}
                 fallback={<p role="status">正在加载备份功能…</p>}
                 errorFallback={<p role="alert">备份功能加载失败，请刷新后重试。</p>}
               >
-                <BackupPanel onBusyChange={setBusy} />
+                <BackupPanel onBusyChange={setBusy} requestProof={requestProof} />
               </LazyPanel>
             </div>
           )}
         </div>
+        {prompt && <SensitiveDialog prompt={prompt} account={credentials.data.account} />}
         {page === "account" && (
           <footer className="security-footer">
             <ActionButton onClick={logout} disabled={busy}>

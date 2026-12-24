@@ -183,6 +183,11 @@ export function useMediaFilters(anime: Anime[], navigation: Navigation) {
     activeMediaCounts,
     searchingLibrary,
     controls: {
+      pageSignature: JSON.stringify([
+        activeMedia, activeStatus, activeCollection, includeStandaloneMedia, search, sortMode,
+        activeTags, tagPreferences.hidden, hideDropped, ratingScope, scoreFloor,
+        musicAlbum, musicArtist, musicLyricist, animeSongsOnly, visualSubtype, videoSubtype,
+      ]),
       visibleAnime,
       activeMedia: resultMedia,
       statusCounts,

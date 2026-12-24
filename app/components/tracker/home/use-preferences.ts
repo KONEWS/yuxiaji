@@ -60,7 +60,7 @@ export type CachedTrackerState = {
 export type Preferences = ReturnType<typeof usePreferences>;
 
 export function usePreferences(libraryCache: RefObject<LibraryCache | null>, setToast: Notify) {
-  const { avatarUrl, setAvatarUrl, chooseAvatar, resetAvatar } = useAvatar(setToast);
+  const { avatarUrl, avatarImage, setAvatarUrl, chooseAvatar, resetAvatar } = useAvatar(setToast);
   const layouts = useLocalLayouts();
   const [mediaOrder, setMediaOrder] = useState<MediaTab[]>(defaultMediaOrder);
   const [collections, setCollections] = useState<string[]>([]);
@@ -177,7 +177,7 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
       deviceCategoryLabels,
       visualSubtypeLabels,
       videoSubtypeLabels,
-      avatarImage: avatarUrl.startsWith("/api/avatar") ? avatarUrl : "",
+      avatarImage,
       font,
       softness,
       backgroundVersion,
@@ -223,7 +223,7 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
     deviceCategoryLabels,
     visualSubtypeLabels,
     videoSubtypeLabels,
-    avatarUrl,
+    avatarImage,
     font,
     softness,
     backgroundVersion,
