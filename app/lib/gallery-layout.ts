@@ -1,7 +1,5 @@
 import type { Anime, MediaImage } from "./tracker-types";
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { mediaImageUrl, normalizeMediaImages } from "./tracker-types.ts";
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { COLLECTION_PAGE_SIZE } from "./collection-page.ts";
 
 export type GalleryPhoto = {

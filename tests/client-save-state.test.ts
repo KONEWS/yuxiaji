@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DevicePayload, DeviceWritePayload } from "../app/lib/client-api";
-// @ts-expect-error Node's TypeScript loader requires an explicit extension.
+import type { DevicePayload, DeviceWritePayload } from "../app/lib/client/devices";
 import { changedFields, DeviceDraftWriter, mergePendingChanges, PreferenceWriter, requireMediaTarget } from "../app/lib/client-save-state.ts";
 
 test("a failed initial preference read never writes cached defaults", async () => {

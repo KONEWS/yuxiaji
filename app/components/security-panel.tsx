@@ -3,7 +3,7 @@ import { clearLibraryCache } from "../lib/library-cache";
 
 import { FormEvent, lazy, useCallback, useEffect, useState } from "react";
 import type { SyncField, SyncProvider, SyncSettings } from "../lib/constants";
-import { ClientApiError } from "../lib/client-api";
+import { ClientApiError } from "../lib/client/http";
 import { ActionButton } from "./tracker/ui";
 import { SettingsFrame, type SettingsNavigation, type SettingsPage } from "./tracker/settings-frame";
 import { LazyPanel } from "./tracker/lazy-panel";

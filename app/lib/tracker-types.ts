@@ -1,5 +1,5 @@
 import type { DEVICE_STATUSES, DeviceCategoryId, MediaCategoryId, MediaMetadata, TagPreferences } from "./constants";
-import type { MediaStorageLink } from "./client-api";
+import type { MediaStorageLink } from "./client/media";
 
 export type Status = "watching" | "wish" | "finished" | "library" | "dropped";
 export type MediaType = MediaCategoryId;

@@ -1,4 +1,4 @@
-import { MEDIA_CATEGORIES } from "./constants";
+import { MEDIA_CATEGORIES } from "./constants.ts";
 import type { MediaTab, MediaType } from "./tracker-types";
 
 export const primaryStatusMeta = [["watching", "进行中"], ["wish", "未开始"], ["finished", "已完成"]] as const;

@@ -5,7 +5,7 @@ import { CollectionNumber } from "./common";
 import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
 import type { Anime } from "../../lib/tracker-types";
-import { ClientApiError } from "../../lib/client-api";
+import { ClientApiError } from "../../lib/client/http";
 import { refreshGalleryGroup, type GalleryPhoto } from "../../lib/gallery-layout";
 import { checkGalleryEdit, type GalleryCheck, type GalleryLoader } from "../../lib/gallery-edit";
 import { GalleryImage } from "./gallery-image";

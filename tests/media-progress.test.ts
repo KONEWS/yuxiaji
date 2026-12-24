@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-// @ts-expect-error Node's native TypeScript loader requires an explicit extension.
 import { normalizeEditableProgress } from "../app/lib/media-progress.ts";
 
 test("saving TV details preserves watched episodes and the series length", () => {

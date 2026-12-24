@@ -1,4 +1,4 @@
-import { fetchSubjectDetail, highResCoverUrl, syncBangumi } from "./client-api";
+import { fetchSubjectDetail, highResCoverUrl, syncBangumi } from "./client/catalog";
 import { normalizeMediaMetadata, normalizeSyncSettings, type SyncSettings } from "./constants";
 import type { Anime, BangumiDetail, MediaType } from "./tracker-types";
 

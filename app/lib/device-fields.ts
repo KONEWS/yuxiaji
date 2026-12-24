@@ -1,4 +1,3 @@
-// @ts-expect-error Node loads the source TypeScript directly.
 import { clampCoverOffset, clampCoverPosition, clampCoverZoom } from "./cover-framing.ts";
 
 export const DEVICE_STATUSES = ["active", "backup", "retired"];

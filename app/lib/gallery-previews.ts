@@ -1,9 +1,6 @@
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { acquireGalleryImage, discardBrokenImage, galleryStore, previewPrefetchPaused } from "./gallery-cache.ts";
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { galleryCleared } from "./library-cache.ts";
 import type { GalleryPhoto } from "./gallery-layout";
-// @ts-expect-error Node's native TypeScript tests require the explicit extension.
 import { COLLECTION_PAGE_SIZE } from "./collection-page.ts";
 
 // The mounted wall holds its own images. Keep at most two pages of decoded

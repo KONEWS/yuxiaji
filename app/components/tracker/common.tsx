@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { scoreLabels } from "../../lib/tracker-data";
-import { highResCoverUrl } from "../../lib/client-api";
+import { highResCoverUrl } from "../../lib/client/catalog";
 import type { CalendarEntry, View } from "../../lib/tracker-types";
 import { collectionNumber } from "../../lib/collection-number";
 import { CoverImage } from "./cover-position-editor";

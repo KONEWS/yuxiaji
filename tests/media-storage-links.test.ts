@@ -5,11 +5,8 @@ import {
   normalizeMediaStorageUrl,
   sanitizeMediaStorageLink,
   presentMediaStorageLink,
-// @ts-expect-error Node's native TypeScript loader requires an explicit extension.
 } from "../app/lib/media-storage-links.ts";
-// @ts-expect-error Node's native TypeScript loader requires an explicit extension.
 import { groupStorageLinkRows, normalizeStorageMediaIds, queryStorageLinkBatches } from "../app/lib/media-storage-link-batches.ts";
-// @ts-expect-error Node's native TypeScript loader requires an explicit extension.
 import { GALLERY_IMAGE_QUERY_BATCH_SIZE, groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "../app/lib/gallery-image-batches.ts";
 
 test("normalizes provider, label and absolute web URL", () => {

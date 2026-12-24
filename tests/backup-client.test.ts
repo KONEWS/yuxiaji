@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ArchiveSummary } from "../app/lib/backup-client";
-// @ts-expect-error Node's TypeScript loader requires an explicit extension.
 import { BackupApiError, archiveDownloadLinks, archiveDownloadUrl, backupFailure, completeArchive, completeRestore, inspectBackupZipParts, requestBackup, validateBackupZipEntries } from "../app/lib/backup-client.ts";
 
 const snapshot = { format: "yuexiaji-collection-backup", subjects: [{ title: "导入前的收藏" }] };
