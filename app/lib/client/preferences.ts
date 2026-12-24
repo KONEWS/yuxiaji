@@ -1,5 +1,6 @@
 import type { BackgroundTransform } from "../cover-framing";
 import type { SyncSettings } from "../constants";
+import { validTagAliasSnapshot, type TagAliases, type TagAliasSnapshot } from "../tag-aliases";
 import { readJson } from "./http";
 
 export type TrackerStatePayload = {
@@ -21,23 +22,36 @@ export type TrackerStatePayload = {
   titleMode: string;
 };
 
-export async function loadTrackerState<T>(signal?: AbortSignal) {
+export async function loadTrackerState<T extends object>(signal?: AbortSignal) {
   const response = await fetch("/api/state", {
     signal,
     headers: { accept: "application/json" },
     cache: "no-store",
   });
-  const payload = await readJson<{ state: T | null }>(response);
-  return payload.state;
+  const { state, tagAliasesRevision } = await readJson<{ state: T | null; tagAliasesRevision: string }>(response);
+  const snapshot = state === null ? { tagAliases: null, tagAliasesRevision } : { ...state, tagAliasesRevision };
+  if (!validTagAliasSnapshot(snapshot)) throw new Error("偏好设置版本无效，请刷新后重试。");
+  return snapshot as Partial<T> & TagAliasSnapshot;
 }
 
-export async function saveTrackerState(state: Partial<TrackerStatePayload>) {
+type AliasWrite = { tagAliases: TagAliases; expectedTagAliasesRevision: string; clearTagAliases?: true };
+export async function saveTrackerState(state: Partial<TrackerStatePayload> | AliasWrite, signal?: AbortSignal) {
   const response = await fetch("/api/state", {
     method: "POST",
+    signal,
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(state),
   });
-  return readJson<{ ok: boolean }>(response);
+  return readJson<{ ok: boolean; tagAliasesRevision?: string }>(response);
+}
+
+export async function saveTagAliases(tagAliases: TagAliases, expectedTagAliasesRevision: string, signal: AbortSignal) {
+  const result = await saveTrackerState({
+    tagAliases, expectedTagAliasesRevision, ...(!Object.keys(tagAliases).length ? { clearTagAliases: true } : {}),
+  }, signal);
+  const snapshot = { tagAliases, tagAliasesRevision: result.tagAliasesRevision };
+  if (!result.ok || !validTagAliasSnapshot(snapshot)) throw new Error("服务器未确认标签别名，请刷新核对。");
+  return snapshot;
 }
 
 export async function uploadCustomBackground(file: File) {

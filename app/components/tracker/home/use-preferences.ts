@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import {
   customBackgroundUrl,
   loadTrackerState,
+  saveTagAliases,
   saveTrackerState,
   uploadCustomBackground,
 } from "../../../lib/client/preferences";
@@ -31,6 +32,7 @@ import {
   type BackgroundTransform,
 } from "../../../lib/cover-framing";
 import type { LibraryCache } from "../../../lib/library-cache";
+import type { TagAliases, TagAliasSnapshot } from "../../../lib/tag-aliases";
 import { defaultMediaOrder, normalizeMediaOrder, sanitizeCollectionName } from "../../../lib/tracker-data";
 import { PreferenceWriter } from "../../../lib/client-save-state";
 import type { MediaTab, MediaType } from "../../../lib/tracker-types";
@@ -38,7 +40,7 @@ import type { Notify } from "./use-toast";
 import { useAvatar } from "./use-avatar";
 import { useLocalLayouts } from "./use-local-layouts";
 
-export type CachedTrackerState = {
+export type CachedTrackerState = TagAliasSnapshot & {
   collections?: string[];
   bangumiSyncTypes?: MediaType[];
   syncSettings?: SyncSettings;
@@ -79,6 +81,8 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
   const [preferencesRetry, setPreferencesRetry] = useState(0);
   const [preferencesSaving, setPreferencesSaving] = useState(false);
   const preferenceWriter = useRef(new PreferenceWriter<Record<string, unknown>>());
+  const [cloudAliases, setCloudAliases] = useState<TagAliasSnapshot>();
+  const confirmed = useRef<CachedTrackerState | null>(null);
   const [bangumiSyncTypes, setBangumiSyncTypes] = useState<MediaType[]>([
     "anime",
     "game",
@@ -100,7 +104,11 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
   );
 
   const applyState = useCallback(
-    (saved: CachedTrackerState) => {
+    (snapshot: CachedTrackerState) => {
+      const { tagAliases, tagAliasesRevision, ...settings } = snapshot;
+      setCloudAliases({ tagAliases, tagAliasesRevision });
+      confirmed.current = snapshot;
+      let saved = settings;
       if (!Object.keys(saved).length) {
         // A restored backup may have no user_state row. Discard any preview.
         saved = {
@@ -166,6 +174,20 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
     [setAvatarUrl],
   );
 
+  // Alias writes have their own explicit confirmation and revision. The normal
+  // preference debounce must never upload a cached or device-only alias list.
+  const saveAliases = async (aliases: TagAliases, signal: AbortSignal) => {
+    if (!preferencesReady || !cloudAliases) throw new Error("请等偏好设置读取成功后再保存别名。");
+    const release = protectUnsavedChanges();
+    try {
+      const saved = await saveTagAliases(aliases, cloudAliases.tagAliasesRevision, signal);
+      if (signal.aborted || !confirmed.current) return;
+      confirmed.current = { ...confirmed.current, ...saved };
+      setCloudAliases(saved);
+      void libraryCache.current?.save("preferences", confirmed.current);
+    } finally { release(); }
+  };
+
   useEffect(() => {
     if (!preferencesReady) return;
     const serverState = {
@@ -198,7 +220,10 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
       void preferenceWriter.current
         .save(serverState, saveTrackerState)
         .then((changed) => {
-          if (changed) void libraryCache.current?.save("preferences", serverState);
+          if (changed && confirmed.current) {
+            confirmed.current = { ...confirmed.current, ...serverState };
+            void libraryCache.current?.save("preferences", confirmed.current);
+          }
           setPreferencesError("");
         })
         .catch((error) => {
@@ -277,7 +302,7 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
     }
     try {
       const saved = await loadTrackerState<CachedTrackerState>();
-      applyState(saved ?? {});
+      applyState(saved);
       setPreferencesError("");
       setPreferencesReady(true);
     } catch (error) {
@@ -287,6 +312,8 @@ export function usePreferences(libraryCache: RefObject<LibraryCache | null>, set
 
   return {
     applyState,
+    cloudAliases,
+    saveAliases: preferencesReady && cloudAliases ? saveAliases : undefined,
     preferencesReady,
     setPreferencesReady,
     preferencesError,

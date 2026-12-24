@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  defaultTagPreferences,
   isCollectionMediaType,
   normalizeMediaType,
   normalizeTagPreferences,
@@ -8,6 +7,7 @@ import {
   type TagPreferences,
 } from "../../../lib/constants";
 import { queueClientCache } from "../../../lib/client-cache";
+import { parseTagAliases } from "../../../lib/tag-aliases";
 import {
   countTags,
   libraryControls,
@@ -21,6 +21,7 @@ import {
 import { collectionResults } from "../../../lib/collection-number";
 import type { Anime, MediaType } from "../../../lib/tracker-types";
 import type { Navigation } from "./use-library-navigation";
+import type { Preferences } from "./use-preferences";
 
 const TAG_PREFERENCES_KEY = "yuexiaji:tag-preferences:v1";
 
@@ -34,7 +35,7 @@ function readClientCache<T>(key: string): T | null {
   }
 }
 
-export function useMediaFilters(anime: Anime[], navigation: Navigation) {
+export function useMediaFilters(anime: Anime[], navigation: Navigation, preferences: Preferences) {
   const { activeMedia, activeStatus, activeCollection, includeStandaloneMedia, selectedSort, search } = navigation;
   const [minimumScore, setScoreFloor] = useState(0);
   const { sortMode, scoreFloor, sortOptions } = libraryControls(activeMedia, selectedSort, minimumScore);
@@ -47,12 +48,24 @@ export function useMediaFilters(anime: Anime[], navigation: Navigation) {
   const [visualSubtype, setVisualSubtype] = useState("all");
   const [videoSubtype, setVideoSubtype] = useState("all");
   const [hideDropped, setHideDropped] = useState(false);
-  const [tagPreferences, setTagPreferences] = useState<TagPreferences>(() =>
-    normalizeTagPreferences(readClientCache<unknown>(TAG_PREFERENCES_KEY) || defaultTagPreferences()),
-  );
+  const [local] = useState(() => {
+    const cached = readClientCache<{ aliases?: unknown }>(TAG_PREFERENCES_KEY);
+    const aliases = cached?.aliases ?? {};
+    return { initial: normalizeTagPreferences(cached), aliases, invalid: !parseTagAliases(aliases) };
+  });
+  const [localTags, setTagPreferences] = useState<TagPreferences>(local.initial);
   useEffect(() => {
-    queueClientCache(TAG_PREFERENCES_KEY, tagPreferences);
-  }, [tagPreferences]);
+    // Preserve the original local-only list, even if it is too large to
+    // migrate. Never mirror a confirmed account's aliases to unscoped storage.
+    if (localTags !== local.initial) queueClientCache(TAG_PREFERENCES_KEY, { ...localTags, aliases: local.aliases });
+  }, [localTags, local]);
+  const cloud = preferences.cloudAliases?.tagAliases;
+  // V1 storage was not scoped to a session. Only a confirmed "never saved"
+  // may opt this browser into the old display names, never a failed read.
+  const useLocalAliases = preferences.preferencesReady && cloud === null;
+  const tagPreferences = useMemo(() => useLocalAliases ? localTags : { ...localTags, aliases: cloud ?? {} },
+    [localTags, cloud, useLocalAliases]);
+  const invalidLocal = useLocalAliases && local.invalid;
   const scopedAnime = useMemo(
     () => mediaInScope(anime, activeMedia, includeStandaloneMedia, activeStatus, activeCollection),
     [anime, activeMedia, includeStandaloneMedia, activeStatus, activeCollection],
@@ -200,6 +213,12 @@ export function useMediaFilters(anime: Anime[], navigation: Navigation) {
       setActiveTags,
       tagCounts,
       setTagPreferences,
+      aliasControls: {
+        values: tagPreferences.aliases,
+        localOnly: useLocalAliases && Object.keys(localTags.aliases).length > 0,
+        invalidLocal,
+        save: invalidLocal ? undefined : preferences.saveAliases,
+      },
       hideDropped,
       setHideDropped,
       sortOptions,

@@ -7,7 +7,7 @@ const requiredColumns = {
   agent_operations: ["deletion_snapshot", "redact_after"],
   admin_account: ["last_totp_step"],
   library_versions: ["id", "media", "devices", "preferences", "airing"],
-  user_state: ["background_transform_json"],
+  user_state: ["background_transform_json", "tag_aliases_json"],
   user_devices: ["cover_offset_x", "cover_offset_y"],
   mcp_oauth_clients: ["client_id", "client_name", "redirect_uris_json", "created_at"],
   mcp_oauth_grants: ["id", "user_key", "client_id", "resource", "scopes_json", "created_at", "last_used_at", "revoked_at"],
@@ -19,6 +19,7 @@ const definitions = {
   "agent_operations.deletion_snapshot": "TEXT",
   "agent_operations.redact_after": "INTEGER",
   "admin_account.last_totp_step": "INTEGER",
+  "user_state.tag_aliases_json": "TEXT",
 };
 
 function checkColumns(tables, results) {
@@ -51,10 +52,10 @@ export async function verifyProductionSchema(read = remoteSchema) {
   checkColumns(tables, results);
   assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "updated_at"]);
   const [ledger, triggers] = await read(
-    "SELECT name FROM d1_migrations WHERE name LIKE '0031%' OR name LIKE '0032%'; " +
+    "SELECT name FROM d1_migrations WHERE name LIKE '0031%' OR name LIKE '0032%' OR name LIKE '0033%'; " +
     "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%';",
   );
-  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql"]) {
+  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql"]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
   for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
@@ -66,5 +67,5 @@ export async function verifyProductionSchema(read = remoteSchema) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await verifyProductionSchema();
-  console.log("Verified D1 recovery, operation retention, TOTP, OAuth, background, cover, cache columns, index and triggers before deployment.");
+  console.log("Verified D1 recovery, operation retention, TOTP, OAuth, tag aliases, background, cover, cache columns, index and triggers before deployment.");
 }

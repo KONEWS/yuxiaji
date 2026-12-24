@@ -371,7 +371,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031/0032 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0033 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -381,9 +381,10 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031/0032 
   const files = readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort();
   const retention = "0031_operation_retention.sql";
   const security = "0032_totp_step.sql";
+  const aliases = "0033_tag_aliases.sql";
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
-    if (name !== retention && name !== security) db.exec(migration(name));
+    if (![retention, security, aliases].includes(name)) db.exec(migration(name));
   }
   const read = sql => remoteSchema(sql, async () => ({
     stdout: JSON.stringify(sql.split(";").map(q => q.trim()).filter(Boolean)
@@ -414,9 +415,14 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031/0032 
   await blocked(/last_totp_step/);
   db.exec("ROLLBACK TO invalid; RELEASE invalid");
   db.exec(migration(security));
+  await blocked(/tag_aliases_json/);
+  db.exec("SAVEPOINT invalid; ALTER TABLE user_state ADD tag_aliases_json TEXT NOT NULL DEFAULT '[]'");
+  await blocked(/tag_aliases_json/);
+  db.exec("ROLLBACK TO invalid; RELEASE invalid");
+  db.exec(migration(aliases));
   await simulate();
   assert.deepEqual(trace, steps);
-  for (const file of [retention, security]) {
+  for (const file of [retention, security, aliases]) {
     db.prepare("DELETE FROM d1_migrations WHERE name=?").run(file);
     await blocked(/migration not recorded/);
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(file);

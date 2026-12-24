@@ -1,0 +1,1 @@
+ALTER TABLE `user_state` ADD `tag_aliases_json` text;

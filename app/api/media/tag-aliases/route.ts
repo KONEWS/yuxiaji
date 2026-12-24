@@ -4,6 +4,7 @@ import { userSubjects } from "../../../../db/schema";
 import { guardBrowserApi } from "../../../lib/admin-auth";
 import { getCurrentUser } from "../../../lib/current-user";
 import { mergeTags } from "../../../lib/media-tags";
+import { MAX_TAG_ALIASES, validAliasName } from "../../../lib/tag-aliases";
 
 const headers = { "cache-control": "no-store" };
 
@@ -11,16 +12,12 @@ function reply(body: unknown, status = 200) {
   return Response.json(body, { status, headers });
 }
 
-function tag(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 80 && value === value.trim();
-}
-
 export async function POST(request: Request) {
   const denied = await guardBrowserApi(request);
   if (denied) return denied;
   const body = await request.json().catch(() => null);
-  if (!body || !Array.isArray(body.rawTags) || !body.rawTags.length || body.rawTags.length > 300
-    || !body.rawTags.every(tag) || !tag(body.label)
+  if (!body || !Array.isArray(body.rawTags) || !body.rawTags.length || body.rawTags.length > MAX_TAG_ALIASES
+    || !body.rawTags.every(validAliasName) || !validAliasName(body.label)
     || (body.revision !== undefined && (typeof body.revision !== "string" || !/^[a-f0-9]{64}$/.test(body.revision)))) {
     return reply({ error: "请选择有效的来源标签和目标名称" }, 400);
   }

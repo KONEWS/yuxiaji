@@ -17,6 +17,13 @@ let queue: CacheWriteQueue | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let idle: number | undefined;
 
+// Sign-out must also cancel pending device-only tag preferences. Otherwise
+// pagehide could write the previous session's local values after cleanup.
+export function discardClientCache() {
+  queue = undefined;
+  flushClientCache();
+}
+
 export function flushClientCache() {
   if (timer !== undefined) clearTimeout(timer);
   if (idle !== undefined) window.cancelIdleCallback(idle);

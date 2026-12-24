@@ -101,19 +101,19 @@ export function normalizeTagPreferences(value?: unknown): TagPreferences {
   const tags = (candidate: unknown) => Array.isArray(candidate)
     ? Array.from(new Set(candidate.map((item) => String(item).trim().slice(0, 80)).filter(Boolean))).slice(0, 300)
     : [];
-  const aliases: Record<string, string> = {};
+  const aliases = new Map<string, string>();
   if (source.aliases && typeof source.aliases === "object" && !Array.isArray(source.aliases)) {
     Object.entries(source.aliases as Record<string, unknown>).slice(0, 300).forEach(([key, label]) => {
       const raw = key.trim().slice(0, 80);
       const display = typeof label === "string" ? label.trim().slice(0, 80) : "";
-      if (raw && display && raw !== display) aliases[raw] = display;
+      if (raw && display && raw !== display) aliases.set(raw, display);
     });
   }
-  return { pinned: tags(source.pinned), hidden: tags(source.hidden), aliases };
+  return { pinned: tags(source.pinned), hidden: tags(source.hidden), aliases: Object.fromEntries(aliases) };
 }
 
 export function tagDisplayName(tag: string, preferences?: TagPreferences) {
-  return preferences?.aliases[tag] || tag;
+  return preferences && Object.hasOwn(preferences.aliases, tag) ? preferences.aliases[tag] : tag;
 }
 
 export function defaultSyncSettings(): SyncSettings {

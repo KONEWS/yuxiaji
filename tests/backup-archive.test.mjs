@@ -508,6 +508,8 @@ test("401 unique images download as two complete-manifest ZIP parts with bounded
 });
 
 test("OpenList backup access is scoped and resumable, and its confirmed ZIP restores in isolation", async () => {
+  const aliases = JSON.stringify([["百合", "分类"], ["__proto__", "特殊标签"], ["token", "/api/media-assets?v=978654"]]);
+  await sql([{ sql: "UPDATE user_state SET tag_aliases_json=? WHERE user_key=?", params: [aliases, owner] }]);
   const path = "/api/backup/openlist";
   const token = "fixture-backup-token-not-for-real-deployments";
   const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
@@ -562,6 +564,7 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   assert.equal(uploaded.size, job.size);
   const entries = await inspectBackupZip(uploaded);
   const manifest = JSON.parse(await (await readBackupZipEntry(uploaded, entries[0])).text());
+  assert.equal(manifest.data.tables.user_state[0].tag_aliases_json, aliases);
   const hashes = new Set(manifest.assets.map(a => a.sha256));
   assert.ok(hashes.size > 0);
   assert.equal(entries.length, hashes.size + 1);
@@ -593,6 +596,50 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   const drill = await runBackupRestoreDrill([uploaded]);
   assert.deepEqual(drill.counts, manifest.data.counts);
   assert.equal(drill.verifiedImageReferences, manifest.assets.reduce((count, asset) => count + asset.urls.length, 0));
+});
+
+test("ZIP validates and restores aliases verbatim, including labels that resemble a migrated image URL", async () => {
+  const aliases = JSON.stringify([["百合", sources[0].url], ["constructor", "构造"], ["token", "/api/avatar?v=298764"]]);
+  await sql([{ sql: "UPDATE user_state SET tag_aliases_json=? WHERE user_key=?", params: [aliases, owner] }]);
+  const { id } = await createComplete();
+  const { manifest } = await download(id);
+  assert.equal(manifest.data.tables.user_state[0].tag_aliases_json, aliases);
+  const tampered = structuredClone(manifest);
+  tampered.data.tables.user_state[0].tag_aliases_json = "[]";
+  const invalid = await api("/api/backup/archive", { action: "upload-start", manifest: tampered });
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.body.error, /校验失败/);
+  await sql(["UPDATE user_state SET tag_aliases_json='[]'"]);
+  await restore(id);
+  const { tables } = (await data()).data;
+  assert.equal(tables.user_state[0].tag_aliases_json, aliases);
+  assert.notEqual(tables.user_subject_images[0].thumbnail, sources[0].url);
+  assert.deepEqual(tables.media_storage_links, manifest.data.tables.media_storage_links);
+  assert.equal(tables.user_subjects[0].tags, '["百合"]');
+});
+
+test("ZIP with no settings row preserves existing aliases and replays the actual applied count", async () => {
+  await sql(["DELETE FROM user_state"]);
+  const { id } = await createComplete();
+  const aliases = JSON.stringify([["百合", "旧包保留"]]);
+  await sql([{ sql: "INSERT INTO user_state(user_key, anime_json, tag_aliases_json, font, updated_at) VALUES (?, '[]', ?, 'round', 1)", params: [owner, aliases] }]);
+  const result = await restore(id);
+  const { tables, counts } = (await data()).data;
+  assert.equal(tables.user_state[0].tag_aliases_json, aliases);
+  assert.equal(tables.user_state[0].font, "modern");
+  assert.equal(counts.settings, 1);
+  assert.deepEqual(result.restored, counts);
+  const replay = await api("/api/backup/archive", result.parameters);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.restored, counts);
+  const progressKey = backupPrefix + "restores/" + result.preRestoreBackupId + ".json";
+  const receipt = await (await request("/__test/object?key=" + encodeURIComponent(progressKey))).json();
+  receipt.status = "committing";
+  delete receipt.restored;
+  await putObject(progressKey, JSON.stringify(receipt), "application/json");
+  const recovered = await api("/api/backup/archive", result.parameters);
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.deepEqual(recovered.body.restored, counts);
 });
 
 test("uploading the original cover after ZIP import skips the write even without historical receipts", async () => {
@@ -707,6 +754,9 @@ test("v1 import rejects missing or unrecognized local images before writing and 
   const { manifest } = await download((await createComplete()).id);
   delete manifest.data.sequences;
   delete manifest.data.tables.user_state[0].background_transform_json;
+  delete manifest.data.tables.user_state[0].tag_aliases_json;
+  const existingAliases = JSON.stringify([["百合", "旧包保留"]]);
+  await sql([{ sql: "UPDATE user_state SET tag_aliases_json=? WHERE user_key=?", params: [existingAliases, owner] }]);
   manifest.data.tables.user_subjects[0].note = "/api/some-ordinary-note";
   manifest.data.tables.user_subjects[0].metadata = '{"backdropImage":null}';
   manifest.dataSha256 = await siteBackupFingerprint(manifest.data);
@@ -748,6 +798,7 @@ test("v1 import rejects missing or unrecognized local images before writing and 
   ]);
   await restore(id);
   assert.equal(JSON.parse((await data()).data.tables.user_subjects[0].metadata).backdropImage, null);
+  assert.equal((await data()).data.tables.user_state[0].tag_aliases_json, existingAliases);
   const [inserted] = await sql([{ sql: "INSERT INTO user_subjects(user_key,type,title,updated_at) VALUES(?,'anime','新条目',1) RETURNING id", params: [owner] }]);
   assert.equal(inserted.results[0].id, 21);
 });

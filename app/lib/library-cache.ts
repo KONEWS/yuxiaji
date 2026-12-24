@@ -1,3 +1,6 @@
+import { validTagAliasSnapshot } from "./tag-aliases.ts";
+import { discardClientCache } from "./client-cache.ts";
+
 const sections = ["media", "devices", "preferences", "airing"] as const;
 type Section = typeof sections[number];
 type Versions = Record<Section | "scope", string>;
@@ -120,6 +123,7 @@ export function removeLegacyCache() {
 export function clearLibraryCache() {
   imageScope = undefined;
   generation++;
+  discardClientCache();
   removeLegacyCache();
   try {
     localStorage.removeItem("yuexiaji:avatar");
@@ -130,7 +134,7 @@ export function clearLibraryCache() {
 }
 
 export function watchLogout(stop: () => void) {
-  const exit = () => { imageScope = undefined; stop(); window.location.replace("/login"); };
+  const exit = () => { imageScope = undefined; discardClientCache(); stop(); window.location.replace("/login"); };
   const storage = (event: StorageEvent) => {
     if (event.key === logoutKey) exit();
     if (event.key === clearedKey) {
@@ -261,7 +265,7 @@ export class LibraryCache {
       if (!snapshot || !this.scope || snapshot.scope !== this.scope || this.generation !== generation) return false;
       try {
         if (key === "preferences") {
-          if (!snapshot.data || typeof snapshot.data !== "object" || Array.isArray(snapshot.data)) return false;
+          if (!validTagAliasSnapshot(snapshot.data)) return false;
         } else if (!Array.isArray(snapshot.data) || !snapshot.data.every(row =>
           Number.isSafeInteger(row?.id) && (key === "devices" ? typeof row.name === "string" :
             typeof row.title === "string" && (key !== "media" || (row.revision && Array.isArray(row.tags) && Array.isArray(row.images))))

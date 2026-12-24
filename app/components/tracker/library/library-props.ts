@@ -1,5 +1,6 @@
 import type { BatchAccess } from "../../../lib/organize-media";
 import type { TagPreferences, SubtypeLabels, SubtypeMedia } from "../../../lib/constants";
+import type { TagAliases } from "../../../lib/tag-aliases";
 import type {
   AiringSchedule,
   Anime,
@@ -56,6 +57,12 @@ export type MediaLibraryProps = {
   setActiveTags: React.Dispatch<React.SetStateAction<string[]>>;
   tagCounts: TagEntry[];
   setTagPreferences: React.Dispatch<React.SetStateAction<TagPreferences>>;
+  aliasControls: {
+    values: TagAliases;
+    localOnly: boolean;
+    invalidLocal: boolean;
+    save?: (aliases: TagAliases, signal: AbortSignal) => Promise<void>;
+  };
   hideDropped: boolean;
   setHideDropped: (value: boolean) => void;
   sortOptions: { value: SortMode; label: string }[];
