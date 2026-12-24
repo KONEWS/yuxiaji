@@ -1,6 +1,7 @@
 "use client";
 
 import { type ComponentProps, type ComponentType, useLayoutEffect, useRef, useState } from "react";
+import { CollectionNumber } from "./common";
 import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
 import type { Anime } from "../../lib/tracker-types";
@@ -187,7 +188,7 @@ export function GalleryViewer({ Drawer = DetailDrawer, photos: initialPhotos, in
     <header className="viewer-bar">
       <div className="viewer-title" aria-live="polite">
         <strong>{details ? "画廊" : title}</strong>
-        <small>{!details && item.author && `${item.author} · `}{index + 1} / {photos.length}</small>
+        <small><CollectionNumber id={item.id} /> · {index + 1} / {photos.length}{!details && item.author && ` · ${item.author}`}</small>
       </div>
       <button type="button" aria-label="切换两倍放大" aria-pressed={zoomed} disabled={broken || !!editing} onClick={() => setZoomed(!zoomed)}>{zoomed ? "还原" : "2×"}</button>
       <button type="button" disabled={!!editing} aria-expanded={details} onClick={() => setDetails(!details)}>详情</button>

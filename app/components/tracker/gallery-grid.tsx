@@ -2,8 +2,10 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { galleryPageStarts, gallerySizes, type GalleryPhoto } from "../../lib/gallery-layout";
+import { collectionNumber } from "../../lib/collection-number";
 import { canPrefetchGallery, prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
+import { CollectionNumber } from "./common";
 import { CollectionPager, useCollectionPage } from "./collection-pager";
 import { GalleryImage } from "./gallery-image";
 import { GalleryViewer, type GalleryEditor } from "./gallery-viewer";
@@ -26,14 +28,17 @@ function WallPicture({ photo, label, selected, initialAttempt, onClick }: {
   const { src, title, count, position } = photo;
   const retry = attempt >= 2 && selected === undefined;
   return <button type="button" className="gallery-picture"
-    aria-label={selected !== undefined ? `选择整件作品 ${label}` : retry ? `重新加载 ${label}` : src ? `查看 ${label}` : `编辑 ${title}`}
+    aria-label={selected !== undefined ? `选择整件作品 ${label}` : retry ? `重新加载 ${label}` : src ? `查看 ${label}` : `编辑 ${label}`}
     aria-pressed={selected} onClick={retry ? () => setAttempt(0) : onClick}>
     {!src ? <span className="gallery-missing">{title} · 添加图片</span> :
       attempt >= 2 ? <span className="gallery-missing">{retry ? "加载失败，点此重试" : "图片加载失败"}</span> :
       <GalleryImage key={attempt} src={attempt ? src : previewUrl(src)} alt={title}
         decoding="async" referrerPolicy="no-referrer" onError={() => setAttempt(attempt + 1)} />}
-    {count > 1 && <span className="gallery-count">{position + 1} / {count}</span>}
-    {selected !== undefined && <span className="gallery-check">{selected ? "✓" : ""}</span>}
+    <span className="gallery-markers" aria-hidden="true">
+      {selected !== undefined && <span className="gallery-check">{selected ? "✓" : ""}</span>}
+      <CollectionNumber id={photo.item.id} onCover />
+      {count > 1 && <span className="gallery-count">{position + 1} / {count}</span>}
+    </span>
   </button>;
 }
 
@@ -113,13 +118,13 @@ export function GalleryGrid({ editor, entries, photos, labels, onDetails, select
       {!layout && items.length > 0 && <p role="status">正在准备图片…</p>}
       {layout && items.map((photo, index) => {
         const { item, title, count, position, src } = photo;
-        const selected = selectedIds.has(item.id);
+        const selected = selectionMode && selectedIds.has(item.id);
         const open = (details: boolean) => {
           if (!src) onDetails(item.id);
           // Freeze the component choice so a late preload cannot replace an open draft.
           else setViewer({ photos, index: photo.viewerIndex, details, drawer: drawer.current });
         };
-        const label = count > 1 ? `${title} 第 ${position + 1} 张` : title;
+        const label = `${title} ${collectionNumber(item.id)}${count > 1 ? ` 第 ${position + 1} 张` : ""}`;
         return <article className={`gallery-tile${selected ? " is-selected" : ""}`} key={photo.id} style={sizes[index]}>
           <WallPicture key={src} photo={photo} label={label} initialAttempt={layout[index].attempt} selected={selectionMode ? selected : undefined}
             onClick={() => selectionMode ? onSelect(item.id) : open(false)} />

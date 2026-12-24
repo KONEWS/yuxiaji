@@ -8,7 +8,7 @@ import { uploadDeviceAsset } from "../../lib/client-api";
 import { DEVICE_STATUSES, type DeviceCategoryDefinition, type DeviceCategoryId, type DeviceCategoryLabels, type DeviceSubCategoryMap } from "../../lib/constants";
 import type { Device, DeviceForm } from "../../lib/tracker-types";
 import { defaultCoverFraming } from "../../lib/cover-framing";
-import { CoverPositionEditor, RoundedSelect } from "./common";
+import { CollectionNumber, CoverPositionEditor, RoundedSelect } from "./common";
 
 function DeviceModal({ form, setForm, device, categories, subCategories, close, submit }: { form: DeviceForm; setForm: Dispatch<SetStateAction<DeviceForm | null>>; device: Device | null; categories: DeviceCategoryDefinition[]; subCategories: DeviceSubCategoryMap; close: () => void; submit: () => Promise<void> }) {
   const receiptInput = useRef<HTMLInputElement>(null);
@@ -47,7 +47,7 @@ function DeviceModal({ form, setForm, device, categories, subCategories, close, 
     }
   };
   return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}><fieldset ref={dialogRef} tabIndex={-1} disabled={busy} className="modal-card device-modal editor-dialog" role="dialog" aria-modal="true" aria-labelledby="device-title" aria-busy={busy}>
-    <DialogHeading eyebrow="藏品库" title={device ? "编辑设备" : "添加设备"} id="device-title" onClose={requestClose} disabled={busy} closeLabel="关闭" />
+    <DialogHeading eyebrow={device ? <>藏品库 · <CollectionNumber id={device.id} view="devices" /></> : "藏品库"} title={device ? "编辑设备" : "添加设备"} id="device-title" onClose={requestClose} disabled={busy} closeLabel="关闭" />
     <div className="form-grid">
       <label className="wide">设备名称<input autoFocus value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="例如：雷鸟 GT Max" /></label>
       <label>大类<RoundedSelect value={form.category} onChange={(category) => setForm({ ...form, category, subCategory: subCategories[category]?.includes(form.subCategory) ? form.subCategory : "" })} options={categories.map((item) => ({ value: item.id, label: item.label }))} ariaLabel="设备大类" /></label>
