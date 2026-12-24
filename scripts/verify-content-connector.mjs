@@ -1,41 +1,10 @@
 import assert from "node:assert/strict";
-import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
+import { verifyOAuthSchema } from "./verify-production-schema.mjs";
 
-// Run after deployment using the same scoped Cloudflare credentials. This
-// checks schema and public protocol boundaries without granting OAuth access
-// or reading/writing the owner's collection.
+await verifyOAuthSchema();
+
+// Post-deployment protocol checks do not grant OAuth access or read owner data.
 const base = new URL(process.env.YUEXIAJI_BASE_URL || "https://yuexia.luo66ccff.cc.cd").origin;
-const requiredColumns = {
-  admin_account: ["last_totp_step"],
-  agent_operations: ["deletion_snapshot", "redact_after"],
-  library_versions: ["id", "media", "devices", "preferences", "airing"],
-  user_state: ["background_transform_json"],
-  user_devices: ["cover_offset_x", "cover_offset_y"],
-  mcp_oauth_clients: ["client_id", "client_name", "redirect_uris_json", "created_at"],
-  mcp_oauth_grants: ["id", "user_key", "client_id", "resource", "scopes_json", "created_at", "last_used_at", "revoked_at"],
-  mcp_oauth_codes: ["code_hash", "grant_id", "client_id", "redirect_uri", "resource", "code_challenge", "scopes_json", "expires_at", "consumed_at"],
-  mcp_oauth_tokens: ["token_hash", "grant_id", "client_id", "resource", "token_type", "scopes_json", "created_at", "expires_at", "used_at"],
-};
-await verifyOperationHistory();
-const tables = Object.keys(requiredColumns);
-const sql = tables.map(table => "PRAGMA table_info('" + table + "');").join(" ");
-const results = await remoteSchema(sql + " PRAGMA index_info('user_subjects_user_updated_idx');");
-assert.equal(results.length, tables.length + 1);
-for (const [index, table] of tables.entries()) {
-  const actual = new Set(results[index].map(row => row.name));
-  for (const column of requiredColumns[table]) assert.ok(actual.has(column), table + "." + column + " missing in production");
-}
-assert.deepEqual(results.at(-1).map(row => row.name), ["user_key", "updated_at"]);
-console.log("Verified production user_state.background_transform_json and user_subjects_user_updated_idx(user_key, updated_at)");
-console.log("Verified production device cover offsets, all four OAuth tables and Agent operation recovery fields");
-
-const [triggers] = await remoteSchema("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%';");
-for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
-  for (const op of ["insert", "update", "delete"]) {
-    assert.ok(triggers.some(row => row.name === "library_version_" + table + "_" + op), table + " missing " + op + " cache trigger");
-  }
-}
-console.log("Verified library_versions columns and all 18 cache triggers");
 
 async function verify(path, init, check) {
   let failure;

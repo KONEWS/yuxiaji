@@ -20,9 +20,10 @@ GitHub Actions 需要独立的 Cloudflare 部署 Token 和 Account ID；本地 W
 
 建议在功能分支修改，通过 Pull Request 审阅后合并到 `master`。在具备仓库写入权限的 ChatGPT/Codex 环境中，后续 Agent 可按照同样的流程提交修改。
 
-- 每次分支推送、Pull Request 和手动运行都会执行 `npm ci`、`npm run check`、`npm test`。`npm test` 已包含构建和全部回归测试，采用 Node.js `22.22.2` 与锁文件。
+- 向 `master` 推送、Pull Request 和手动运行都会执行 `npm ci`、`npm run check`、`npm test`。`npm test` 已包含构建和常规回归测试，本地两种视口的浏览器回归另运行 `npm run test:browser`，采用 Node.js `22.22.2` 与锁文件。
 - Wrangler `4.176.0` 和 Miniflare 5 要求 Node.js `>=22.19.0`。独立部署任务使用根 `wrangler.jsonc` 发布分块模块。Vite 插件只负责构建，会提示忽略 Wrangler 的 `rules`、`no_bundle`，部署任务仍需这两项。
-- `master` 推送（包括合并 Pull Request）通过检查后自动部署生产。其他分支的手动运行只执行检查；生产手动运行必须选择 `master`。
+- `master` 推送（包括合并 Pull Request）通过检查后进入生产流程。验证任务用 `deployments: read` 按时间倒序查询 GitHub 的 [production 部署记录](https://docs.github.com/en/graphql/reference/deployments)。仅当最新记录明确属于 `master`、状态成功、提交是当前提交的祖先，且两次提交之间只有根目录 Markdown 或 `docs/` 内容变化时才跳过发布。前一笔代码尚未发布时，后续文档提交仍会带上全部代码差异。
+- 历史查询失败、记录缺失或有歧义、最新部署未成功或提交无法核实时，保留全部生产检查和审批。手动运行在 `master` 上始终进入生产流程，其他分支只执行检查。手动回滚、外部发布或环境记录失真后须核对实际 Worker 版本，按授权手动运行最新 `master` 流程。
 - 部署 job 下载同一次运行已测试的 `dist/client`、`dist/server` 和 `dist/verified-release.json`，包含构建所需隐藏文件，随后调用 `npm run deploy:built`。Cloudflare 凭据仅提供给凭据检查与部署步骤，Pull Request 检查不接收部署 Token。
 - 正在执行的生产流程不会被后续推送取消。GitHub 保留最新的待运行流程；开始部署前会再核对 `master`，旧提交的重跑会停止，避免覆盖更新版本。
 - 如果仓库配置了 Cloudflare Workers Builds 或其他部署服务，请只启用一个生产自动部署入口，避免同一个提交重复部署或漏掉数据库迁移。
@@ -44,6 +45,7 @@ GitHub 工作流位于 [`.github/workflows/cloudflare.yml`](../.github/workflows
 ```bash
 npx wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc
 npx wrangler d1 execute yuexiaji-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;" --config wrangler.jsonc
+npm run verify:production-schema
 npx wrangler deploy --config wrangler.jsonc
 npm run verify:content-connector
 ```
@@ -52,7 +54,9 @@ GitHub CI 无交互运行迁移，Wrangler 会跳过确认并捕获备份；失�
 
 Schema 变更必须提交经过审阅的 `drizzle/*.sql` 和对应元数据。尽量采用与当前线上版本兼容的迁移；迁移已成功而 Worker 部署失败时，数据库仍保留新 Schema。涉及删表、删列或改变已有数据含义的迁移，先按项目要求安排备份与验证，再合并生产分支。表名查询用于核对数据库对象，新增/更改列还需要检查实际字段与生产 API 回读。
 
-发布后，`verify:content-connector` 核对匿名版本请求返回 401，通过远端只读 SQL 验证缓存版本表字段、18 个版本触发器、操作恢复字段、背景构图列、收藏排序索引的列顺序和四个 OAuth 表的实际列。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `uploadModes: ["prepared-v1"]`。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。
+迁移及表名核对之后、切换 Worker 之前，`verify:production-schema` 通过只读 SQL 验证 0026 操作恢复列、0031 删除快照及到期列、0032 TOTP 时间步列及对应迁移记录。0031 和 0032 的列须符合迁移声明的类型、可空性和默认值。还会核对缓存版本表、18 个触发器、背景构图列、封面偏移量、收藏排序索引列顺序及四个 OAuth 表。任一不符即停止切换。
+
+发布后，`verify:content-connector` 再次确认四个 OAuth 表的实际列，核对匿名版本请求返回 401。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `uploadModes: ["prepared-v1"]`。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。
 
 GitHub 保存源码、迁移、测试和配置。生产 D1 数据、R2 图片、管理员信息与密钥保存在原有 Cloudflare 资源中；更换账户或新建环境时，需要另行迁移数据并配置资源绑定和密钥。
 

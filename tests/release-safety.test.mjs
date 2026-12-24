@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -200,4 +200,146 @@ test("offline inventory follows real object versions, includes derivatives and w
   db.exec("INSERT INTO user_subject_images VALUES('fixture', '/api/media-assets?v=0000000000000000')");
   assert.deepEqual(run(), { references: 3, restored: 2, invalid: 1, objects: 4, candidates: null, missing: 0 });
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM user_subject_images").get().n, 3);
+});
+
+test("the documentation gate compares the last successful production tree even when master advanced twice", async t => {
+  const { needsProduction } = await import("../scripts/production-changes.mjs");
+  const { directory, put } = sandbox(t);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgSign=false", "-c", "core.hooksPath=disabled-hooks", ...args],
+    { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  function commit(path, text) {
+    put(path, text);
+    git("add", "--", path);
+    git("commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD");
+  }
+  const deployed = commit("app/page.tsx", "v1");
+  const pending = commit("app/page.tsx", "v2");
+  const docs = commit("docs/guide.md", "guide");
+  const head = commit("README.md", "intro");
+  const success = {
+    latestEnvironment: "production", ref: { prefix: "refs/heads/", name: "master" },
+    state: "ACTIVE", latestStatus: { state: "SUCCESS" }, createdAt: "2026-01-01T12:00:00Z", commitOid: pending,
+  };
+  const push = { event: "push", repository: "fixture/demo", head };
+  const run = (history, input = push) => needsProduction(input, () => history, directory);
+  assert.equal(run([{ ...success, commitOid: deployed }]), true, "A was never deployed, so B must deploy");
+  assert.equal(run([success]), false, "only documentation since a successful A");
+  assert.equal(run([{ ...success, commitOid: docs }]), false);
+  assert.equal(run([success], { ...push, event: "workflow_dispatch" }), true);
+  assert.equal(run([success], { ...push, head: deployed }), true, "not an ancestor");
+  assert.equal(run([success], { ...push, head: commit("worker/index.ts", "new") }), true);
+  for (const bad of [
+    [], null, [null], [success, success], [{ ...success, latestEnvironment: "staging" }],
+    [{ ...success, ref: { name: "master", prefix: "refs/tags/" } }],
+    [{ ...success, state: "FAILURE" }, success], [{ ...success, latestStatus: { state: "IN_PROGRESS" } }],
+    [{ ...success, latestStatus: null }], [{ ...success, commitOid: "a".repeat(40) }],
+    [{ ...success, commitOid: "not-a-sha" }], [{ ...success, createdAt: null }],
+  ]) assert.equal(run(bad), true);
+  assert.equal(needsProduction(push, () => { throw new Error("offline"); }, directory), true);
+});
+
+test("release workflow limits production history reads to the master decision and preserves the final head check", () => {
+  const workflow = readFileSync(".github/workflows/cloudflare.yml", "utf8");
+  assert.doesNotMatch(workflow, /github\.event\.before/);
+  assert.match(workflow, /deployments: read/);
+  assert.match(workflow, /id: changes\s+if: github\.ref == 'refs\/heads\/master' && github\.event_name != 'pull_request'[\s\S]*?run: node scripts\/production-changes\.mjs/);
+  assert.match(workflow, /git\/ref\/heads\/master/);
+  assert.match(workflow, /if: needs\.verify\.outputs\.deploy == 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/master'/);
+});
+
+test("deployment verifies migrated fields before switching and keeps post-switch protocol checks", () => {
+  const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts;
+  assert.deepEqual(scripts["deploy:built"].split(" && "), [
+    "npm run verify:release", "node scripts/record-deployment.mjs", "npm run db:migrate:remote",
+    "npm run db:tables:remote", "npm run verify:production-schema", "node scripts/deploy-cloudflare-worker.mjs",
+    "npm run verify:content-connector",
+  ]);
+  assert.equal(scripts["verify:production-schema"], "node scripts/verify-production-schema.mjs");
+  const protocol = readFileSync("scripts/verify-content-connector.mjs", "utf8");
+  assert.doesNotMatch(protocol, /remoteSchema|table_info/);
+  assert.match(protocol, /await verifyOAuthSchema\(\)/);
+  for (const path of ["/api/library-versions", "/api/agent/gallery/upload", "/mcp", "/connect/chatgpt/manage"]) {
+    assert.ok(protocol.includes(path));
+  }
+});
+
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031/0032 definitions", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE d1_migrations(name TEXT PRIMARY KEY)");
+  const migration = file => readFileSync(join("drizzle", file), "utf8");
+  const files = readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort();
+  const retention = "0031_operation_retention.sql";
+  const security = "0032_totp_step.sql";
+  for (const name of files) {
+    db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
+    if (name !== retention && name !== security) db.exec(migration(name));
+  }
+  const read = sql => remoteSchema(sql, async () => ({
+    stdout: JSON.stringify(sql.split(";").map(q => q.trim()).filter(Boolean)
+      .map(query => ({ success: true, results: db.prepare(query).all() }))),
+  }));
+  const steps = JSON.parse(readFileSync("package.json", "utf8")).scripts["deploy:built"].split(" && ");
+  const trace = [];
+  // The only step executed is the validator above backed by in-memory SQLite.
+  const simulate = async () => {
+    trace.length = 0;
+    for (const step of steps) {
+      trace.push(step);
+      if (step === "npm run verify:production-schema") await verifyProductionSchema(read);
+    }
+  };
+  const blocked = async error => {
+    await assert.rejects(simulate(), error);
+    assert.equal(trace.at(-1), "npm run verify:production-schema");
+    assert.ok(!trace.includes("node scripts/deploy-cloudflare-worker.mjs"));
+  };
+  await blocked(/deletion_snapshot/);
+  const [first, second] = migration(retention).split("--> statement-breakpoint");
+  db.exec(first);
+  await blocked(/redact_after/);
+  db.exec(second);
+  await blocked(/last_totp_step/);
+  db.exec("SAVEPOINT invalid; ALTER TABLE admin_account ADD last_totp_step TEXT");
+  await blocked(/last_totp_step/);
+  db.exec("ROLLBACK TO invalid; RELEASE invalid");
+  db.exec(migration(security));
+  await simulate();
+  assert.deepEqual(trace, steps);
+  for (const file of [retention, security]) {
+    db.prepare("DELETE FROM d1_migrations WHERE name=?").run(file);
+    await blocked(/migration not recorded/);
+    db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(file);
+  }
+  await verifyOAuthSchema(read);
+  db.exec("ALTER TABLE mcp_oauth_clients RENAME COLUMN client_name TO gone");
+  await assert.rejects(verifyOAuthSchema(read), /client_name/);
+  await blocked(/client_name/);
+  db.exec("ALTER TABLE mcp_oauth_clients RENAME COLUMN gone TO client_name");
+  db.exec("DROP TRIGGER library_version_media_storage_links_update");
+  await blocked(/cache trigger/);
+});
+
+test("production history reads ordered deployment statuses, never workflow success alone", async () => {
+  const { productionHistory } = await import("../scripts/production-changes.mjs");
+  const nodes = [{ commitOid: "a".repeat(40) }];
+  const rows = productionHistory("fixture/demo", (command, args) => {
+    assert.equal(command, "gh");
+    assert.deepEqual(args.slice(0, 2), ["api", "graphql"]);
+    assert.ok(args.includes("owner=fixture") && args.includes("name=demo"));
+    assert.match(args[3], /environments: \["production"\]/);
+    assert.match(args[3], /CREATED_AT, direction: DESC/);
+    assert.match(args[3], /latestStatus \{ state \}/);
+    return JSON.stringify({ data: { repository: { deployments: { nodes } } } });
+  });
+  assert.deepEqual(rows, nodes);
+  for (const partial of [
+    { data: { repository: { deployments: { nodes } } }, errors: [{}] },
+    { data: { repository: { deployments: { nodes: [null] } } } },
+  ]) assert.throws(() => productionHistory("fixture/demo", () => JSON.stringify(partial)), /Incomplete/);
 });
