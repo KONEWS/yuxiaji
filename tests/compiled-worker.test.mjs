@@ -318,6 +318,29 @@ test("sensitive actions require credentials and password rotation invalidates ol
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").first()).n, 1);
 });
 
+test("Agent requests reserve per-IP slots before dispatch and successful requests release only their own", async t => {
+  const { db, worker, nova } = await isolatedWorker(t);
+  const address = "192.0.2.1";
+  const send = (token, ip = address) => worker.dispatchFetch("http://localhost/api/agent", {
+    headers: { "cf-connecting-ip": ip, "x-forwarded-for": randomUUID(), authorization: "Bearer " + token },
+  });
+  assert.equal((await send(randomUUID())).status, 401);
+  for (let i = 0; i < 11; i++) assert.equal((await send(nova)).status, 200);
+  const responses = await Promise.all(Array.from({ length: 12 }, () => send(randomUUID())));
+  assert.equal(responses.filter(r => r.status === 401).length, 9);
+  assert.equal(responses.filter(r => r.status === 429).length, 3);
+  const blocked = await send(nova);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "900");
+  assert.equal((await send(nova, "192.0.2.2")).status, 200);
+  const count = await db.prepare("SELECT count(*) AS n FROM admin_auth_logs WHERE event='attempt_agent'").first();
+  assert.equal(count.n, 10);
+  await db.prepare("UPDATE admin_auth_logs SET created_at=1 WHERE event='attempt_agent'").run();
+  assert.equal((await send(nova)).status, 200);
+  await db.prepare("DROP TABLE admin_auth_logs").run();
+  assert.equal((await send(nova)).status, 503);
+});
+
 test("duplicate configured Agent identities fail closed", async t => {
   const fixture = randomUUID();
   const { worker } = await isolatedWorker(t, { YUEXIAJI_NOVA_TOKEN: fixture, YUEXIAJI_HIKARI_TOKEN: fixture });
@@ -937,4 +960,56 @@ test("implicit gallery conversion retains distinct stored artwork and honors exp
     assert.equal(record.thumbnail || "", expected[0] || "");
     assert.ok(record.images.every((image, i) => image.id > 0 && image.isCover === (i === 0)));
   }
+});
+
+test("backup and credential routes require password plus enabled TOTP even with a valid session", async t => {
+  const fixture = await isolatedWorker(t);
+  const { db } = fixture;
+  const api = await browserApi(fixture);
+  const { createHmac, pbkdf2Sync } = await import("node:crypto");
+  const currentPassword = randomUUID();
+  const salt = randomBytes(16);
+  const digest = pbkdf2Sync(currentPassword, salt, 100000, 32, "sha256").toString("base64url");
+  const hash = ["pbkdf2-sha256", 100000, salt.toString("base64url"), digest].join("$");
+  // 20 zero bytes, encoded as Base32 for the disposable test account only.
+  await db.batch([
+    db.prepare("UPDATE admin_account SET password_hash=?,two_factor_enabled=1,totp_secret=? WHERE id=1")
+      .bind(hash, "A".repeat(32)),
+    db.prepare("INSERT INTO bangumi_account(admin_id,bangumi_user_id,username,token_ciphertext,created_at,updated_at) VALUES(1,1,'demo','old',1,1)"),
+    db.prepare("INSERT INTO external_service_credentials(provider,admin_id,token_ciphertext,created_at,updated_at) VALUES('animeschedule',1,'old',1,1)"),
+  ]);
+  for (const path of ["/api/backup/archive?id=fixture&format=json", "/api/backup/export"]) {
+    assert.equal((await api(path, "GET", undefined, true)).ok, false);
+  }
+  const bangumi = "/api/bangumi/account";
+  const schedule = "/api/integrations/animeschedule";
+  const archive = "/api/backup/archive";
+  for (const [path, method, body] of [
+    [bangumi, "POST", { accessToken: randomUUID() }],
+    [bangumi, "DELETE", {}],
+    [schedule, "POST", { token: randomUUID() }],
+    [schedule, "DELETE", {}],
+    [archive, "POST", { action: "restore", id: "x", confirmed: true, expectedFingerprint: "x" }],
+    [archive, "POST", { action: "authorize-download", id: "x" }],
+    ["/api/backup/export", "POST", {}],
+    ["/api/backup/import", "POST", { mode: "import", confirmed: true }],
+  ]) {
+    const denied = await api(path, method, { ...body, currentPassword });
+    assert.equal(denied.status, 401, path);
+    assert.match(denied.body.error, /TOTP/);
+    assert.equal(denied.body.preImportBackup, undefined);
+  }
+  for (const table of ["bangumi_account", "external_service_credentials"]) {
+    assert.equal((await db.prepare("SELECT token_ciphertext FROM " + table).first()).token_ciphertext, "old");
+  }
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const bytes = createHmac("sha1", Buffer.alloc(20)).update(step).digest();
+  const totpCode = String((bytes.readUInt32BE(bytes.at(-1) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+  const proof = { currentPassword, totpCode };
+  assert.equal((await api(bangumi, "DELETE", { totpCode })).status, 401);
+  assert.equal((await api(bangumi, "DELETE", proof)).status, 200);
+  assert.equal(await db.prepare("SELECT 1 FROM bangumi_account").first(), null);
+  assert.equal((await api(schedule, "DELETE", proof)).status, 401, "used TOTP cannot authorize a second operation");
+  assert.equal((await db.prepare("SELECT token_ciphertext FROM external_service_credentials").first()).token_ciphertext, "old");
 });

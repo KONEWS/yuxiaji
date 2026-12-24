@@ -1,6 +1,6 @@
 import { backupCoverHashes } from "./backup-cover-hashes";
 import { crc32 as nativeCrc32 } from "node:zlib";
-import { exportSiteBackup, parseSiteBackup, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "./site-backup-data";
+import { exportSiteBackup, parseSiteBackup, restoredSequences, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "./site-backup-data";
 import { putVersionedImage } from "./versioned-image";
 import { type ArchiveKind, type ArchiveSummary, type ArchiveRecord, type BackupEnv, MAX_ASSET_BYTES, JSON_HEADERS, HASH, backupUser, backupSha256, root, recordKey, blobKey, readJson, summary, saveRecord, readRecord, withBackupLock, getBackupSettings, listBackupArchives } from "./backup/archive-store";
 import { collectSources, detectImage, parseArchiveManifest } from "./backup/archive-assets";
@@ -16,7 +16,7 @@ export async function createBackupArchive(env: BackupEnv, user: string, kind: Ar
   const archiveId = id ?? Date.now() + "-" + crypto.randomUUID();
   const existing = await readJson<ArchiveRecord>(env.BUCKET, await recordKey(user, archiveId));
   if (existing) return summary(existing);
-  const data = await exportSiteBackup(env.DB, user); const sources = await collectSources(data, user, true);
+  const data = await exportSiteBackup(env.DB, user); const sources = await collectSources(data, user);
   const coverHashes = await backupCoverHashes(env.DB, user, data);
   const createdAt = new Date().toISOString();
   const record: ArchiveRecord = { id: archiveId, kind, createdAt, status: sources.length ? "pending" : "complete", counts: data.counts,
@@ -75,7 +75,7 @@ export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string,
   function visit(value: unknown): unknown {
     if (typeof value === "string") {
       if (Object.hasOwn(urls, value)) return urls[value];
-      if (value.startsWith("{") || value.startsWith("[")) { try { const parsed = JSON.parse(value); const next = visit(parsed); const serialized = JSON.stringify(next); return JSON.stringify(parsed) === serialized ? value : serialized; } catch { return value; } }
+      if (/^\s*[[{]/.test(value)) { try { const parsed = JSON.parse(value); const next = visit(parsed); const serialized = JSON.stringify(next); return JSON.stringify(parsed) === serialized ? value : serialized; } catch { return value; } }
       return value.split(/(\r\n|\r|\n)/).map((part) => {
         const trimmed = part.trim();
         if (!trimmed || !Object.hasOwn(urls, trimmed)) return part;
@@ -119,6 +119,7 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
   if (progress?.status === "complete") return { preRestoreBackupId, restored: record.manifest.data.counts };
   if (progress?.status === "committing") {
     const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion);
+    applied.sequences = restoredSequences(applied, safety.manifest.data);
     if (await siteBackupFingerprint(applied) === currentHash) {
       progress.status = "complete"; await saveRestoreProgress(env, progressKey, progress).catch(() => null);
       return { preRestoreBackupId, restored: applied.counts };

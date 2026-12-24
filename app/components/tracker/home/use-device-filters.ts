@@ -63,6 +63,7 @@ export function useDeviceFilters(
     byNumber: deviceResults.byNumber,
     clearFilters,
     controls: {
+      pageSignature: JSON.stringify([deviceCategoryTab, deviceStatusTab, deviceSubCategory, search]),
       categoryCounts,
       visibleDevices,
       activeCount: activeDeviceCount,

@@ -5,18 +5,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { collectionPage, pageNumbers } from "../../lib/collection-page";
 
 /** Bound mounted cards without changing the full collection used for search/selection. */
-export function useCollectionPage<T extends { id: number | string }>(items: T[], groupMode = "", starts?: number[], sync: PageScope | false = false) {
-  const [position, setPosition] = useState({ signature: "", page: 0 });
+export function useCollectionPage<T>(items: T[], signature: string, starts?: number[], sync: PageScope | false = false) {
+  const [position, setPosition] = useState({ signature, page: 0 });
   const restored = useRef(false);
   const anchor = useRef<HTMLDivElement>(null);
-  // Keep the page across edits that preserve order; reset when filters/order change.
-  const signature = useMemo(() => groupMode + ":" + items.map((item) => item.id).join(","), [groupMode, items]);
-  if (position.signature !== signature) setPosition({ signature, page: 0 });
+  // Only a filter change resets the page. Edits may reorder or remove results.
   const requested = position.signature === signature ? position.page : 0;
   const page = starts ? Math.min(requested, starts.length - 1) : requested;
   const range = starts
     ? { page, pages: starts.length, start: starts[page], end: starts[page + 1] ?? items.length }
     : collectionPage(items.length, page);
+  if (position.signature !== signature || position.page !== range.page) setPosition({ signature, page: range.page });
   useEffect(() => {
     if (!sync) return;
     if (!restored.current) {

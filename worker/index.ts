@@ -133,11 +133,26 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       return env.ASSETS.fetch(new Request(new URL("/favicon-32.png", request.url), { method: request.method, headers: request.headers }));
     }
 
-    const page = await handler.fetch(request, env, ctx);
-    if (isAgentEndpoint && page.status === 401 && request.headers.has("cf-connecting-ip")) {
-      const allowed = await reserveAuthAttempt(request, "agent", request.headers.get("cf-connecting-ip")!).catch(() => true);
-      if (!allowed) return throttled();
+    if (isAgentEndpoint) {
+      // Reserve atomically before the router can authenticate or write. Only
+      // failed authentication consumes the slot after the request finishes.
+      const release = await reserveAuthAttempt(request, "agent", request.headers.get("cf-connecting-ip") || "local")
+        .catch(() => undefined);
+      if (release === undefined) return Response.json({ error: "认证服务不可用" }, {
+        status: 503, headers: { "cache-control": "no-store" },
+      });
+      if (!release) return throttled();
+      let response: Response | undefined;
+      try {
+        response = await handler.fetch(request, env, ctx);
+        return response;
+      } finally {
+        // A failed cleanup may temporarily cost a slot. Never turn a completed
+        // write into a retryable error or clear a concurrent failed attempt.
+        if (response?.status !== 401) await release().catch(() => {});
+      }
     }
+    const page = await handler.fetch(request, env, ctx);
     if (!pageScope) return page;
     // A full navigation has already been authenticated. Let IndexedDB
     // paint immediately while the compact version request is in flight.

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { after, before, beforeEach, test } from "node:test";
 import wrangler from "wrangler";
@@ -7,6 +7,7 @@ import { siteBackupWriteError } from "../app/lib/site-backup-data.ts";
 
 const { unstable_splitSqlQuery: splitSqlQuery, unstable_dev } = wrangler;
 const owner = "site-backup-owner";
+const currentPassword = randomUUID();
 let worker;
 let cookie;
 
@@ -39,7 +40,7 @@ async function fingerprint(backup) {
 }
 
 async function collection() {
-  const result = await api("/api/backup/export");
+  const result = await api("/api/backup/export", { currentPassword });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   return result.body;
 }
@@ -67,7 +68,7 @@ before(async () => {
   });
   const migrations = (await readdir("drizzle")).filter((name) => name.endsWith(".sql")).sort();
   for (const name of migrations) await sql(splitSqlQuery(await readFile(`drizzle/${name}`, "utf8")));
-  const setup = await worker.fetch("/__test/setup", { method: "POST" });
+  const setup = await worker.fetch("/__test/setup", { method: "POST", body: currentPassword });
   assert.equal(setup.status, 200, await setup.text());
   cookie = setup.headers.get("set-cookie")?.split(";")[0];
 });
@@ -118,7 +119,7 @@ test("site export captures all business tables, historical tags and settings wit
   for (const row of Object.values(backup.tables).flat()) assert.equal("user_key" in row, false);
   for (const key of ["anime_json", "openclaw_url", "openclaw_agent"]) assert.equal(key in backup.tables.user_state[0], false);
   const serialized = JSON.stringify(backup);
-  for (const excluded of ["excluded-password-hash", "admin_account", "admin_sessions", "other-owner", "其他账户"]) assert.equal(serialized.includes(excluded), false, excluded);
+  for (const excluded of [currentPassword, "pbkdf2-sha256", "admin_account", "admin_sessions", "other-owner", "其他账户"]) assert.equal(serialized.includes(excluded), false, excluded);
   assert.equal(await fingerprint(backup), await fingerprint({ ...backup, exportedAt: "2026-11-24T12:00:00.000Z" }));
 });
 
@@ -129,6 +130,7 @@ test("restores background placement and accepts original v1 fingerprints without
   assert.equal((await api("/__test/site/restore", { backup, expectedCurrent: await snapshot() })).status, 200);
   assert.equal((await snapshot()).tables.user_state[0].background_transform_json, transform);
   delete backup.tables.user_state[0].background_transform_json;
+  delete backup.sequences;
   const { format, version, tables, counts } = backup;
   const oldFingerprint = createHash("sha256").update(JSON.stringify({ format, version, tables, counts })).digest("hex");
   assert.equal(await fingerprint(backup), oldFingerprint);
@@ -194,7 +196,7 @@ test("legacy JSON export and merge import preserve multiline source URLs byte fo
       { sql: "UPDATE user_subjects SET source_url='https://example.com/edited' WHERE user_key=? AND id=10", params: [owner] },
       { sql: "UPDATE user_subject_images SET source_url='https://example.com/edited' WHERE user_key=? AND subject_id=20", params: [owner] },
     ]);
-    const imported = await api("/api/backup/import", { mode: "import", confirmed: true, backup });
+    const imported = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup });
     assert.equal(imported.status, 200, JSON.stringify(imported.body));
     const after = await collection();
     assert.equal(after.subjects.find((row) => row.id === 10).sourceUrl, source);
@@ -238,7 +240,7 @@ test("unsafe source lines and multiline image or storage addresses reject both i
     const collectionBackup = structuredClone(legacy);
     collectionBackup.subjects[0].note = "invalid import must not apply this valid edit";
     invalid.collection(collectionBackup);
-    const imported = await api("/api/backup/import", { mode: "import", confirmed: true, backup: collectionBackup });
+    const imported = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup: collectionBackup });
     assert.equal(imported.status, 400, JSON.stringify(imported.body));
     assert.deepEqual(businessContent(await snapshot()), businessContent(current));
   }
@@ -305,6 +307,12 @@ test("site validation rejects unknown data, duplicate IDs, orphan relations and 
   const valid = await snapshot();
   const mutations = [
     (backup) => { backup.tables.admin_account = []; },
+    (backup) => { backup.sequences.admin_account = 1; },
+    (backup) => { delete backup.sequences.user_devices; },
+    (backup) => { backup.sequences.user_subjects = -1; },
+    (backup) => { backup.sequences.user_subjects = 1.5; },
+    (backup) => { backup.sequences.user_subjects = "50"; },
+    (backup) => { backup.sequences.user_subjects = Number.MAX_SAFE_INTEGER; },
     (backup) => { backup.tables.user_subjects[0].user_key = "other-owner"; },
     (backup) => { backup.tables.user_subjects[1].id = backup.tables.user_subjects[0].id; },
     (backup) => { backup.tables.user_subject_images[0].subject_id = 9999; },
@@ -341,9 +349,11 @@ test("malformed cross-owner foreign keys are rejected before a restore can casca
     "INSERT INTO user_subject_images (id,user_key,subject_id,thumbnail,created_at,updated_at) VALUES (9990,'other-owner',20,'/private/cross-owner.webp',1700000000000,1700000000000)",
     "INSERT INTO media_storage_links (id,user_key,media_id,provider,path,created_at,updated_at) VALUES (9991,'other-owner',20,'mega','/private/cross-owner',1700000000000,1700000000000)",
   ]);
-  const result = await api("/__test/site/restore", { backup, expectedCurrent: await snapshot() });
+  const current = await snapshot();
+  const result = await api("/__test/site/restore", { backup, expectedCurrent: current });
   assert.equal(result.status, 409, JSON.stringify(result.body));
-  assert.deepEqual(businessContent(await snapshot()), businessContent(backup));
+  // The other owner's inserts already advanced the two shared sequences.
+  assert.deepEqual(businessContent(await snapshot()), businessContent(current));
   const others = await sql([
     "SELECT id FROM user_subject_images WHERE id=9990 AND user_key='other-owner'",
     "SELECT id FROM media_storage_links WHERE id=9991 AND user_key='other-owner'",
@@ -388,7 +398,7 @@ test("legacy JSON exports retain historical character tags, and merge import pre
   const preview = await api("/api/backup/import", { mode: "preview", backup: next });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   assert.equal(preview.body.plan.update, 1);
-  const imported = await api("/api/backup/import", { mode: "import", confirmed: true, backup: next });
+  const imported = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup: next });
   assert.equal(imported.status, 200, JSON.stringify(imported.body));
   assert.equal(imported.body.updated, 1);
   assert.ok(imported.body.preImportBackup);
@@ -407,7 +417,7 @@ test("legacy merge assigns fresh IDs and keeps each newly created gallery's imag
     storageLinks: [{ ...structuredClone(gallery.storageLinks[0]), url: `https://example.com/share-${index}`, path: `/new-gallery/${index}` }],
   }));
   recountCollection(backup);
-  const result = await api("/api/backup/import", { mode: "import", confirmed: true, backup });
+  const result = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.equal(result.body.created, 2);
   assert.equal(result.body.updated, 0);
@@ -433,7 +443,7 @@ test("legacy import rejects a stale preview revision and preserves the interveni
   await sql([{ sql: "UPDATE user_subjects SET note='预览后的新编辑' WHERE id=10 AND user_key=?", params: [owner] }]);
   const current = await snapshot();
   const result = await api("/api/backup/import", {
-    mode: "import", confirmed: true, backup, expectedRevision: preview.body.revision,
+    mode: "import", currentPassword, confirmed: true, backup, expectedRevision: preview.body.revision,
   });
   assert.equal(result.status, 409, JSON.stringify(result.body));
   assert.deepEqual(businessContent(await snapshot()), businessContent(current));
@@ -447,7 +457,7 @@ test("legacy import database failures return the pre-import snapshot and leave e
   incoming.subjects.push({ ...structuredClone(incoming.subjects[0]), id: 0, subjectId: 7777, title: "Import should fail", images: [], storageLinks: [] });
   recountCollection(incoming);
   await sql(["CREATE TRIGGER fail_collection_backup_import BEFORE INSERT ON user_subjects WHEN NEW.title='Import should fail' BEGIN SELECT RAISE(ABORT,'injected collection import failure'); END"]);
-  const result = await api("/api/backup/import", { mode: "import", confirmed: true, backup: incoming });
+  const result = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup: incoming });
   assert.ok(result.status >= 400, JSON.stringify(result.body));
   assert.equal(result.body.rolledBack, true);
   assert.equal(result.body.created, 0);
@@ -463,7 +473,7 @@ test("invalid legacy storage links fail validation without silently skipping the
   const backup = await collection();
   backup.subjects[0].note = "must remain unchanged";
   backup.subjects.find((subject) => subject.storageLinks.length).storageLinks[0].url = "javascript:alert(1)";
-  const result = await api("/api/backup/import", { mode: "import", confirmed: true, backup });
+  const result = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup });
   assert.equal(result.status, 400, JSON.stringify(result.body));
   assert.deepEqual(businessContent(await snapshot()), businessContent(before));
 });
@@ -482,7 +492,7 @@ test("legacy plain tags survive snapshot guards and restore as separate JSON arr
   await sql(["UPDATE user_subjects SET tags='电影，音乐' WHERE id=10"]);
   const preview = await api("/api/backup/import", { mode: "preview", backup: legacy });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
-  const imported = await api("/api/backup/import", { mode: "import", confirmed: true, expectedRevision: preview.body.revision, backup: legacy });
+  const imported = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, expectedRevision: preview.body.revision, backup: legacy });
   assert.equal(imported.status, 200, JSON.stringify(imported.body));
 });
 
@@ -493,7 +503,21 @@ test("legacy collection round-trip keeps the full union of two historical tag co
     params: [JSON.stringify(primary), JSON.stringify(extra), owner] }]);
   const backup = await collection();
   assert.deepEqual(backup.subjects.find(row => row.id === 10).tags, [...primary, ...extra]);
-  const result = await api("/api/backup/import", { mode: "import", confirmed: true, backup });
+  const result = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.deepEqual((await collection()).subjects.find(row => row.id === 10).tags, [...primary, ...extra]);
+});
+
+test("legacy JSON preview and unverified import never expose a collection snapshot", async () => {
+  const backup = await collection();
+  assert.equal((await api("/api/backup/export", {})).status, 401);
+  const preview = await api("/api/backup/import", { mode: "preview", backup });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.preImportBackup, undefined);
+  for (const confirmed of [true, false]) {
+    const denied = await api("/api/backup/import", { mode: "import", backup, confirmed });
+    assert.equal(denied.status, 401);
+    assert.equal(denied.body.preImportBackup, undefined);
+  }
+  assert.deepEqual(businessContent(await collection()), businessContent(backup));
 });

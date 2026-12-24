@@ -11,6 +11,7 @@ import {
   type BackupCounts,
 } from "../../lib/backup-client";
 import { uploadBackupParts } from "../../lib/client/backup-upload";
+import type { RequestProof } from "../security/sensitive-dialog";
 import { downloadJson } from "./backup-display";
 
 type ProviderStatus = {
@@ -31,9 +32,9 @@ type RestorePreview = {
 
 /** All writes remain behind the authenticated backup APIs. */
 
-export type BackupPanelProps = { onBusyChange: (busy: boolean) => void };
+export type BackupPanelProps = { onBusyChange: (busy: boolean) => void; requestProof: RequestProof };
 
-export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
+export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps) {
   const titleId = useId();
   const previewId = useId();
   const jsonInput = useRef<HTMLInputElement>(null);
@@ -41,6 +42,7 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
   const previewRegion = useRef<HTMLDivElement>(null);
   const operation = useRef<AbortController | null>(null);
   const mounted = useRef(true);
+  const downloadGrant = useRef<{ id: string; grant: string; validUntil: number } | null>(null);
   const restoreCheckpoint = useRef<{ key: string; id: string } | null>(null);
   const [busyLabel, setBusyLabel] = useState("");
   const [message, setMessage] = useState("");
@@ -140,11 +142,12 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
       // Preserve the recovery payload before showing an HTTP error.
       if (failure.preImportBackup) setPreImportBackup(failure.preImportBackup);
       if (failure.preRestoreBackupId) setPreRestoreBackupId(failure.preRestoreBackupId);
-      if (context === "import") {
+      const denied = error instanceof BackupApiError && [401, 429].includes(error.status);
+      if (!denied && context === "import") {
         setPlan(null);
         setImportRevision(null);
       }
-      if (context === "restore") {
+      if (!denied && context === "restore") {
         setRestorePreview(null);
         setRestoreConfirmed(false);
       }
@@ -244,6 +247,43 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
     });
   }
 
+  async function downloadArchive(backup: ArchiveSummary, href: string) {
+    if (operation.current) return;
+    const cached = downloadGrant.current;
+    const reuse = cached?.id === backup.id && cached.validUntil > Date.now() ? cached.grant : null;
+    const proof = reuse ? null : await requestProof("下载完整备份");
+    if (!reuse && !proof) return;
+    void runOperation("正在准备下载…", async (signal) => {
+      let grant = reuse;
+      if (!grant) {
+        const result = await requestBackup("/api/backup/archive", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: "authorize-download", id: backup.id, ...proof }),
+          signal,
+        });
+        signal.throwIfAborted();
+        if (typeof result.grant !== "string") throw new Error("请重新验证后下载。");
+        grant = result.grant;
+        if (backup.downloadParts > 1) {
+          downloadGrant.current = { id: backup.id, grant, validUntil: Date.now() + 4 * 60_000 };
+        }
+      }
+      // Let the browser stream ZIPs without buffering a full part in JS.
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = href;
+      const field = document.createElement("input");
+      field.type = "hidden";
+      field.name = "grant";
+      field.value = grant;
+      form.append(field);
+      document.body.append(form);
+      try { form.submit(); } finally { form.remove(); }
+      setMessage("已请求下载，请在浏览器中确认文件是否保存。");
+    });
+  }
+
   function previewRestore(backup: ArchiveSummary) {
     if (operation.current) return;
     setRestorePreview(null);
@@ -268,9 +308,11 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
     });
   }
 
-  function restoreArchive() {
+  async function restoreArchive() {
     if (!restorePreview || !restoreConfirmed || operation.current) return;
     const selected = restorePreview;
+    const proof = await requestProof("恢复备份并替换当前数据");
+    if (!proof) return;
     const key = "yuexiaji.restore." + selected.backup.id + "." + selected.expectedFingerprint;
     let resumeId = restoreCheckpoint.current?.key === key ? restoreCheckpoint.current.id : undefined;
     try {
@@ -288,13 +330,20 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
           confirmed: true,
           expectedFingerprint: selected.expectedFingerprint,
         };
-        const restoreRequest = (preRestoreId?: string) =>
-          requestBackup("/api/backup/archive", {
+        let grant: string | undefined;
+        const restoreRequest = async (preRestoreId?: string) => {
+          const reply = await requestBackup("/api/backup/archive", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ ...body, ...(preRestoreId ? { preRestoreBackupId: preRestoreId } : {}) }),
+            body: JSON.stringify({ ...body, preRestoreBackupId: preRestoreId, ...(grant ? { grant } : proof) }),
             signal,
           });
+          if (reply.needsPreparation || reply.needsMore) {
+            if (typeof reply.grant !== "string") throw new Error("请重新验证后继续恢复。");
+            grant = reply.grant;
+          }
+          return reply;
+        };
         const forget = () => {
           restoreCheckpoint.current = null;
           try {
@@ -338,9 +387,16 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
     );
   }
 
-  function exportCollection() {
+  async function exportCollection() {
+    const proof = await requestProof("导出收藏 JSON");
+    if (!proof) return;
     void runOperation("正在导出收藏数据…", async (signal) => {
-      const payload = await requestBackup("/api/backup/export", { cache: "no-store", signal });
+      const payload = await requestBackup("/api/backup/export", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(proof),
+        signal,
+      });
       if (
         payload.format !== "yuexiaji-collection-backup" ||
         payload.version !== 1 ||
@@ -376,7 +432,7 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
     });
   }
 
-  function importCollection() {
+  async function importCollection() {
     if (!backupFile || !plan || !importRevision || operation.current) return;
     if (
       !window.confirm(
@@ -384,6 +440,8 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
       )
     )
       return;
+    const proof = await requestProof("合并导入收藏");
+    if (!proof) return;
     setPreImportBackup(null);
     void runOperation(
       "正在合并收藏…",
@@ -392,6 +450,7 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
+            ...proof,
             mode: "import",
             confirmed: true,
             backup: backupFile,
@@ -443,6 +502,7 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
       setShowAll,
       busy,
       refreshHistory,
+      downloadArchive,
       resumeArchive,
       previewRestore,
       visibleBackups,
@@ -457,6 +517,7 @@ export function useBackupPanel({ onBusyChange }: BackupPanelProps) {
       preRestoreBackupId,
       busy,
       refreshHistory,
+      downloadArchive,
       restoreArchive,
       beforeRestore,
     },

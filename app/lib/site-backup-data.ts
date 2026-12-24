@@ -75,6 +75,8 @@ const TABLE_COLUMNS = {
 export type SiteBackupTable = keyof typeof TABLE_COLUMNS;
 export const SITE_BACKUP_TABLE_NAMES = Object.keys(TABLE_COLUMNS) as SiteBackupTable[];
 export const COLLECTION_BACKUP_TABLE_NAMES: SiteBackupTable[] = ["user_subjects", "user_subject_images", "media_storage_links"];
+const SEQUENCE_TABLES = ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "anime_airing_schedule"] as const satisfies readonly SiteBackupTable[];
+type BackupSequences = Record<typeof SEQUENCE_TABLES[number], number>;
 type Counts = { subjects: number; images: number; storageLinks: number; devices: number; settings: number; schedules: number };
 export type SiteBackup = {
   format: typeof SITE_BACKUP_FORMAT;
@@ -82,6 +84,7 @@ export type SiteBackup = {
   exportedAt: string;
   tables: Record<SiteBackupTable, SiteBackupRow[]>;
   counts: Counts;
+  sequences?: BackupSequences;
 };
 
 export class SiteBackupError extends Error {
@@ -213,10 +216,35 @@ function validateRelations(tables: SiteBackup["tables"]) {
   }
 }
 
+function parseSequences(value: unknown): BackupSequences {
+  if (!record(value)) throw new SiteBackupError("备份自增序列格式无效");
+  exactKeys(value, SEQUENCE_TABLES, "备份自增序列");
+  const sequences = {} as BackupSequences;
+  for (const table of SEQUENCE_TABLES) {
+    const seq = value[table];
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 || seq >= Number.MAX_SAFE_INTEGER) {
+      throw new SiteBackupError(`${table} 自增序列无效`);
+    }
+    sequences[table] = seq;
+  }
+  return sequences;
+}
+
+/** Parsed tables are ordered by ID. Never move the target's high-water marks backwards. */
+export function restoredSequences(backup: SiteBackup, current?: SiteBackup): BackupSequences {
+  const sequences = {} as BackupSequences;
+  for (const table of SEQUENCE_TABLES) {
+    sequences[table] = Math.max(backup.sequences?.[table] ?? 0, Number(backup.tables[table].at(-1)?.id ?? 0),
+      current?.sequences?.[table] ?? 0, Number(current?.tables[table].at(-1)?.id ?? 0));
+  }
+  return sequences;
+}
+
 /** Reject unknown tables/columns and malformed relationships before any write. */
 export function parseSiteBackup(value: unknown, forRestore = false): SiteBackup {
   if (!record(value)) throw new SiteBackupError("全站备份必须是 JSON 对象");
-  exactKeys(value, ["format", "version", "exportedAt", "tables", "counts"], "全站备份");
+  const hasSequences = Object.hasOwn(value, "sequences");
+  exactKeys(value, ["format", "version", "exportedAt", "tables", "counts", ...(hasSequences ? ["sequences"] : [])], "全站备份");
   if (value.format !== SITE_BACKUP_FORMAT || value.version !== SITE_BACKUP_VERSION) throw new SiteBackupError("不支持的全站备份格式或版本");
   if (typeof value.exportedAt !== "string" || !Number.isFinite(Date.parse(value.exportedAt))) throw new SiteBackupError("备份导出时间无效");
   if (!record(value.tables) || !record(value.counts)) throw new SiteBackupError("全站备份缺少数据表或数量");
@@ -258,6 +286,9 @@ export function parseSiteBackup(value: unknown, forRestore = false): SiteBackup 
   for (const [key, count] of Object.entries(counts)) if (value.counts[key] !== count) throw new SiteBackupError("备份声明的数量与实际数据不一致");
   validateRelations(tables);
   const backup: SiteBackup = { format: SITE_BACKUP_FORMAT, version: SITE_BACKUP_VERSION, exportedAt: value.exportedAt, tables, counts };
+  // Keep the original v1 fingerprint until the manifest checksum has been verified.
+  if (hasSequences) backup.sequences = parseSequences(value.sequences);
+  if (forRestore) backup.sequences = restoredSequences(backup);
   if (new TextEncoder().encode(JSON.stringify(backup)).byteLength > SITE_BACKUP_MAX_BYTES) throw new SiteBackupError("备份业务数据超过 32 MiB");
   return backup;
 }
@@ -268,7 +299,7 @@ function selectSql(table: SiteBackupTable) {
 
 /** D1 batch runs all SELECTs in one transaction, so related tables agree. */
 export async function exportSiteBackup(db: D1Database, userKey: string): Promise<SiteBackup> {
-  return exportSnapshotTables(db, userKey, SITE_BACKUP_TABLE_NAMES);
+  return exportSnapshotTables(db, userKey, SITE_BACKUP_TABLE_NAMES, true);
 }
 
 /** Legacy collection imports must not depend on unrelated settings or devices. */
@@ -276,23 +307,34 @@ export async function exportCollectionSnapshot(db: D1Database, userKey: string):
   return exportSnapshotTables(db, userKey, COLLECTION_BACKUP_TABLE_NAMES);
 }
 
-async function exportSnapshotTables(db: D1Database, userKey: string, names: SiteBackupTable[]): Promise<SiteBackup> {
-  const results = await db.batch<SiteBackupRow>(names.map((table) => {
+async function exportSnapshotTables(db: D1Database, userKey: string, names: SiteBackupTable[], includeSequences = false): Promise<SiteBackup> {
+  const statements = names.map((table) => {
     const statement = db.prepare(selectSql(table));
     return owned(table) ? statement.bind(userKey) : statement;
-  }));
+  });
+  if (includeSequences) {
+    const fields = SEQUENCE_TABLES.map(table => `coalesce((SELECT max(seq) FROM sqlite_sequence WHERE name=?),0) AS ${quote(table)}`);
+    statements.push(db.prepare(`SELECT ${fields.join(",")}`).bind(...SEQUENCE_TABLES));
+  }
+  const results = await db.batch<SiteBackupRow>(statements);
   const tables = {} as SiteBackup["tables"];
   for (const table of SITE_BACKUP_TABLE_NAMES) tables[table] = [];
   names.forEach((table, index) => {
     if (!results[index]?.success || !Array.isArray(results[index].results)) throw new SiteBackupError("读取备份数据失败", "backup_read_failed", 503);
     tables[table] = results[index].results;
   });
-  return parseSiteBackup({ format: SITE_BACKUP_FORMAT, version: SITE_BACKUP_VERSION, exportedAt: new Date().toISOString(), tables, counts: countTables(tables) });
+  const backup: SiteBackup = { format: SITE_BACKUP_FORMAT, version: SITE_BACKUP_VERSION, exportedAt: new Date().toISOString(), tables, counts: countTables(tables) };
+  if (includeSequences) {
+    const result = results[names.length];
+    if (!result?.success || !result.results?.[0]) throw new SiteBackupError("读取备份自增序列失败", "backup_read_failed", 503);
+    backup.sequences = parseSequences(result.results[0]);
+  }
+  return parseSiteBackup(backup);
 }
 
 export async function siteBackupFingerprint(backup: SiteBackup): Promise<string> {
   const parsed = parseSiteBackup(backup);
-  const data = JSON.stringify({ format: parsed.format, version: parsed.version, tables: parsed.tables, counts: parsed.counts });
+  const data = JSON.stringify({ format: parsed.format, version: parsed.version, tables: parsed.tables, counts: parsed.counts, sequences: parsed.sequences });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -368,6 +410,16 @@ export async function restoreSiteBackup(db: D1Database, userKey: string, value: 
       const statement = db.prepare(`INSERT INTO ${quote(table)} (${insertFields.map(quote).join(",")}) SELECT ${values.join(",")} FROM json_each(?)`);
       statements.push(owned(table) ? statement.bind(userKey, chunk) : statement.bind(chunk));
     }
+  }
+  // sqlite_sequence has no UNIQUE(name). An empty restored table may never
+  // have had a sequence row, so handle that case inside the same D1 batch.
+  const sequences = restoredSequences(backup, current);
+  for (const table of SEQUENCE_TABLES) {
+    const floor = sequences[table];
+    if (!floor) continue;
+    // D1 binds JS numbers as REAL and sqlite_sequence.seq has no type affinity.
+    statements.push(db.prepare("UPDATE sqlite_sequence SET seq=max(seq,CAST(? AS INTEGER)) WHERE name=?").bind(floor, table));
+    statements.push(db.prepare("INSERT INTO sqlite_sequence(name,seq) SELECT ?,CAST(? AS INTEGER) WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name=?)").bind(table, floor, table));
   }
   if (coverHashes) {
     statements.push(db.prepare("DELETE FROM restored_cover_hashes WHERE user_key=?").bind(userKey));

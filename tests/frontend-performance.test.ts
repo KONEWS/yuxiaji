@@ -608,22 +608,54 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
   assert.deepEqual(await load(), ["5!"]);
   assert.equal(downloads, 5);
 
+  await t.test("a delayed version confirms a matching preview once and only replaces stale data", async t => {
+    t.mock.method(performance, "getEntriesByType", () => [{ serverTiming: [{ name: "library", description: "s2" }] }]);
+    const current = records.get("devices");
+    for (const outcome of ["match", "changed", "cancel"] as const) {
+      const response = Promise.withResolvers<Response>();
+      const preview = Promise.withResolvers<void>();
+      service.mock.mockImplementation(() => response.promise);
+      const controller = new AbortController();
+      const cache = new LibraryCache(controller.signal);
+      const events: string[] = [];
+      const read = cache.prepare("devices", async () => {
+        events.push("download");
+        return [{ id: 1, name: "new" }];
+      });
+      const loading = read((items, verified) => {
+        events.push("show " + items[0].name + (verified ? "!" : ""));
+        preview.resolve();
+      }, items => events.push("confirm " + items[0].name));
+      await preview.promise;
+      assert.deepEqual(events, ["show 4"]);
+      if (outcome === "cancel") controller.abort();
+      response.resolve(Response.json({ ...versions, devices: outcome === "changed" ? "c" : "b" }));
+      await loading;
+      records.set("devices", current);
+      assert.deepEqual(events, outcome === "changed"
+        ? ["show 4", "download", "show new!", "confirm new"]
+        : outcome === "cancel" ? ["show 4"] : ["show 4", "confirm 4"]);
+    }
+  });
+
   service.mock.mockImplementation(async () => Response.json(versions));
   await t.test("a prepared read is shared once, never saved before display and discarded on cancellation", async () => {
-    const next = () => new Promise(resolve => setTimeout(resolve, 0));
     const controller = new AbortController();
     const cache = new LibraryCache(controller.signal);
     const read = cache.prepare("devices", async () => [{ id: 1, name: String(++downloads) }]);
-    await next();
-    assert.equal(downloads, 5, "the valid on-disk snapshot skips any extra download");
     await read((items, verified) => {
       assert.equal(verified, true);
       assert.equal(items[0].name, "4");
     });
+    assert.equal(downloads, 5, "the valid on-disk snapshot skips any extra download");
     let downloadsStarted = 0;
-    const start = () => cache.prepare("airing", async () => [{ id: ++downloadsStarted, title: "A" }]);
+    const started = Promise.withResolvers<void>();
+    const start = () => cache.prepare("airing", async () => {
+      started.resolve();
+      return [{ id: ++downloadsStarted, title: "A" }];
+    });
     const airing = start();
-    await next();
+    await started.promise;
     assert.equal(downloadsStarted, 1);
     assert.equal(records.has("airing"), false);
     await airing((items, verified) => {
@@ -632,12 +664,15 @@ test("authenticated previews, manual cache cleanup and recovery", async t => {
     });
     assert.equal(downloadsStarted, 1);
     assert.equal(records.delete("airing"), true);
-    const failed = cache.prepare("airing", async () => { throw new Error("early read failed"); });
-    await next();
+    const requested = Promise.withResolvers<void>();
+    const failed = cache.prepare("airing", async () => {
+      requested.resolve();
+      throw new Error("early read failed");
+    });
+    await requested.promise;
     await assert.rejects(failed(() => assert.fail("failed read became visible")), /early read failed/);
     const cancelled = start();
     controller.abort();
-    await next();
     await cancelled(() => assert.fail("cancelled read became visible"));
     assert.equal(downloadsStarted, 1);
     assert.equal(records.has("airing"), false);
