@@ -45,10 +45,8 @@ export async function POST(request: Request) {
     } catch {
       return Response.json({ error: "请求体必须是有效 JSON 对象", rolledBack: true }, { status: 400, headers });
     }
-    if (body.mode === "import") {
-      const denied = await sensitiveCheck(request, session.account, body);
-      if (denied) return denied;
-    }
+    const denied = await sensitiveCheck(request, session.account, body);
+    if (denied) return denied;
     const backup = parseCollectionBackup(body.backup);
     // Validate before the transaction; never discard a malformed attachment
     // after its old associations have already been removed.

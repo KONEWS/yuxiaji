@@ -127,7 +127,7 @@ test("site and legacy import preflight identify duplicate associations without e
     const responses = [
       await api("/__test/site/parse", backup),
       await api("/__test/site/restore", { backup, expectedCurrent: before }),
-      await api("/api/backup/import", { mode: "preview", backup: payload }),
+      await api("/api/backup/import", { mode: "preview", currentPassword, backup: payload }),
       await api("/api/backup/import", { mode: "import", backup: payload, currentPassword, confirmed: true }),
     ];
     for (const [i, result] of responses.entries()) {
@@ -531,7 +531,7 @@ test("legacy JSON exports retain historical character tags, and merge import pre
   next.subjects = [next.subjects.find((subject) => subject.id === 10)];
   next.subjects[0].note = "恢复后的备注";
   recountCollection(next);
-  const preview = await api("/api/backup/import", { mode: "preview", backup: next });
+  const preview = await api("/api/backup/import", { mode: "preview", currentPassword, backup: next });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   assert.equal(preview.body.plan.update, 1);
   const imported = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, backup: next });
@@ -573,7 +573,7 @@ test("legacy merge assigns fresh IDs and keeps each newly created gallery's imag
 test("legacy import rejects a stale preview revision and preserves the intervening edit", async () => {
   const backup = await collection();
   backup.subjects[0].note = "旧预览中的更改";
-  const preview = await api("/api/backup/import", { mode: "preview", backup });
+  const preview = await api("/api/backup/import", { mode: "preview", currentPassword, backup });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   assert.equal(typeof preview.body.revision, "string");
   await sql([{ sql: "UPDATE user_subjects SET note='预览后的新编辑' WHERE id=10 AND user_key=?", params: [owner] }]);
@@ -626,7 +626,7 @@ test("legacy plain tags survive snapshot guards and restore as separate JSON arr
   assert.deepEqual(JSON.parse(after.tables.user_subjects[0].character_tags), ["甲","乙"]);
   assert.deepEqual(JSON.parse(after.tables.user_devices[0].tags), ["设备","便携"]);
   await sql(["UPDATE user_subjects SET tags='电影，音乐' WHERE id=10"]);
-  const preview = await api("/api/backup/import", { mode: "preview", backup: legacy });
+  const preview = await api("/api/backup/import", { mode: "preview", currentPassword, backup: legacy });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   const imported = await api("/api/backup/import", { mode: "import", currentPassword, confirmed: true, expectedRevision: preview.body.revision, backup: legacy });
   assert.equal(imported.status, 200, JSON.stringify(imported.body));
@@ -647,7 +647,12 @@ test("legacy collection round-trip keeps the full union of two historical tag co
 test("legacy JSON preview and unverified import never expose a collection snapshot", async () => {
   const backup = await collection();
   assert.equal((await api("/api/backup/export", {})).status, 401);
-  const preview = await api("/api/backup/import", { mode: "preview", backup });
+  for (const mode of ["preview", undefined]) {
+    const denied = await api("/api/backup/import", { mode, backup });
+    assert.equal(denied.status, 401);
+    assert.equal(denied.body.plan, undefined);
+  }
+  const preview = await api("/api/backup/import", { mode: "preview", currentPassword, backup });
   assert.equal(preview.status, 200);
   assert.equal(preview.body.preImportBackup, undefined);
   for (const confirmed of [true, false]) {

@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
-import { guardBrowserApi } from "../../../lib/admin-auth";
+import { csrfFailure, guardBrowserApi, requireAdminSession } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
+import { checkBackupGrant, issueBackupGrant, type BackupScope } from "../../../lib/backup/authorization";
 import { getCurrentUser } from "../../../lib/current-user";
 import { isBackupComponentEnabledValue } from "../../../lib/backup-providers";
 import { advanceBackupArchive, configureBackup, createBackupArchive, getBackupSettings, getLastScheduledBackupError, listBackupArchives, withBackupLock, type BackupEnv } from "../../../lib/backup-archive";
@@ -19,18 +21,34 @@ export async function GET(request: Request) {
   } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "读取备份失败" }, { status: error instanceof SiteBackupError ? error.status : 500, headers }); }
 }
 export async function POST(request: Request) {
-  const guard = await guardBrowserApi(request); if (guard) return guard;
+  const current = csrfFailure(request) ?? await requireAdminSession(request);
+  if (current instanceof Response) return current;
   if (!isBackupComponentEnabledValue(runtime.BACKUP_COMPONENT_ENABLED)) return Response.json({ error: "备份功能已关闭" }, { status: 503, headers });
   try {
-    const body = await request.json() as Record<string, unknown>;
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const id = typeof body?.id === "string" ? body.id : "";
+    if (!body || !(body.action === "configure" || body.action === "create" || (body.action === "continue" && id))) {
+      throw new SiteBackupError("未知备份操作");
+    }
     const user = getCurrentUser();
+    // A restore can only advance its own safety snapshot. Renew the exact
+    // scope we verified, never mint a restore grant from a manual request.
+    let scope: BackupScope | undefined;
+    if (body.action === "continue" && body.grant !== undefined) {
+      scope = typeof body.restoreId === "string" && typeof body.expectedFingerprint === "string"
+        ? ["restore", user, body.restoreId, body.expectedFingerprint, id]
+        : ["continue", user, id];
+    }
+    const denied = scope ? await checkBackupGrant(current, scope, body.grant) : await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     const result = await withBackupLock(env.BUCKET, user, async (assertBackupLease) => {
       const locked = { ...runtime, assertBackupLease };
-      if (body.action === "create") return { backup: await createBackupArchive(locked, user) };
-      if (body.action === "continue" && typeof body.id === "string") return { backup: await advanceBackupArchive(locked, user, body.id) };
       if (body.action === "configure") return { settings: await configureBackup(env.BUCKET, user, body.enabled, body.retentionDays) };
-      throw new SiteBackupError("未知备份操作");
+      const backup = body.action === "create" ? await createBackupArchive(locked, user) : await advanceBackupArchive(locked, user, id);
+      return { backup };
     });
-    return Response.json({ ok: true, ...result }, { headers });
+    if (!result.backup) return Response.json({ ok: true, ...result }, { headers });
+    const ticket = await issueBackupGrant(current, scope ?? ["continue", user, result.backup.id]);
+    return Response.json({ ok: true, ...result, ...ticket }, { headers });
   } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "备份失败" }, { status: error instanceof SiteBackupError ? error.status : 500, headers }); }
 }

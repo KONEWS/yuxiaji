@@ -42,7 +42,7 @@
 
 浏览器端接口按业务放在 `app/lib/client/`，Bangumi 账户相关调用另见 `app/components/security/use-security-panel.ts`。本节列出迁移时必须保持契约的核心接口；完整接口以 `app/api/` 路由为准。迁移时应保持这些接口的输入输出不变。
 
-保存或解除 Bangumi、AnimeSchedule 绑定时，POST 和 DELETE 请求的 JSON 需带 `currentPassword`，启用双重验证时还需 `totpCode`。这两个字段只用于本次管理员验证。Bangumi Access Token 由管理员绑定接口接收，经 Worker 加密后保存在 D1，明文不会返回浏览器或写入日志。备份与恢复的验证流程见 [备份与恢复](docs/BACKUPS.md)。
+保存或解除 Bangumi、AnimeSchedule 绑定时，POST 和 DELETE 请求的 JSON 需带 `currentPassword`，启用双重验证时还需在 `totpCode` 提交新的动态口令或一次性恢复码。这两个字段只用于本次管理员验证。Bangumi Access Token 由管理员绑定接口接收，经 Worker 加密后保存在 D1，明文不会返回浏览器或写入日志。备份与恢复的验证流程见 [备份与恢复](docs/BACKUPS.md)。
 
 现行下载和归档服务运行在 Hermes 上。旧接口的 `source`、`managedBy` 值以及脚本路径保留原有拼写，便于旧客户端继续工作。
 

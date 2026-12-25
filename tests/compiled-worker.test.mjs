@@ -1225,7 +1225,7 @@ async function totpFixture(t, keys) {
     return value => submit("2fa", { code: value }, cookie);
   };
   const state = () => db.prepare("SELECT totp_secret,two_factor_enabled,backup_codes,last_totp_step FROM admin_account WHERE id=1").first();
-  return { db, worker, security, state, code, challenge, api };
+  return { db, worker, security, state, code, challenge, api, password };
 }
 
 test("scheduled TOTP migration is repeatable, retains recovery and replay state and accepts the original authenticator", async t => {
@@ -1338,6 +1338,31 @@ test("TOTP enrollment without a configured key never stores plaintext; legacy au
   await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret=? WHERE id=1").bind(secret).run();
   assert.equal((await (await challenge())(code())).status, 200);
   assert.equal((await state()).totp_secret, secret);
+});
+
+test("sensitive recovery requires a password, consumes atomically across operations, and works without the TOTP key", async t => {
+  const { db, state, code, security, challenge, api, password } = await totpFixture(t);
+  const codes = Array.from({ length: 4 }, () => randomBytes(8).toString("base64url").slice(0, 10).toUpperCase());
+  const hashes = codes.map(value => createHash("sha256").update(value).digest("hex"));
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret='unavailable',backup_codes=? WHERE id=1")
+    .bind(JSON.stringify(hashes)).run();
+  assert.equal((await security("2fa-disable")).status, 401);
+  assert.equal((await security("2fa-disable", { totpCode: code() })).status, 503);
+  const create = extra => api("/api/backup/archives", "POST", { action: "create", currentPassword: password, ...extra });
+  assert.equal((await create({})).status, 401);
+  assert.equal((await create({ totpCode: codes[0], currentPassword: "wrong" })).status, 401);
+  assert.deepEqual(JSON.parse((await state()).backup_codes), hashes);
+  const results = await Promise.all([create({ totpCode: codes[0].toLowerCase() }), create({ recoveryCode: codes[0] })]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 401]);
+  assert.equal((await security("2fa-disable", { totpCode: codes[0] })).status, 401);
+  assert.equal((await (await challenge())(codes[0])).status, 401);
+  assert.equal((await (await challenge())(codes[1])).status, 200);
+  assert.equal((await create({ totpCode: codes[1] })).status, 401);
+  const rotated = await security("recovery-regenerate", { totpCode: codes[2] });
+  assert.equal(rotated.status, 200);
+  assert.equal((await security("2fa-disable", { totpCode: codes[3] })).status, 401);
+  assert.equal((await security("2fa-disable", { totpCode: rotated.body.backupCodes[0] })).status, 200);
+  assert.equal((await state()).two_factor_enabled, 0);
 });
 
 test("TOTP key failure never bypasses a challenge, one-use recovery codes remain usable", async t => {

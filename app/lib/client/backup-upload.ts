@@ -1,5 +1,6 @@
 import {
   archiveFromPayload,
+  grantFromPayload,
   inspectBackupZipParts,
   requestBackup,
   type ArchiveSummary,
@@ -7,6 +8,7 @@ import {
 import { inspectBackupZip, readBackupZipEntry } from "../backup-zip.ts";
 
 type UploadEvents = {
+  proof: { currentPassword: string; totpCode: string };
   signal: AbortSignal;
   onArchive: (backup: ArchiveSummary) => void;
   onProgress: (index: number, count: number) => void;
@@ -15,7 +17,7 @@ type UploadEvents = {
 /** Upload an independently verifiable copy. Restoring it requires a distinct preview and confirmation. */
 export async function uploadBackupParts(
   files: readonly Blob[],
-  { signal, onArchive, onProgress }: UploadEvents,
+  { proof, signal, onArchive, onProgress }: UploadEvents,
   request = requestBackup,
 ) {
   const { manifest, assets } = await inspectBackupZipParts(files, inspectBackupZip, readBackupZipEntry, signal);
@@ -23,7 +25,7 @@ export async function uploadBackupParts(
   const started = await request("/api/backup/archive", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "upload-start", manifest }),
+    body: JSON.stringify({ action: "upload-start", manifest, ...proof }),
     signal,
   });
   const backup = archiveFromPayload(started);
@@ -38,6 +40,7 @@ export async function uploadBackupParts(
   ) {
     throw new Error("服务器返回的待上传图片清单不完整，请刷新核对。");
   }
+  let grant = grantFromPayload(started);
   const missing = [...new Set(started.missingAssets as string[])];
   for (let index = 0; index < missing.length; index += 1) {
     signal.throwIfAborted();
@@ -49,19 +52,21 @@ export async function uploadBackupParts(
       `/api/backup/archive?id=${encodeURIComponent(backup.id)}&sha256=${encodeURIComponent(hash)}`,
       {
         method: "PUT",
-        headers: { "content-type": "application/octet-stream" },
+        headers: { "content-type": "application/octet-stream", "x-backup-grant": grant },
         body: image,
         signal,
       },
     );
     recordProgress(archiveFromPayload(payload));
+    signal.throwIfAborted();
+    grant = grantFromPayload(payload);
   }
   signal.throwIfAborted();
   const completed = archiveFromPayload(
     await request("/api/backup/archive", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "upload-finish", id: backup.id }),
+      body: JSON.stringify({ action: "upload-finish", id: backup.id, grant }),
       signal,
     }),
   );

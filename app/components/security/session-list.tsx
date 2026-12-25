@@ -43,10 +43,10 @@ export function SessionList({
           </label>
           {data.account.twoFactorEnabled && (
             <label>
-              动态口令
+              动态口令或恢复码
               <input
-                inputMode="numeric"
-                placeholder="未使用的 6 位口令"
+                type="password" autoComplete="one-time-code"
+                placeholder="6 位动态口令或一次性恢复码"
                 value={sessionAuth.totpCode}
                 onChange={(event) => setSessionAuth({ ...sessionAuth, totpCode: event.target.value })}
               />

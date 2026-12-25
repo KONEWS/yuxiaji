@@ -47,7 +47,11 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, ...ticket }, { headers });
     }
     preRestoreBackupId = typeof body.preRestoreBackupId === "string" ? body.preRestoreBackupId : undefined;
-    if (body.action === "preview" && typeof body.id === "string") return Response.json({ ok: true, ...await previewArchiveRestore(runtime, user, body.id) }, { headers });
+    if (body.action === "preview" && typeof body.id === "string") {
+      const denied = await sensitiveCheck(request, current.account, body);
+      if (denied) return denied;
+      return Response.json({ ok: true, ...await previewArchiveRestore(runtime, user, body.id) }, { headers });
+    }
     if (body.action === "restore" && typeof body.id === "string" && typeof body.expectedFingerprint === "string" && body.confirmed === true) {
       const { id, expectedFingerprint } = body;
       const denied = body.grant !== undefined
@@ -62,13 +66,23 @@ export async function POST(request: Request) {
       }
       return Response.json({ ok: true, ...result }, { headers });
     }
-    const result = await withBackupLock(env.BUCKET, user, async (assertBackupLease) => {
-      const locked = { ...runtime, assertBackupLease };
-      if (body.action === "upload-start") return startArchiveUpload(locked, user, body.manifest);
-      if (body.action === "upload-finish" && typeof body.id === "string") return { backup: await finishArchiveUpload(locked, user, body.id) };
-      throw new SiteBackupError("请先预览并确认恢复，或选择有效的备份操作");
-    });
-    return Response.json({ ok: true, ...result }, { headers });
+    if (body.action === "upload-start") {
+      const denied = await sensitiveCheck(request, current.account, body);
+      if (denied) return denied;
+      const result = await withBackupLock(env.BUCKET, user, (assertBackupLease) =>
+        startArchiveUpload({ ...runtime, assertBackupLease }, user, body.manifest));
+      const ticket = await issueBackupGrant(current, ["upload", user, result.id]);
+      return Response.json({ ok: true, ...result, ...ticket }, { headers });
+    }
+    if (body.action === "upload-finish" && typeof body.id === "string") {
+      const id = body.id;
+      const denied = await checkBackupGrant(current, ["upload", user, id], body.grant);
+      if (denied) return denied;
+      const backup = await withBackupLock(env.BUCKET, user, (assertBackupLease) =>
+        finishArchiveUpload({ ...runtime, assertBackupLease }, user, id));
+      return Response.json({ ok: true, backup }, { headers });
+    }
+    throw new SiteBackupError("请先预览并确认恢复，或选择有效的备份操作");
   } catch (error) { return failure(error, preRestoreBackupId); }
 }
 export async function PUT(request: Request) {
@@ -76,8 +90,12 @@ export async function PUT(request: Request) {
   if (current instanceof Response) return current;
   try {
     const url = new URL(request.url); const user = getCurrentUser();
+    const id = url.searchParams.get("id") || "";
+    const denied = await checkBackupGrant(current, ["upload", user, id], request.headers.get("x-backup-grant"));
+    if (denied) return denied;
     const bytes = await readLimitedBody(request, 8 * 1024 * 1024);
-    const backup = await withBackupLock(env.BUCKET, user, (assertBackupLease) => uploadArchiveAsset({ ...runtime, assertBackupLease }, user, url.searchParams.get("id") || "", url.searchParams.get("sha256") || "", bytes));
-    return Response.json({ ok: true, backup }, { headers });
+    const backup = await withBackupLock(env.BUCKET, user, (assertBackupLease) => uploadArchiveAsset({ ...runtime, assertBackupLease }, user, id, url.searchParams.get("sha256") || "", bytes));
+    const ticket = await issueBackupGrant(current, ["upload", user, id]);
+    return Response.json({ ok: true, backup, ...ticket }, { headers });
   } catch (error) { return failure(error); }
 }
