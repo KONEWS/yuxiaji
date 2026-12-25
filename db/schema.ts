@@ -160,6 +160,12 @@ export const mediaStorageLinks = sqliteTable(
     index("media_storage_links_user_idx").on(table.userKey),
     index("media_storage_links_media_idx").on(table.userKey, table.mediaId),
     index("media_storage_links_provider_path_lookup_idx").on(table.userKey, table.mediaId, table.provider, table.path),
+    uniqueIndex("media_storage_links_archive_key_idx")
+      .on(table.userKey, table.mediaId, table.provider, table.operationKey)
+      .where(sql`${table.operationKey} <> ''`),
+    uniqueIndex("media_storage_links_location_idx")
+      .on(table.userKey, table.mediaId, table.provider, table.path, table.url)
+      .where(sql`${table.path} <> '' AND ${table.url} <> ''`),
     uniqueIndex("media_storage_links_primary_idx")
       .on(table.userKey, table.mediaId)
       .where(sql`${table.isPrimary} = 1`),

@@ -106,6 +106,66 @@ beforeEach(async () => {
   ]);
 });
 
+test("site and legacy import preflight identify duplicate associations without exposing their values or changing live rows", async () => {
+  const before = await snapshot();
+  const legacy = await collection();
+  for (const byKey of [true, false]) {
+    const backup = structuredClone(before);
+    delete backup.sequences;
+    const link = backup.tables.media_storage_links[0];
+    link.operation_key = byKey ? "private-share-key" : "";
+    backup.tables.media_storage_links.push({ ...link, id: 302, is_primary: 0, note: "keep this difference",
+      path: byKey ? "/unrelated" : link.path });
+    backup.counts.storageLinks++;
+    backup.tables.user_subjects[0].note = "must not apply";
+    const payload = structuredClone(legacy);
+    const links = payload.subjects.find(row => row.id === 20).storageLinks;
+    links[0].operationKey = link.operation_key;
+    links.push({ ...links[0], provider: " MEGA ", isPrimary: false, note: "keep this difference",
+      url: "https://EXAMPLE.com:443/share", path: byKey ? "/unrelated" : links[0].path });
+    recountCollection(payload);
+    const responses = [
+      await api("/__test/site/parse", backup),
+      await api("/__test/site/restore", { backup, expectedCurrent: before }),
+      await api("/api/backup/import", { mode: "preview", backup: payload }),
+      await api("/api/backup/import", { mode: "import", backup: payload, currentPassword, confirmed: true }),
+    ];
+    for (const [i, result] of responses.entries()) {
+      assert.equal(result.status, 400, JSON.stringify(result.body));
+      assert.equal(result.body.code, "backup_storage_conflict");
+      assert.match(result.body.error, i < 2 ? /#20.*#301.*#302/ : /备份画廊.*第 1 和第 2 条/);
+      assert.match(result.body.error, byKey ? /归档操作键/ : /路径和分享链接/);
+      assert.doesNotMatch(result.body.error, /private-share-key|https:|\/archive|keep this difference/);
+      assert.equal(result.body.preImportBackup, undefined);
+    }
+    assert.deepEqual(businessContent(await snapshot()), businessContent(before));
+  }
+});
+
+test("v1 site and collection backups keep distinct providers, alternate destinations and incomplete locations", async () => {
+  const current = await snapshot();
+  const backup = structuredClone(current);
+  delete backup.sequences;
+  const links = backup.tables.media_storage_links;
+  links[0].operation_key = "one";
+  for (const change of [
+    { provider: "baidu" }, { path: "/other", operation_key: "two" },
+    { url: "https://example.com/another", operation_key: "three" },
+    { url: "", operation_key: "" }, { url: "", operation_key: "" },
+    { path: "", operation_key: "" }, { path: "", operation_key: "" },
+  ]) links.push({ ...links[0], id: 301 + links.length, is_primary: 0, ...change });
+  backup.counts.storageLinks = links.length;
+  const restored = await api("/__test/site/restore", { backup, expectedCurrent: current });
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  const after = await snapshot();
+  assert.deepEqual(after.tables.media_storage_links, links);
+  assert.ok(after.sequences.media_storage_links >= links.at(-1).id);
+  const payload = await collection();
+  const imported = await api("/api/backup/import", { mode: "import", confirmed: true, currentPassword, backup: payload });
+  assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  assert.equal((await snapshot()).counts.storageLinks, links.length);
+});
+
 test("site export captures all business tables, historical tags and settings without credentials or other owners", async () => {
   const backup = await snapshot();
   assert.equal(backup.format, "yuexiaji-site-backup");

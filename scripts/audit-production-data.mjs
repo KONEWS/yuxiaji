@@ -91,9 +91,9 @@ const groups = [
   group(`(SELECT count(*) FILTER (WHERE state='verified' AND manifest_sha256 <> '') AS verified
     FROM media_storage_links WHERE operation_key <> ''
     GROUP BY user_key,media_id,provider,operation_key HAVING count(*) > 1)`,
-  { repeatedArchiveKeys: "verified > 0" }, { repeatedUnverifiedKeys: "verified = 0" }),
-  group(`(SELECT count(*) AS n FROM media_storage_links GROUP BY user_key,media_id,provider,path,url
-    HAVING count(*) > 1)`, {}, { repeatedStorageLocations: null }),
+  { repeatedArchiveKeys: null }, { repeatedUnverifiedKeys: "verified = 0" }),
+  group(`(SELECT path,url FROM media_storage_links GROUP BY user_key,media_id,provider,path,url
+    HAVING count(*) > 1)`, { repeatedArchiveLocations: "path <> '' AND url <> ''" }, { repeatedStorageLocations: null }),
 
   group("user_devices", {
     deviceIdentity: `${integer("id", 1)} OR ${blank("name")} OR ${blank("category")}`,

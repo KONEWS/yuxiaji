@@ -13,7 +13,7 @@ import { GalleryInputError, sanitizeGalleryImages } from "../../../lib/gallery-i
 import { MediaStorageLinkValidationError, sanitizeMediaStorageLink } from "../../../lib/media-storage-links";
 import {
   COLLECTION_BACKUP_TABLE_NAMES, exportCollectionSnapshot, siteBackupFingerprint,
-  siteBackupGuardStatements, siteBackupWriteError, SiteBackupError, type SiteBackup,
+  siteBackupGuardStatements, siteBackupWriteError, SiteBackupError, type SiteBackup, validateBackupStorageLinks,
 } from "../../../lib/site-backup-data";
 import { TagInputError, validateTagList } from "../../../lib/media-tags";
 import { sanitizeSubject } from "../../../lib/media-subject";
@@ -59,6 +59,7 @@ export async function POST(request: Request) {
       // text instead of applying the ordinary form input's whitespace cleanup.
       const images = sanitizedImages.map((image, index) => ({ ...image, sourceUrl: subject.images[index].sourceUrl }));
       const links = subject.storageLinks.map((link) => sanitizeMediaStorageLink({ ...link, verifiedAt: link.verifiedAtMs }));
+      validateBackupStorageLinks(links, `《${subject.title}》`);
       if (links.filter((link) => link.isPrimary).length > 1) throw new CollectionBackupError(`《${subject.title}》存在多个主存储关联`);
       // Legacy exports flatten the two tag columns. Restore any overflow
       // into the historical column instead of truncating it during import.

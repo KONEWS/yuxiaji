@@ -679,6 +679,32 @@ screens("disabling two-factor authentication hides obsolete recovery codes", asy
   await shot("account");
 });
 
+screens("an exact storage duplicate shows the conflict and keeps the unsaved draft", async ({ db, page, shot }) => {
+  await db.prepare("INSERT INTO media_storage_links(user_key,media_id,provider,path,url,is_primary,created_at,updated_at) VALUES(?,4,'mega','/动画/冬日来信','https://example.invalid/letter',1,1,1)")
+    .bind(owner).run();
+  await openLibrary(page);
+  await page.locator(".anime-card").filter({ hasText: "冬日来信" }).getByRole("button", { name: /详情/ }).first().click();
+  const drawer = page.locator(".detail-drawer");
+  await action(drawer, "编辑").click();
+  const storage = drawer.locator(".detail-storage-links");
+  await storage.locator(".detail-source-links-toggle").click();
+  await storage.locator(".detail-storage-add").click();
+  await storage.getByLabel("网盘链接").fill("https://example.invalid/letter");
+  await storage.getByLabel("网盘路径").fill("/动画/冬日来信");
+  await action(storage.locator(".detail-storage-editor"), "保存").click();
+  const alert = storage.getByRole("alert");
+  await alert.filter({ hasText: /相同路径和分享链接/ }).waitFor();
+  assert.equal(await storage.getByLabel("网盘路径").inputValue(), "/动画/冬日来信");
+  assert.equal(await storage.locator("article").count(), 1);
+  await alert.scrollIntoViewIfNeeded();
+  assert.ok(await alert.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await shot("storage-duplicate");
+  await storage.getByLabel("网盘路径").fill("/动画/冬日来信/第二份");
+  await action(storage.locator(".detail-storage-editor"), "保存").click();
+  await storage.locator("article").nth(1).waitFor();
+  assert.equal(await alert.count(), 0);
+});
+
 screens("archive review reflects provider IDs and saved links without exporting paths", async ({ db, page, shot }) => {
   for (const [id, metadata] of [[1, { tmdbId: 123 }], [2, { vndbId: "v42" }], [3, { sources: { anilist: "456" } }]]) {
     await db.prepare("UPDATE user_subjects SET metadata=? WHERE id=?").bind(JSON.stringify(metadata), id).run();
@@ -1083,6 +1109,38 @@ screens("a ZIP download verifies the account before submitting the scoped grant"
   assert.ok(!download.url().includes("grant") && !download.url().includes(password));
   assert.equal(readFileSync(await download.path()).subarray(0, 2).toString(), "PK");
   assert.ok(await backups.isVisible());
+});
+
+screens("archive preview names conflicting backup IDs and blocks confirmation", async ({ db, worker, page, shot }) => {
+  await db.prepare("INSERT INTO media_storage_links(id,user_key,media_id,provider,path,operation_key,created_at,updated_at) VALUES(21,?,4,'mega','/first','fixture-private',1,1)")
+    .bind(owner).run();
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await page.getByText("数据备份", { exact: true }).first().click();
+  const backups = page.locator(".backup-panel");
+  await action(backups, "创建完整备份").click();
+  const preview = action(backups, "预览恢复");
+  await preview.waitFor();
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const prefix = "backups-v2/" + createHash("sha256").update(owner).digest("hex") + "/records/";
+  const [{ key }] = (await bucket.list({ prefix })).objects;
+  const record = await (await bucket.get(key)).json();
+  const { format, version, tables, counts, sequences } = record.manifest.data;
+  tables.media_storage_links.push({ ...tables.media_storage_links[0], id: 22, path: "/second" });
+  counts.storageLinks++;
+  sequences.media_storage_links = 22;
+  record.counts = counts;
+  record.manifest.dataSha256 = createHash("sha256").update(JSON.stringify({ format, version, tables, counts, sequences })).digest("hex");
+  await bucket.put(key, JSON.stringify(record));
+  await preview.click();
+  const error = backups.getByText(/收藏 #4.*#21.*#22.*归档操作键/).first();
+  await error.waitFor();
+  await error.scrollIntoViewIfNeeded();
+  assert.doesNotMatch(await error.innerText(), /fixture-private/);
+  assert.ok(await error.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  assert.equal(await backups.locator(".backup-restore-preview").count(), 0);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM media_storage_links").first()).n, 1);
+  await shot("backup-duplicate");
 });
 
 screens("archive preview requires confirmation and cancellation keeps the library intact", async ({ db, page, control, shot }) => {

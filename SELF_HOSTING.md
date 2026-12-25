@@ -59,6 +59,12 @@ path 的私有归档；Hermes 的 MEGA 完整交付流程会另外要求 active 
 
 归档已上传但登记请求超时时，先查 `GET /api/agent/operations?idempotencyKey=...`，再用原请求与原幂等键重试登记。对带 `verified` 状态、归档操作键和清单摘要的创建请求，网站按媒体、provider、操作键查找已登记的链接。清单和请求中的归档字段一致时复用关联并补齐未确认的回执，返回 HTTP 200 和 `reconciled: true`。同一归档并发登记只创建一条链接。清单变化、有多条旧记录或已有字段不匹配时返回 409，需先读回原关联核对。
 
+迁移 `0035_storage_archive_uniqueness.sql` 将约束限定在同一用户、媒体条目和存储提供方。所有状态的非空 `operationKey` 只能使用一次。路径及分享链接均非空时，这一组合也只能使用一次。请求幂等键用于同一个请求重试，不能代替归档操作键。
+
+- 同一份已验证归档的完整重试仍按上面的约定复用记录。
+- HTTP 409 的 `storage_archive_key_conflict` 表示归档操作键冲突，`storage_location_conflict` 表示路径和分享链接重复。先读取原关联并核对清单，不自动换键、覆盖、重新上传或删除文件。
+- 更新原关联时携带该关联最新的 `expectedUpdatedAt`。收到 `storage_conflict` 先核对版本差异。其他条目、其他提供方、仅路径的私有归档和仅网址的分享仍可分别登记。
+
 画廊（`visual`）不支持评分。网页与 Agent 媒体接口忽略画廊的 `score` 和 `globalScore`，返回条目时省略这两个字段。通过 MCP 新建或编辑画廊时请勿提交评分字段。
 
 ### Agent 画廊上传

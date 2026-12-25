@@ -142,6 +142,8 @@ description: 用户明确要求查询或维护月下集收藏、画廊或存储�
 
 Hermes 完成原图归档和完整校验后，按 [storage.v1](SELF_HOSTING.md#稳定接口) 向 `/api/agent/storage` 登记存储关联，再用 `GET /api/agent/storage?mediaId=…` 核对 `provider`、`operationKey`、`objectCount`、`totalBytes` 和 `manifestSha256`。登记超时先对账，不重复上传原图。`verified` 只表示归档校验通过，分享能否下载须单独验证。
 
+登记前先按条目和网盘核对已有存储关联。归档操作键重复，或非空路径、非空分享链接同时相同，都会触发保护。收到 `storage_archive_key_conflict` 或 `storage_location_conflict` 时停止新建，核对原关联和清单。不要换键绕过冲突，也不要因此重传或删除网盘文件。
+
 ### 回归清单
 
 用合成数据和模拟服务覆盖以下场景，避免写入真实收藏。

@@ -371,7 +371,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0034 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0035 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -383,9 +383,10 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   const security = "0032_totp_step.sql";
   const aliases = "0033_tag_aliases.sql";
   const usage = "0034_agent_upload_usage.sql";
+  const storage = "0035_storage_archive_uniqueness.sql";
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
-    if (![retention, security, aliases, usage].includes(name)) db.exec(migration(name));
+    if (![retention, security, aliases, usage, storage].includes(name)) db.exec(migration(name));
   }
   const read = sql => remoteSchema(sql, async () => ({
     stdout: JSON.stringify(sql.split(";").map(q => q.trim()).filter(Boolean)
@@ -436,9 +437,23 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   await blocked(/filter mismatch/);
   db.exec("ROLLBACK TO invalid; RELEASE invalid");
   db.exec(uploadSql.shift());
+  const [archiveKey, location] = migration(storage).split("--> statement-breakpoint");
+  for (const [definition, index, modified] of [
+    [archiveKey, /media_storage_links_archive_key_idx/, archiveKey.replace("UNIQUE ", "")],
+    [location, /media_storage_links_location_idx/, location.replace(" AND ", " OR ")],
+  ]) {
+    await blocked(index);
+    for (const invalid of [modified, definition.replace("`provider`,", ""), definition.replace("<> ''", "<> ' '")]) {
+      db.exec("SAVEPOINT wrong_index");
+      db.exec(invalid);
+      await blocked(index);
+      db.exec("ROLLBACK TO wrong_index; RELEASE wrong_index");
+    }
+    db.exec(definition);
+  }
   await simulate();
   assert.deepEqual(trace, steps);
-  for (const file of [retention, security, aliases, usage]) {
+  for (const file of [retention, security, aliases, usage, storage]) {
     db.prepare("DELETE FROM d1_migrations WHERE name=?").run(file);
     await blocked(/migration not recorded/);
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(file);

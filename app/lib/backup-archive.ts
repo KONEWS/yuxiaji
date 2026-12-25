@@ -1,6 +1,6 @@
 import { backupCoverHashes } from "./backup-cover-hashes";
 import { crc32 as nativeCrc32 } from "node:zlib";
-import { exportSiteBackup, parseSiteBackup, restoredSequences, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "./site-backup-data";
+import { exportSiteBackup, parseSiteBackup, restoredSequences, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, validateSiteStorageLinks, type SiteBackup } from "./site-backup-data";
 import { putVersionedImage } from "./versioned-image";
 import { type ArchiveKind, type ArchiveSummary, type ArchiveRecord, type BackupEnv, MAX_ASSET_BYTES, JSON_HEADERS, HASH, backupUser, backupSha256, root, recordKey, blobKey, readJson, summary, saveRecord, readRecord, withBackupLock, getBackupSettings, listBackupArchives } from "./backup/archive-store";
 import { collectSources, detectImage, parseArchiveManifest } from "./backup/archive-assets";
@@ -101,6 +101,9 @@ async function saveRestoreProgress(env: BackupEnv, key: string, progress: Restor
 export async function restoreBackupArchive(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId?: string) {
   const record = await readRecord(env.BUCKET, user, id);
   if (record.status !== "complete" || !HASH.test(fingerprint)) throw new SiteBackupError("请先预览完整备份后再恢复");
+  // A direct or resumed restore may have been previewed before migration 0035.
+  // Reject duplicate links before creating a safety copy or writing any image.
+  validateSiteStorageLinks(record.manifest.data.tables.media_storage_links);
   const current = await exportSiteBackup(env.DB, user);
   const currentHash = await siteBackupFingerprint(current);
   if (!preRestoreBackupId) {

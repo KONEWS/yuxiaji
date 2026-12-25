@@ -389,6 +389,42 @@ test("offline upload rejects changed data hashes and corrupt PNGs, then accepts 
   assert.deepEqual((await download(id)).manifest, zip.manifest);
 });
 
+test("old ZIP with duplicate storage remains downloadable but cannot begin or resume a restore", async () => {
+  const { id } = await createComplete();
+  const path = "/api/backup/archive";
+  const { expectedFingerprint } = (await api(path, { action: "preview", id })).body;
+  const apply = { action: "restore", id, expectedFingerprint, confirmed: true, currentPassword };
+  const pending = await api(path, apply);
+  assert.equal(pending.status, 202);
+  await complete(pending.body.preRestoreBackupId);
+  const key = backupPrefix + "records/" + id + ".json";
+  const record = await (await request("/__test/object?key=" + encodeURIComponent(key))).json();
+  const { manifest } = record;
+  const { format, version, tables, counts } = manifest.data;
+  delete manifest.data.sequences;
+  const link = tables.media_storage_links[0];
+  link.url = "https://fixture.invalid/share";
+  tables.media_storage_links.push({ ...link, id: 302, note: "second copy" });
+  counts.storageLinks++;
+  record.counts = counts;
+  // A valid historical fingerprint must be calculated before applying today's business rules.
+  manifest.dataSha256 = sha256(JSON.stringify({ format, version, tables, counts }));
+  await putObject(key, JSON.stringify(record), "application/json");
+  const before = await data();
+  const keys = () => api("/__test/objects").then(r => r.body.keys);
+  const original = await keys();
+  assert.deepEqual((await download(id)).manifest, manifest);
+  for (const body of [{ action: "preview", id }, { action: "upload-start", manifest }, apply,
+    { ...apply, grant: pending.body.grant, preRestoreBackupId: pending.body.preRestoreBackupId }]) {
+    const rejected = await api(path, body);
+    assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.code, "backup_storage_conflict");
+    assert.match(rejected.body.error, /#20.*#301.*#302.*路径和分享链接/);
+    assert.equal((await data()).fingerprint, before.fingerprint);
+    assert.deepEqual(await keys(), original);
+  }
+});
+
 test("restore previews become invalid after a concurrent live edit", async () => {
   const backup = await createComplete();
   const preview = await api("/api/backup/archive", { action: "preview", id: backup.id });

@@ -159,6 +159,69 @@ test("verified archives reconcile lost receipts and concurrent registrations wit
   assert.equal(links.body.storageLinks[0].manifestSha256, body.manifestSha256);
 });
 
+test("Nova and Hikari register one verified archive, with distinct conflicts for a changed key or location", async () => {
+  const path = "/api/agent/storage";
+  const body = { mediaId: 71, provider: "mega", path: "/fixture", url: "https://fixture.invalid/a",
+    label: "Archive", isPrimary: true, ...lifecycle, verifiedAt: new Date(lifecycle.verifiedAt).toISOString() };
+  const calls = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+    api(path, "POST", body, i % 2 ? "test-hikari-token" : undefined, "same-archive-" + i)));
+  assert.deepEqual(calls.map(r => r.status).sort(), [200, 200, 200, 200, 200, 200, 200, 201]);
+  assert.equal(new Set(calls.map(r => r.body.storageLink.id)).size, 1);
+  const original = calls[0].body.storageLink;
+  for (const [i, change, code] of [
+    [1, { manifestSha256: "e".repeat(64) }, "storage_archive_key_conflict"],
+    [2, { path: "/other", state: "linked" }, "storage_archive_key_conflict"],
+    [3, { operationKey: "new-operation" }, "storage_location_conflict"],
+    [4, { operationKey: "", manifestSha256: "" }, "storage_location_conflict"],
+  ]) {
+    const post = () => api(path, "POST", { ...body, ...change }, undefined, "archive-collision-" + i);
+    const conflict = await post();
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, code);
+    assert.doesNotMatch(JSON.stringify(conflict.body), /主存储|fixture\.invalid|UNIQUE|INSERT INTO/);
+    const replay = await post();
+    assert.equal(replay.replay, "true");
+    assert.equal(replay.body.code, code);
+  }
+  assert.deepEqual((await api(path + "?mediaId=71")).body.storageLinks, [original]);
+  for (const [i, change] of [{ mediaId: 72 }, { provider: "baidu" }].entries()) {
+    assert.equal((await api(path, "POST", { ...body, ...change }, undefined, "legal-archive-" + i)).status, 201);
+  }
+});
+
+test("simultaneous unkeyed registrations and later evidence backfill cannot recreate duplicate links", async () => {
+  const path = "/api/agent/storage";
+  const plain = { mediaId: 73, provider: "mega", path: "/same", url: "https://fixture.invalid/share" };
+  const calls = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+    api(path, "POST", plain, i % 2 ? "test-hikari-token" : undefined, "old-style-" + i)));
+  assert.equal(calls.filter(r => r.status === 201).length, 1);
+  assert.equal(calls.filter(r => r.status === 409 && r.body.code === "storage_location_conflict").length, 7);
+  const original = calls.find(r => r.status === 201).body.storageLink;
+  const target = link => ({ mediaId: 73, id: link.id, expectedUpdatedAt: link.updatedAt });
+  const backfill = await api(path, "PATCH", { ...target(original), ...lifecycle }, undefined, "backfill");
+  assert.equal(backfill.status, 200);
+  const browser = "/api/media/storage";
+  for (const change of [{ url: "" }, { url: "" }, { path: "" }, { path: "" },
+    { url: "https://fixture.invalid/other" }, { path: "/other" }]) {
+    assert.equal((await api(browser, "POST", { ...plain, ...change })).status, 201);
+  }
+  const before = (await api(browser + "?mediaId=73")).body.storageLinks;
+  const second = before.find(link => link.path === "/other");
+  const keyed = await api(path, "PATCH", { ...target(second), ...lifecycle, isPrimary: true }, undefined, "backfill-second");
+  assert.equal(keyed.status, 409);
+  assert.equal(keyed.body.code, "storage_archive_key_conflict");
+  for (const [method, body] of [["POST", { ...plain, provider: " MEGA " }], ["PATCH", { ...target(second), path: plain.path }]]) {
+    const conflict = await api(browser, method, { ...body, isPrimary: true });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, "storage_location_conflict");
+    assert.match(conflict.body.error, /路径和分享链接/);
+  }
+  assert.deepEqual((await api(browser + "?mediaId=73")).body.storageLinks, before);
+  const edit = await api(browser, "PATCH", { ...target(backfill.body.storageLink), note: "permitted" });
+  assert.equal(edit.status, 200);
+  assert.equal(edit.body.storageLink.operationKey, lifecycle.operationKey);
+});
+
 test("tag alias preview counts current owned entries and rejects a changed selection", async () => {
   await sql([
     "UPDATE user_subjects SET tags=json_array('source-tag') WHERE id IN (8, 901)",

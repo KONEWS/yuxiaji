@@ -7,7 +7,22 @@ import {
   presentMediaStorageLink,
 } from "../app/lib/media-storage-links.ts";
 import { groupStorageLinkRows, normalizeStorageMediaIds, queryStorageLinkBatches } from "../app/lib/media-storage-link-batches.ts";
+import { storageConstraintConflict } from "../app/lib/storage-link-conflicts.ts";
 import { GALLERY_IMAGE_QUERY_BATCH_SIZE, groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "../app/lib/gallery-image-batches.ts";
+
+test("D1 conflicts distinguish the primary, archive key and complete location despite shared leading columns", () => {
+  for (const [fields, name, code] of [
+    ["user_key,media_id", "primary", "storage_primary_conflict"],
+    ["user_key,media_id,provider,operation_key", "archive_key", "storage_archive_key_conflict"],
+    ["user_key,media_id,provider,path,url", "location", "storage_location_conflict"],
+  ]) {
+    const columns = fields.split(",").map(field => "media_storage_links." + field).join(", ");
+    assert.equal(storageConstraintConflict("D1_ERROR: UNIQUE constraint failed: " + columns + ": SQLITE_CONSTRAINT"), code);
+    assert.equal(storageConstraintConflict("UNIQUE constraint failed: index 'media_storage_links_" + name + "_idx'"), code);
+  }
+  assert.equal(storageConstraintConflict("UNIQUE constraint failed: media_storage_links.id"), undefined);
+  assert.equal(storageConstraintConflict("FOREIGN KEY constraint failed"), undefined);
+});
 
 test("normalizes provider, label and absolute web URL", () => {
   assert.deepEqual(sanitizeMediaStorageLink({

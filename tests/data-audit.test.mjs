@@ -65,7 +65,7 @@ test("empty, custom-owner and historical data are counted without exposing value
       ('private-fixture',2,'p','private-fixture','same','verified',1,1),
       ('private-fixture',2,'p2','private-fixture','same','linked',1,1),
       ('private-fixture',3,'p','private-fixture','same','uncertain',1,1),
-      ('private-fixture',3,'p','private-fixture','same','failed',1,1);
+      ('private-fixture',3,'p','private-fixture','','failed',1,1);
     INSERT INTO user_devices (user_key,name,category,price,rating,tags,cover_offset_x,updated_at)
       VALUES ('private-fixture','private-fixture','my_category',1.25,0,'tag、tag',-49.5,1);
     INSERT INTO anime_airing_schedule (subject_id,title,weekday,season,year,source,last_checked,created_at,updated_at)
@@ -83,9 +83,56 @@ test("empty, custom-owner and historical data are counted without exposing value
   assert.ok(Object.values(report.review).every(n => n === 0));
   assert.deepEqual(report.baseline, {
     ownerDomains: 1, mediaRows: 4, mediaLegacyTags: 2, mediaLegacyTypes: 1, mediaProgressAboveTotal: 1,
-    imageRows: 2, noCoverGroups: 2, storageRows: 4, noPrimaryGroups: 2, repeatedStorageLocations: 1, repeatedUnverifiedKeys: 1,
+    imageRows: 2, noCoverGroups: 2, storageRows: 4, noPrimaryGroups: 2, repeatedStorageLocations: 1, repeatedUnverifiedKeys: 0,
     deviceRows: 1, deviceLegacyTags: 1, preferenceRows: 1, scheduleRows: 1, restoredCoverRows: 1, operationRows: 3,
   });
+});
+
+test("0035 preserves old links and the sequence, then enforces both identities even outside the API", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const upgrade = "0035_storage_archive_uniqueness.sql";
+  for (const file of readdirSync("drizzle").filter(file => file.endsWith(".sql") && file < upgrade).sort()) {
+    db.exec(readFileSync(join("drizzle", file), "utf8"));
+  }
+  db.exec(`
+    INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (1,'fixture','visual','a',1),(2,'fixture','visual','b',1);
+    INSERT INTO media_storage_links(user_key,media_id,provider,path,url,operation_key,note,is_primary,created_at,updated_at) VALUES
+      ('fixture',1,'p','/a','https://example.invalid/a','archive-a','keep',1,1,1),
+      ('fixture',1,'p','/b','https://example.invalid/b','','other',0,1,1),
+      ('fixture',1,'p','/a','','','private',0,1,1),
+      ('fixture',2,'p','/a','https://example.invalid/a','archive-a','other media',1,1,1),
+      ('fixture',1,'p2','/a','https://example.invalid/a','archive-a','second provider',0,1,1);
+    UPDATE sqlite_sequence SET seq=50 WHERE name='media_storage_links';
+  `);
+  const rows = () => db.prepare("SELECT * FROM media_storage_links ORDER BY id").all();
+  const original = rows();
+  db.exec(readFileSync(join("drizzle", upgrade), "utf8"));
+  assert.deepEqual(rows(), original);
+  assert.throws(() => db.exec("UPDATE media_storage_links SET operation_key='archive-a' WHERE id=2"), /UNIQUE.*operation_key/);
+  assert.throws(() => db.exec("UPDATE media_storage_links SET url='https://example.invalid/a' WHERE id=3"), /UNIQUE.*path.*url/);
+  assert.deepEqual(rows(), original);
+  const saved = db.prepare("INSERT INTO media_storage_links(user_key,media_id,provider,path,created_at,updated_at) VALUES('fixture',1,'p','/a',1,1)").run();
+  assert.equal(saved.lastInsertRowid, 51);
+});
+
+test("the audit reports both 0035 blockers before migration, including unverified keys", async t => {
+  const { db, audit } = fixture(t);
+  db.exec(`
+    DROP INDEX media_storage_links_archive_key_idx;
+    DROP INDEX media_storage_links_location_idx;
+    INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (1,'fixture','visual','a',1);
+    INSERT INTO media_storage_links(user_key,media_id,provider,path,url,operation_key,created_at,updated_at) VALUES
+      ('fixture',1,'p','/a','','unverified',1,1),('fixture',1,'p','/b','','unverified',1,1),
+      ('fixture',1,'p','/c','https://private-fixture.invalid/share','',1,1),
+      ('fixture',1,'p','/c','https://private-fixture.invalid/share','',1,1);
+  `);
+  const report = await audit();
+  assert.equal(report.status, "review");
+  assert.equal(report.review.repeatedArchiveKeys, 1);
+  assert.equal(report.review.repeatedArchiveLocations, 1);
+  assert.equal(report.baseline.repeatedUnverifiedKeys, 1);
+  assert.equal(report.baseline.repeatedStorageLocations, 1);
 });
 
 test("upload statistics cover confirmed rows only and partial legacy rows are flagged", async t => {
@@ -118,6 +165,7 @@ test("orphaned children, cross-owner references and duplicate groups stay distin
     PRAGMA foreign_keys=OFF;
     DROP INDEX user_subject_images_subject_thumbnail_idx;
     DROP INDEX media_storage_links_primary_idx;
+    DROP INDEX media_storage_links_archive_key_idx;
     DROP TRIGGER media_storage_links_limit_insert;
     INSERT INTO user_subject_images(user_key,subject_id,thumbnail,is_cover,created_at,updated_at) VALUES
       ('private-fixture',1,'/1',1,1,1),('private-fixture',2,'/2',1,1,1),
