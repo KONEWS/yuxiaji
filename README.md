@@ -98,6 +98,8 @@
 
 ## Hermes Agent Skill 开发规范
 
+想从零创建 Skill，可以参考 [Agent Skill 创建与脚本管理指南](https://github.com/KONEWS/agent-skill-guide)。教程介绍如何编写 `SKILL.md`、管理和测试脚本，并提供可离线运行的月下集与 Hermes 示例。
+
 以 Hermes 的 `yuexiaji-manager` 为例，“查月下集 `#42` 的进度”只读，“把 `#42` 的进度改到第 6 集”才写入。普通作品推荐不触发收藏操作。下载和原图归档交给下载 Skill。网站仓库维护 [Agent 接口](app/api/agent)，Skill 随 Hermes 单独维护。
 
 ### 编写 Skill
