@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ESLint } from "eslint";
+import { load as parseYaml } from "js-yaml";
 import ts from "typescript";
 import { checkReleaseSource } from "../scripts/check-release-source.mjs";
 import { previousVersions } from "../scripts/record-deployment.mjs";
@@ -344,6 +345,31 @@ test("TOTP release preflight rejects an unavailable key, unknown formats, and in
   assert.match(workflow, /environment: production[\s\S]+secrets\.YUEXIAJI_TOTP_KEY_A/);
 });
 
+test("release actions are pinned and the same commit's complete artifact moves from verify to deploy", () => {
+  const workflow = file => parseYaml(readFileSync(".github/workflows/" + file, "utf8"));
+  const { verify, deploy } = workflow("cloudflare.yml").jobs;
+  for (const job of [verify, deploy, ...Object.values(workflow("secret-scan.yml").jobs)]) {
+    for (const { uses } of job.steps) if (uses) assert.match(uses, /^actions\/[\w-]+@[a-f0-9]{40}$/);
+  }
+  const artifact = (job, action) => {
+    const steps = job.steps.filter(step => step.uses?.startsWith("actions/" + action + "-artifact@"));
+    assert.equal(steps.length, 1);
+    return steps[0];
+  };
+  const upload = artifact(verify, "upload");
+  const download = artifact(deploy, "download");
+  // Update these together after verifying an actual production handoff.
+  assert.equal(upload.uses, "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"); // v7.0.2
+  assert.equal(download.uses, "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"); // v8.0.2
+  const name = "cloudflare-dist-${{ github.sha }}";
+  assert.deepEqual(upload.with, {
+    name, path: "dist/client\ndist/server\ndist/verified-release.json\n",
+    "include-hidden-files": true, "if-no-files-found": "error", "retention-days": 7,
+  });
+  assert.equal(deploy.needs, "verify");
+  assert.deepEqual(download.with, { name, path: "dist" });
+});
+
 test("release workflow limits production history reads to the master decision and preserves the final head check", () => {
   const workflow = readFileSync(".github/workflows/cloudflare.yml", "utf8");
   const verify = workflow.slice(workflow.indexOf("  verify:"), workflow.indexOf("      - name: Compare master"));
@@ -446,6 +472,7 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
     for (const invalid of [modified, definition.replace("`provider`,", ""), definition.replace("<> ''", "<> ' '")]) {
       db.exec("SAVEPOINT wrong_index");
       db.exec(invalid);
+      db.exec(definition); // IF NOT EXISTS cannot repair a wrong definition.
       await blocked(index);
       db.exec("ROLLBACK TO wrong_index; RELEASE wrong_index");
     }

@@ -27,6 +27,7 @@ export function RestoreReview({
           <p>
             恢复会以备份内容替换当前收藏、藏品、偏好和日历。当前有、备份中没有的记录会被删除；开始前会先保存当前完整备份。
           </p>
+          {restorePreview.warnings.map((warning) => <p role="status" key={warning}>{warning}</p>)}
           <table className="backup-comparison">
             <thead>
               <tr>

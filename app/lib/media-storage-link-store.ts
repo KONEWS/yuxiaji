@@ -11,7 +11,7 @@ import {
   type PresentedMediaStorageLink,
 } from "./media-storage-links";
 import { groupStorageLinkRows, normalizeStorageMediaIds, queryStorageLinkBatches } from "./media-storage-link-batches";
-import { storageConflictMessages, storageConstraintConflict, storageIdentityConflict, type StorageConflictCode, type StorageIdentity } from "./storage-link-conflicts";
+import { storageConflictMessages, storageConstraintConflict, storageIdentity, storageIdentityConflict, type StorageConflictCode, type StorageIdentity } from "./storage-link-conflicts";
 
 type Database = ReturnType<typeof getDb>;
 
@@ -97,11 +97,15 @@ export function verifiedArchiveInput(body: Record<string, unknown>) {
 }
 
 export function matchVerifiedArchive(links: PresentedMediaStorageLink[], input: MediaStorageLinkInput, body: Record<string, unknown>) {
-  const matches = links.filter((link) => link.provider === input.provider && link.operationKey === input.operationKey);
+  const identity = storageIdentity(input);
+  const matches = links.filter((link) => storageIdentityConflict(link, identity) === "storage_archive_key_conflict");
   if (!matches.length) return null;
   const [link] = matches;
-  const fields = ["path", "url", "objectCount", "totalBytes", "verifiedAt", "label", "note"] as const;
+  const stored = storageIdentity(link);
+  const fields = ["objectCount", "totalBytes", "verifiedAt", "label", "note"] as const;
   if (matches.length !== 1 || link.state !== "verified" || link.manifestSha256.toLowerCase() !== input.manifestSha256.toLowerCase()
+    || (Object.hasOwn(body, "path") && stored.path !== identity.path)
+    || (Object.hasOwn(body, "url") && stored.url !== identity.url)
     || fields.some((field) => Object.hasOwn(body, field) && link[field] !== input[field])
     || (input.isPrimary && !link.isPrimary)) {
     throw new MediaStorageLinkStoreError("归档操作键对应的存储关联或清单不一致，请读取原关联核对", 409, "storage_archive_key_conflict");

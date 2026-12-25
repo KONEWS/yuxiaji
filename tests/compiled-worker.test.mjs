@@ -13,7 +13,7 @@ const endpoint = "http://localhost/api/agent/gallery/upload";
 const display = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvB8AAAAdQ1UZ0t/+BiOh/AAA=", "base64");
 const preview = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQ1UZ0t/+BiOh/AAA=", "base64");
 
-function compiledWorker(bindings) {
+function compiledWorker(bindings, outboundService) {
   const root = resolve("dist/server");
   const config = JSON.parse(readFileSync(join(root, "wrangler.json"), "utf8"));
   const main = resolve(root, config.main);
@@ -27,7 +27,7 @@ function compiledWorker(bindings) {
     d1Databases: ["DB"],
     r2Buckets: ["BUCKET"],
     // No Images binding. Neither uploads nor retries should need it.
-    bindings,
+    bindings, outboundService,
   }));
 }
 
@@ -84,11 +84,11 @@ function uploadedPairKey(owner, body) {
   return "media-assets/" + createHash("sha256").update(owner).digest("hex") + "/gallery/" + body.assetId;
 }
 
-async function isolatedWorker(t, overrides = {}) {
+async function isolatedWorker(t, overrides = {}, outboundService) {
   const owner = "isolated-owner";
   const nova = randomUUID();
   const hikari = randomUUID();
-  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari, ...overrides });
+  const worker = compiledWorker({ DEFAULT_USER_ID: owner, YUEXIAJI_NOVA_TOKEN: nova, YUEXIAJI_HIKARI_TOKEN: hikari, ...overrides }, outboundService);
   t.after(() => worker.dispose());
   const db = await worker.getD1Database("DB");
   for (const name of readdirSync("drizzle").filter(file => file.endsWith(".sql")).sort()) {
@@ -581,6 +581,22 @@ async function browserApi({ db, worker }) {
     return { status: response.status, body: await response.json() };
   };
 }
+
+test("the catalog cover endpoint accepts short and long legacy backup titles without contacting external services", async t => {
+  const searches = [];
+  const api = await browserApi(await isolatedWorker(t, {}, async request => {
+    const body = await request.json();
+    searches.push(body.variables?.search ?? body.keyword);
+    return Response.json({ data: [] });
+  }));
+  const get = q => api("/api/cover?q=" + encodeURIComponent(q), "GET", undefined, true);
+  for (const title of ["月", "abc".repeat(52)]) {
+    assert.equal((await get(title)).status, 404);
+    assert.deepEqual(searches.splice(0), [title, title]);
+  }
+  for (const title of [" ", "x".repeat(4097)]) assert.equal((await get(title)).status, 400);
+  assert.deepEqual(searches, []);
+});
 
 test("gallery replacement requires the version of the returned list and keeps both R2 pairs on conflict", async t => {
   const fixture = await isolatedWorker(t);

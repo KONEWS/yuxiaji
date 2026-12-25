@@ -1,9 +1,10 @@
 export type TagAliases = Record<string, string>;
 export type TagAliasSnapshot = { tagAliases: TagAliases | null; tagAliasesRevision: string };
 export const MAX_TAG_ALIASES = 300;
+export const MAX_ALIAS_LENGTH = 80;
 
 export function validAliasName(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 80 && value === value.trim();
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_ALIAS_LENGTH && value === value.trim();
 }
 
 // Store pairs, not arbitrary property names. Even "__proto__" and "token" are

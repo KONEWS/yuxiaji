@@ -30,7 +30,27 @@ function isCatalogCover(value: string) {
   if (!query) return false;
   try { return !!decodeURIComponent(query.replace(/\+/g, " ")).trim(); } catch { return false; }
 }
-export async function collectSources(data: SiteBackup, user: string) {
+function invalidBackdrop(metadata: Record<string, unknown>) {
+  return metadata.backdropImage != null && typeof metadata.backdropImage !== "string";
+}
+
+// Only modify the restore copy. The original manifest and its historical
+// fingerprint must remain intact for validation, resuming and downloads.
+export function clearInvalidBackdrops(data: SiteBackup) {
+  for (const rows of [data.tables.user_subjects, data.tables.anime_airing_schedule]) {
+    for (const row of rows) {
+      const metadata = parseMetadataForBackup(String(row.metadata));
+      if (invalidBackdrop(metadata)) {
+        delete metadata.backdropImage;
+        row.metadata = JSON.stringify(metadata);
+      }
+    }
+  }
+}
+
+async function scanSources(data: SiteBackup, user: string, importing: boolean) {
+  const required = new Set<string>();
+  let invalidBackdrops = 0;
   const urls = new Set<string>();
   function visit(value: unknown, depth = 0) {
     if (depth > 35) return;
@@ -43,27 +63,28 @@ export async function collectSources(data: SiteBackup, user: string) {
       if (value !== data.tables.user_state[0] || key !== "tag_aliases_json") visit(v, depth + 1);
     });
   }
-  // Export and import must enforce the same image slots. Notes mentioning
-  // unrelated API paths remain ordinary text, including in old v1 archives.
+  // A URL used both in free text and in an image slot remains mandatory.
   const hash = await backupSha256(user);
   for (const rows of Object.values(data.tables)) for (const row of rows) {
     const metadata = "metadata" in row && typeof row.metadata === "string" ? parseMetadataForBackup(row.metadata) : {};
-    if (metadata.backdropImage != null && typeof metadata.backdropImage !== "string") {
-      throw new SiteBackupError("背景图片地址格式无效，请检查图片后重新备份");
+    if (invalidBackdrop(metadata)) {
+      if (!importing) throw new SiteBackupError("背景图片地址格式无效，请检查图片后重新备份");
+      invalidBackdrops++;
     }
     for (const [field, value] of Object.entries({ ...row, backdropImage: metadata.backdropImage })) {
       if (!["image", "thumbnail", "cover_image", "receipt_image", "avatar_image", "backdropImage"].includes(field) || typeof value !== "string") continue;
       for (const part of value.split(/\r\n|\r|\n/)) {
         const url = part.trim();
         if (field === "image" && isCatalogCover(url)) continue;
-        if (url.startsWith("/api/") && !resolveSource(url, user, hash)) {
-          throw new SiteBackupError("发现无法识别的站内图片地址，请检查图片后重新备份");
-        }
+        if (!url.startsWith("/api/")) continue;
+        if (!resolveSource(url, user, hash)) throw new SiteBackupError("发现无法识别的站内图片地址，请检查图片后重新备份");
+        required.add(url);
       }
     }
   }
   visit(data.tables);
-  for (const row of data.tables.user_state) if (Number(row.background_version) > 0) urls.add("/api/background?v=" + row.background_version);
+  for (const row of data.tables.user_state) if (Number(row.background_version) > 0) required.add("/api/background?v=" + row.background_version);
+  for (const url of required) urls.add(url);
   const sources = new Map<string, AssetSource>();
   for (const url of urls) {
     const source = resolveSource(url, user, hash); if (!source) continue;
@@ -71,7 +92,11 @@ export async function collectSources(data: SiteBackup, user: string) {
     if (previous) previous.urls.push(url); else sources.set(source.key, source);
   }
   if (sources.size > MAX_ASSETS) throw new SiteBackupError("本站图片数量超过单次备份上限");
-  return [...sources.values()];
+  return { sources: [...sources.values()], required, invalidBackdrops };
+}
+
+export async function collectSources(data: SiteBackup, user: string) {
+  return (await scanSources(data, user, false)).sources;
 }
 
 export function detectImage(bytes: Uint8Array): string | null {
@@ -83,7 +108,7 @@ export function detectImage(bytes: Uint8Array): string | null {
   return null;
 }
 
-export async function parseArchiveManifest(value: unknown, user: string): Promise<ArchiveManifest> {
+export async function parseArchiveManifest(value: unknown, user: string, warnings: string[] = []): Promise<ArchiveManifest> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new SiteBackupError("备份清单格式无效");
   const raw = value as Record<string, unknown>;
   if (raw.format !== "yuexiaji-archive" || raw.version !== 1 || typeof raw.createdAt !== "string" || !Number.isFinite(Date.parse(raw.createdAt))) throw new SiteBackupError("不支持的备份包格式或版本");
@@ -91,7 +116,8 @@ export async function parseArchiveManifest(value: unknown, user: string): Promis
   const data = parseSiteBackup(raw.data);
   if (raw.dataSha256 !== await siteBackupFingerprint(data)) throw new SiteBackupError("备份数据校验失败");
   if (!Array.isArray(raw.assets) || raw.assets.length > MAX_ASSETS) throw new SiteBackupError("备份图片清单无效");
-  const expected = await collectSources(data, user); const expectedUrls = new Map(expected.flatMap((source) => source.urls.map((url) => [url, source] as const)));
+  const { sources, required, invalidBackdrops } = await scanSources(data, user, true);
+  const expectedUrls = new Map(sources.flatMap((source) => source.urls.map((url) => [url, source] as const)));
   const seen = new Set<string>(); const hashes = new Map<string, { size: number; contentType: string; crc32: number }>();
   const assets: BackupAsset[] = raw.assets.map((item: unknown) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new SiteBackupError("备份图片条目无效");
@@ -107,14 +133,20 @@ export async function parseArchiveManifest(value: unknown, user: string): Promis
     hashes.set(asset.sha256, asset);
     return { kind: asset.kind, ...(asset.purpose ? { purpose: asset.purpose } : {}), urls: [...asset.urls], sha256: asset.sha256, size: asset.size, contentType: asset.contentType, crc32: asset.crc32 };
   });
-  if (seen.size !== expectedUrls.size) throw new SiteBackupError("备份包缺少本站图片，不能作为完整备份导入");
+  for (const url of required) {
+    if (!seen.has(url)) throw new SiteBackupError("备份包缺少本站图片，不能作为完整备份导入");
+  }
+  if (invalidBackdrops) warnings.push(`有 ${invalidBackdrops} 条背景图片地址格式无效，恢复时将按无图处理。`);
+  const missing = expectedUrls.size - seen.size;
+  if (missing) warnings.push(`备注等文本中有 ${missing} 个站内图片地址未随包保存。原文会保留，这些图片可能无法显示。`);
   const manifest: ArchiveManifest = { format: "yuexiaji-archive", version: 1, createdAt: raw.createdAt, data, dataSha256: raw.dataSha256 as string, ...(raw.coverHashes === undefined ? {} : { coverHashes: parseCoverHashes(raw.coverHashes, data) }), assets };
   if (encoder.encode(JSON.stringify(manifest)).length > MAX_MANIFEST_BYTES) throw new SiteBackupError("备份数据清单超过 20 MiB");
   return manifest;
 }
 type UploadRecord = ArchiveRecord & { uploadedHashes?: string[] };
 export async function startArchiveUpload(env: BackupEnv, user: string, value: unknown) {
-  const manifest = await parseArchiveManifest(value, user);
+  const warnings: string[] = [];
+  const manifest = await parseArchiveManifest(value, user, warnings);
   const id = "upload-" + await backupSha256(JSON.stringify(manifest));
   let record = await readJson<UploadRecord>(env.BUCKET, await recordKey(user, id));
   const assets = [...new Map(manifest.assets.map((asset) => [asset.sha256, asset])).values()];
@@ -129,7 +161,7 @@ export async function startArchiveUpload(env: BackupEnv, user: string, value: un
   }
   record.processedAssets = record.uploadedHashes?.length ?? 0;
   if (record.status !== "complete") await saveRecord(env.BUCKET, user, record);
-  return { id, backup: summary(record), missingAssets: assets.filter((asset) => !record!.uploadedHashes?.includes(asset.sha256)).map((asset) => asset.sha256) };
+  return { id, warnings, backup: summary(record), missingAssets: assets.filter((asset) => !record!.uploadedHashes?.includes(asset.sha256)).map((asset) => asset.sha256) };
 }
 export async function readLimitedBody(request: Request, maximum: number): Promise<Uint8Array> {
   if (Number(request.headers.get("content-length") || 0) > maximum) throw new SiteBackupError("上传文件超过大小限制", "backup_too_large", 413);

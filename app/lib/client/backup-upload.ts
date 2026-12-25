@@ -1,5 +1,6 @@
 import {
   archiveFromPayload,
+  archiveWarnings,
   grantFromPayload,
   inspectBackupZipParts,
   requestBackup,
@@ -73,5 +74,5 @@ export async function uploadBackupParts(
   recordProgress(completed);
   if (completed.status !== "complete")
     throw new Error("备份尚未上传完整，请重新选择这份备份的全部 ZIP 文件继续。");
-  return completed;
+  return { ...completed, warnings: archiveWarnings(started) };
 }

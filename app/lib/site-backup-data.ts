@@ -199,12 +199,18 @@ export function validateBackupStorageLinks(links: BackupLink[], subject: string)
       if (!conflict) continue;
       const pair = other.id && link.id ? `#${other.id} 和 #${link.id}` : `第 ${j + 1} 和第 ${i + 1} 条`;
       const field = conflict === "storage_archive_key_conflict" ? "归档操作键" : "路径和分享链接";
-      throw new SiteBackupError(`${subject} 有两条存储关联（${pair}）使用了相同的${field}。请核对备份或选择其他版本。`, "backup_storage_conflict");
+      throw new SiteBackupError(
+        `${subject} 有两条存储关联（${pair}）使用了相同的${field}。恢复未开始，当前数据未改变。` +
+        "网站不会自动合并重复关联，请保留原包。备份记录中的这份备份仍可下载。" +
+        "请按收藏名核对原包中的存储关联，或选择其他备份版本。", "backup_storage_conflict",
+      );
     }
   }
 }
 
-export function validateSiteStorageLinks(rows: SiteBackupRow[]) {
+export function validateSiteStorageLinks(tables: SiteBackup["tables"]) {
+  const rows = tables.media_storage_links;
+  if (rows.length < 2) return;
   const groups = new Map<number, BackupLink[]>();
   for (const row of rows) {
     const mediaId = Number(row.media_id);
@@ -214,7 +220,11 @@ export function validateSiteStorageLinks(rows: SiteBackupRow[]) {
       path: String(row.path), url: String(row.url) });
     groups.set(mediaId, links);
   }
-  for (const [mediaId, links] of groups) validateBackupStorageLinks(links, `收藏 #${mediaId}`);
+  const titles = new Map(tables.user_subjects.map(row => [Number(row.id), String(row.title)]));
+  for (const [mediaId, links] of groups) {
+    const title = titles.get(mediaId);
+    validateBackupStorageLinks(links, `收藏 #${mediaId}${title ? "《" + title + "》" : ""}`);
+  }
 }
 
 function validateRelations(tables: SiteBackup["tables"]) {
@@ -231,7 +241,7 @@ function validateRelations(tables: SiteBackup["tables"]) {
     if (count > 60) throw new SiteBackupError("同一收藏的画廊图片超过 60 张");
     imageCounts.set(row.subject_id, count);
   }
-  validateSiteStorageLinks(tables.media_storage_links);
+  validateSiteStorageLinks(tables);
   const primary = new Set<Cell>();
   for (const row of tables.media_storage_links) {
     if (!subjectIds.has(row.media_id)) throw new SiteBackupError("存储关联的收藏不存在");

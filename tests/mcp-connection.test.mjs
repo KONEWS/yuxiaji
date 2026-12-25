@@ -1349,6 +1349,7 @@ test("saved storage links are verified, partial edits preserve data, and credent
   const duplicate = await call("add_storage_link", { ...args, idempotencyKey: "storage-link-duplicate" });
   toolDenied(duplicate);
   assert.match(JSON.stringify(duplicate), /storage_location_conflict/);
+  assert.match(JSON.stringify(duplicate), /核对后使用新幂等键/);
   assert.doesNotMatch(JSON.stringify(duplicate), /版本已变更|example\.invalid|主存储/);
   const edited = successful(await call("update_storage_link", { mediaId: media.id, id: first.storageLink.id, expectedUpdatedAt: first.storageLink.updatedAt, label: "Renamed archive", idempotencyKey: "storage-link-edit" }));
   assert.ok(edited.storageLink.updatedAt > first.storageLink.updatedAt);

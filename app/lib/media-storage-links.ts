@@ -122,11 +122,12 @@ function rejectCredentialFields(value: unknown, depth = 0): void {
   }
 }
 
+export function storageProviderKey(value: string) {
+  return value.trim().normalize("NFKC").replace(/\s+/g, " ").toLocaleLowerCase("en-US");
+}
+
 export function normalizeMediaStorageProvider(value: unknown) {
-  const provider = textField(value, "provider", MEDIA_STORAGE_LINK_LIMITS.provider)
-    .normalize("NFKC")
-    .replace(/\s+/g, " ")
-    .toLocaleLowerCase("en-US");
+  const provider = storageProviderKey(textField(value, "provider", MEDIA_STORAGE_LINK_LIMITS.provider));
   if (!provider) throw new MediaStorageLinkValidationError("provider 不能为空");
   return provider;
 }

@@ -7,8 +7,21 @@ import {
   presentMediaStorageLink,
 } from "../app/lib/media-storage-links.ts";
 import { groupStorageLinkRows, normalizeStorageMediaIds, queryStorageLinkBatches } from "../app/lib/media-storage-link-batches.ts";
-import { storageConstraintConflict } from "../app/lib/storage-link-conflicts.ts";
+import { storageConstraintConflict, storageIdentityConflict } from "../app/lib/storage-link-conflicts.ts";
 import { GALLERY_IMAGE_QUERY_BATCH_SIZE, groupGalleryImageRows, normalizeGallerySubjectIds, queryGalleryImageBatches } from "../app/lib/gallery-image-batches.ts";
+
+test("storage preflight normalizes both sides without folding the path, token or key", () => {
+  const a = { provider: " MEGA ", path: " /File ", url: "https://EXAMPLE.com:443/Share?key=A", operationKey: "K" };
+  const b = { provider: "mega", path: "/File", url: "https://example.com/Share?key=A", operationKey: "k" };
+  const blank = { ...a, operationKey: "", path: " " };
+  assert.equal(storageIdentityConflict(blank, blank), "storage_location_conflict");
+  for (const [left, right] of [[a, b], [b, a]]) {
+    assert.equal(storageIdentityConflict(left, right), "storage_location_conflict");
+    assert.equal(storageIdentityConflict(left, { ...right, operationKey: left.operationKey }), "storage_archive_key_conflict");
+    assert.equal(storageIdentityConflict(left, { ...right, path: "/file" }), undefined);
+    assert.equal(storageIdentityConflict(left, { ...right, url: right.url.replace("key=A", "key=a") }), undefined);
+  }
+});
 
 test("D1 conflicts distinguish the primary, archive key and complete location despite shared leading columns", () => {
   for (const [fields, name, code] of [

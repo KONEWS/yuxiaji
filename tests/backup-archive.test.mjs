@@ -430,7 +430,9 @@ test("old ZIP with duplicate storage remains downloadable but cannot begin or re
     const rejected = await api(path, body);
     assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
     assert.equal(rejected.body.code, "backup_storage_conflict");
-    assert.match(rejected.body.error, /#20.*#301.*#302.*路径和分享链接/);
+    assert.match(rejected.body.error, /#20.*备份画廊.*#301.*#302.*路径和分享链接/);
+    assert.match(rejected.body.error, /恢复未开始，当前数据未改变.*网站不会自动合并重复关联.*请保留原包.*这份备份仍可下载/);
+    assert.doesNotMatch(rejected.body.error, /fixture.invalid|second copy/);
     assert.equal((await data()).fingerprint, before.fingerprint);
     assert.deepEqual(await keys(), original);
   }
@@ -846,6 +848,71 @@ test("ZIP restore preserves deleted IDs, including empty tables, without lowerin
   assert.deepEqual([subject.note, subject.score, subject.tags], ["原始简介", 9, '["百合"]']);
 });
 
+test("legacy non-string backdrops and missing images mentioned in notes warn before restore without changing the file", async () => {
+  const { manifest } = await download((await createComplete()).id);
+  const path = "/api/backup/archive";
+  const upload = manifest => api(path, { action: "upload-start", currentPassword, manifest });
+  const note = '   {"nested":["/api/media-assets?v=987654&private=demo"]}';
+  delete manifest.data.sequences;
+  const original = await data();
+  for (const backdropImage of [123, true, {}, [sources[1].url]]) {
+    const legacy = structuredClone(manifest);
+    legacy.data.tables.user_subjects[0].metadata = JSON.stringify({ backdropImage, overview: "preserved" });
+    legacy.dataSha256 = await siteBackupFingerprint(legacy.data);
+    const { status, body } = await upload(legacy);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.warnings.length, 1);
+    assert.match(body.warnings[0], /背景图片.*无图/);
+  }
+  manifest.data.tables.user_subjects[0].note = note;
+  manifest.dataSha256 = await siteBackupFingerprint(manifest.data);
+  const textOnly = await upload(manifest);
+  assert.equal(textOnly.status, 200);
+  assert.equal(textOnly.body.warnings.length, 1);
+  assert.match(textOnly.body.warnings[0], /备注.*1 个.*保留/);
+  assert.doesNotMatch(JSON.stringify(textOnly.body.warnings), /987654|private|demo/);
+  const required = structuredClone(manifest);
+  required.data.tables.user_subjects[0].image = JSON.parse(note).nested[0];
+  required.dataSha256 = await siteBackupFingerprint(required.data);
+  assert.match((await upload(required)).body.error, /缺少本站图片/);
+  manifest.data.tables.user_subjects[0].metadata = '{"backdropImage":true,"overview":"preserved"}';
+  assert.match((await upload(manifest)).body.error, /校验失败/);
+  manifest.dataSha256 = await siteBackupFingerprint(manifest.data);
+  const { body: { id, grant, warnings } } = await upload(manifest);
+  assert.equal(warnings.length, 2);
+  assert.equal((await api(path, { action: "upload-finish", id, grant })).status, 200);
+  const preview = await api(path, { action: "preview", id, currentPassword });
+  assert.deepEqual(preview.body.warnings, warnings);
+  assert.equal((await data()).fingerprint, original.fingerprint);
+  await restore(id);
+  const restored = (await data()).data.tables.user_subjects[0];
+  assert.deepEqual(JSON.parse(restored.metadata), { overview: "preserved" });
+  assert.equal(restored.note, note);
+  assert.deepEqual((await download(id)).manifest, manifest);
+});
+
+test("a direct restore cannot skip the mandatory image check or create a safety snapshot first", async () => {
+  const { id } = await createComplete();
+  const key = backupPrefix + "records/" + id + ".json";
+  const record = await (await request("/__test/object?key=" + encodeURIComponent(key))).json();
+  record.manifest.assets.pop();
+  await putObject(key, JSON.stringify(record), "application/json");
+  const expectedFingerprint = (await data()).fingerprint;
+  const denied = await api("/api/backup/archive", { action: "restore", confirmed: true, id, currentPassword, expectedFingerprint });
+  assert.equal(denied.status, 400);
+  assert.match(denied.body.error, /缺少本站图片/);
+  assert.equal((await data()).fingerprint, expectedFingerprint);
+  assert.equal((await list()).backups.length, 1);
+});
+
+test("new archives still reject invalid backdrop data at the source", async () => {
+  await sql([`UPDATE user_subjects SET metadata='{"backdropImage":true}' WHERE id=10`]);
+  const denied = await api("/api/backup/archives", { action: "create", currentPassword });
+  assert.equal(denied.status, 400);
+  assert.match(denied.body.error, /背景图片地址格式无效/);
+  assert.equal((await list()).backups.length, 0);
+});
+
 test("v1 import rejects missing or unrecognized local images before writing and accepts complete legacy packages", async () => {
   const { manifest } = await download((await createComplete()).id);
   delete manifest.data.sequences;
@@ -868,13 +935,6 @@ test("v1 import rejects missing or unrecognized local images before writing and 
   const backdrop = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: missingBackdrop });
   assert.equal(backdrop.status, 400);
   assert.match(backdrop.body.error, /缺少本站图片/);
-  const malformed = structuredClone(manifest);
-  malformed.data.tables.user_subjects[0].metadata = JSON.stringify({ backdropImage: [sources[1].url] });
-  malformed.dataSha256 = await siteBackupFingerprint(malformed.data);
-  const malformedResult = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: malformed });
-  assert.equal(malformedResult.status, 400);
-  assert.match(malformedResult.body.error, /背景图片地址格式无效/);
-  assert.doesNotMatch(malformedResult.body.error, /media-assets/);
   const unknown = structuredClone(manifest);
   unknown.data.tables.user_subjects[0].image = "/api/media-assets?v=bad&private=value";
   unknown.dataSha256 = await siteBackupFingerprint(unknown.data);
