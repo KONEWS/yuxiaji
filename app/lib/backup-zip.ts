@@ -217,9 +217,12 @@ export async function inspectBackupZip(file: Blob): Promise<ZipEntry[]> {
   return entries;
 }
 
-export async function readBackupZipEntry(file: Blob, entry: ZipEntry): Promise<Blob> {
+export async function readBackupZipEntry(file: Blob, entry: ZipEntry, verify?: (bytes: Uint8Array) => Promise<boolean>): Promise<Blob> {
   checkName(entry.name); checkSize(entry.name, entry.size);
   const blob = file.slice(entry.dataOffset, entry.dataOffset + entry.size);
-  if (blob.size !== entry.size || backupCrc32(new Uint8Array(await blob.arrayBuffer())) !== entry.crc32) throw new Error("备份文件校验失败：" + entry.name);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (bytes.length !== entry.size || backupCrc32(bytes) !== entry.crc32 || (verify && !await verify(bytes))) {
+    throw new Error("备份文件校验失败：" + entry.name);
+  }
   return blob;
 }

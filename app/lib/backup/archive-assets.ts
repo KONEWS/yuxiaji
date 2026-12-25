@@ -1,6 +1,7 @@
 import { assetVersion } from "../asset-version.mjs";
 import { parseCoverHashes } from "../backup-cover-hashes";
 import { crc32 as nativeCrc32 } from "node:zlib";
+import { detectImage } from "./asset-integrity";
 import { parseSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "../site-backup-data";
 import { type BackupAsset, type ArchiveManifest, type AssetSource, type ArchiveRecord, type BackupEnv, MAX_MANIFEST_BYTES, MAX_ASSET_BYTES, MAX_ASSETS, encoder, HASH, IMAGE_TYPES, backupSha256, recordKey, blobKey, readJson, summary, saveRecord, readRecord } from "./archive-store";
 
@@ -97,15 +98,6 @@ async function scanSources(data: SiteBackup, user: string, importing: boolean) {
 
 export async function collectSources(data: SiteBackup, user: string) {
   return (await scanSources(data, user, false)).sources;
-}
-
-export function detectImage(bytes: Uint8Array): string | null {
-  const has = (sig: number[], offset = 0) => sig.every((value, index) => bytes[offset + index] === value);
-  if (has([255, 216, 255])) return "image/jpeg";
-  if (has([137, 80, 78, 71, 13, 10, 26, 10])) return "image/png";
-  if (has([82, 73, 70, 70]) && has([87, 69, 66, 80], 8)) return "image/webp";
-  if (has([71, 73, 70, 56, 55, 97]) || has([71, 73, 70, 56, 57, 97])) return "image/gif";
-  return null;
 }
 
 export async function parseArchiveManifest(value: unknown, user: string, warnings: string[] = []): Promise<ArchiveManifest> {

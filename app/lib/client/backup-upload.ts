@@ -7,22 +7,40 @@ import {
   type ArchiveSummary,
 } from "../backup-client.ts";
 import { inspectBackupZip, readBackupZipEntry } from "../backup-zip.ts";
+import { backupSha256, detectImage } from "../backup/asset-integrity.ts";
+import type { BackupAsset } from "../backup/archive-store";
 
 type UploadEvents = {
-  proof: { currentPassword: string; totpCode: string };
+  requestProof: () => Promise<{ currentPassword: string; totpCode: string } | null>;
   signal: AbortSignal;
   onArchive: (backup: ArchiveSummary) => void;
+  onCheck: (index: number, count: number) => void;
   onProgress: (index: number, count: number) => void;
 };
 
 /** Upload an independently verifiable copy. Restoring it requires a distinct preview and confirmation. */
 export async function uploadBackupParts(
   files: readonly Blob[],
-  { proof, signal, onArchive, onProgress }: UploadEvents,
+  { requestProof, signal, onArchive, onCheck, onProgress }: UploadEvents,
   request = requestBackup,
 ) {
   const { manifest, assets } = await inspectBackupZipParts(files, inspectBackupZip, readBackupZipEntry, signal);
+  // Check even images the server may already have. Keep only File slices,
+  // reading one image at a time before asking for a time-sensitive proof.
+  const images = new Map<string, Blob>();
+  for (const asset of (manifest as { assets: BackupAsset[] }).assets) {
+    signal.throwIfAborted();
+    const hash = asset.sha256;
+    if (images.has(hash)) continue;
+    const { file, entry } = assets.get(hash)!;
+    onCheck(images.size + 1, assets.size);
+    images.set(hash, await readBackupZipEntry(file, entry, async bytes =>
+      entry.crc32 === asset.crc32 && detectImage(bytes) === asset.contentType && await backupSha256(bytes) === hash));
+  }
   signal.throwIfAborted();
+  const proof = await requestProof();
+  signal.throwIfAborted();
+  if (!proof) return null;
   const started = await request("/api/backup/archive", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -37,7 +55,7 @@ export async function uploadBackupParts(
   };
   if (
     !Array.isArray(started.missingAssets) ||
-    started.missingAssets.some((hash) => typeof hash !== "string" || !assets.has(hash))
+    started.missingAssets.some((hash) => typeof hash !== "string" || !images.has(hash))
   ) {
     throw new Error("服务器返回的待上传图片清单不完整，请刷新核对。");
   }
@@ -46,15 +64,13 @@ export async function uploadBackupParts(
   for (let index = 0; index < missing.length; index += 1) {
     signal.throwIfAborted();
     const hash = missing[index];
-    const source = assets.get(hash)!;
     onProgress(index + 1, missing.length);
-    const image = await readBackupZipEntry(source.file, source.entry);
     const payload = await request(
       `/api/backup/archive?id=${encodeURIComponent(backup.id)}&sha256=${encodeURIComponent(hash)}`,
       {
         method: "PUT",
         headers: { "content-type": "application/octet-stream", "x-backup-grant": grant },
-        body: image,
+        body: images.get(hash)!,
         signal,
       },
     );

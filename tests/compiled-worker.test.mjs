@@ -1454,6 +1454,10 @@ test("TOTP key failure never bypasses a challenge, one-use recovery codes remain
   assert.equal((await security("2fa-disable", { totpCode: code() })).status, 503);
   assert.equal((await verify(recovery)).status, 200);
   assert.equal((await api("/api/auth/security")).body.account.recoveryCodesRemaining, 0);
+  for (const action of ["recovery-regenerate", "2fa-disable"]) {
+    assert.equal((await security(action)).status, 401);
+    assert.equal((await security(action, { totpCode: recovery })).status, 401);
+  }
   assert.equal((await (await challenge())(recovery)).status, 401);
   assert.deepEqual(await state(), { totp_secret: sealed, backup_codes: "[]", last_totp_step: null, two_factor_enabled: 1 });
 });
@@ -1598,6 +1602,33 @@ test("recent deletions restore the exact browser gallery and Agent device togeth
   assert.deepEqual(await db.prepare("SELECT id,rating,review FROM user_devices").first(), { id: 34, rating: 9, review: "Mine" });
   await expireDeletion(worker, db, "delete-and-recover");
   assert.ok(await bucket.head(receipt));
+});
+
+test("expired, missing and already restored deletions preserve the entire set of recovery codes", async t => {
+  const fixture = await recoveryFixture(t);
+  const { api, db, owner, list, currentPassword } = fixture;
+  const agent = agentApi(fixture);
+  for (const id of [1, 2]) {
+    await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES(?,?,'anime',?,1)").bind(id, owner, "Test " + id).run();
+    assert.equal((await agent("media?id=" + id, "DELETE")).status, 200);
+  }
+  const [valid, expired] = await list();
+  const codes = Array.from({ length: 10 }, () => randomUUID().slice(0, 10).toUpperCase());
+  const hashes = codes.map(code => createHash("sha256").update(code).digest("hex"));
+  await db.batch([
+    db.prepare("UPDATE agent_operations SET redact_after=1 WHERE id=?").bind(expired.id),
+    db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret='unavailable',backup_codes=?").bind(JSON.stringify(hashes)),
+  ]);
+  const restore = (ids, index = 0) => api("/api/deletions", "POST", { ids, confirmed: true, currentPassword, totpCode: codes[index] });
+  const remaining = async () => JSON.parse(await db.prepare("SELECT backup_codes FROM admin_account").first("backup_codes"));
+  assert.equal((await restore([valid.id, expired.id])).status, 409);
+  assert.equal((await restore([999999])).status, 409);
+  assert.deepEqual(await remaining(), hashes);
+  assert.equal((await list()).length, 1);
+  assert.equal((await restore([valid.id])).status, 200);
+  assert.equal((await restore([valid.id], 1)).status, 409);
+  assert.equal((await restore([valid.id])).status, 401);
+  assert.deepEqual(await remaining(), hashes.slice(1));
 });
 
 test("recent deletions reject expired, tampered and foreign snapshots and keep newer tags", async t => {

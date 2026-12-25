@@ -160,7 +160,9 @@ async function verifyObjects(user: string, urls: Set<string>) {
   }
 }
 
-export async function recoverDeletions(user: string, ids: number[]) {
+// Read and validate the selected receipts before spending a one-use factor.
+// Keep the receipt and expiry guards in the write batch in case they change.
+export async function prepareDeletionRecovery(user: string, ids: number[]) {
   const rows = (await env.DB.prepare(selectReceipts + " AND id IN (SELECT value FROM json_each(?)) ORDER BY id DESC")
     .bind(user, Date.now(), JSON.stringify(ids)).all<D1Result<Receipt>>()).results;
   if (rows.length !== ids.length) throw new RecoveryError("部分记录已过期或已恢复，请刷新核对。");
@@ -193,11 +195,13 @@ export async function recoverDeletions(user: string, ids: number[]) {
     }
   }
   await verifyObjects(user, urls);
-  try {
-    await env.DB.batch([...checks, ...parents, ...children, env.DB.prepare(`UPDATE agent_operations SET deletion_snapshot=NULL
-      WHERE user_key=? AND id IN (SELECT value FROM json_each(?))`).bind(user, JSON.stringify(ids))]);
-  } catch (error) {
-    if (/constraint|malformed JSON|link limit/i.test(String(error))) throw new RecoveryError();
-    throw error;
-  }
+  return async () => {
+    try {
+      await env.DB.batch([...checks, ...parents, ...children, env.DB.prepare(`UPDATE agent_operations SET deletion_snapshot=NULL
+        WHERE user_key=? AND id IN (SELECT value FROM json_each(?))`).bind(user, JSON.stringify(ids))]);
+    } catch (error) {
+      if (/constraint|malformed JSON|link limit/i.test(String(error))) throw new RecoveryError();
+      throw error;
+    }
+  };
 }

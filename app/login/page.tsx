@@ -75,7 +75,7 @@ export default function LoginPage() {
     {stage === "2fa" ? <p className="auth-help">输入验证器中的 6 位数字，或使用一个未用过的恢复码。</p> : <p className="auth-help">此站点只允许一个管理员账号，浏览器数据不会保存登录令牌。</p>}
     {!status.initialized && stage === "login" ? <div className="auth-init"><p>尚未初始化管理员。创建后请保存一次性临时密码。</p><label>管理员用户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" /></label><button className="auth-primary" onClick={initialize} disabled={busy}>创建管理员</button></div> : <form onSubmit={submit}>
       {stage === "login" && <><label>用户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required /></label><label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required /></label></>}
-      {stage === "2fa" && <RecoveryCodeField label="6 位验证码或恢复码" type="text" inputMode="text" autoCapitalize="none"
+      {stage === "2fa" && <RecoveryCodeField login label="6 位验证码或恢复码" type="text" inputMode="text" autoCapitalize="none"
         autoCorrect="off" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} autoFocus required />}
       <button className="auth-primary" disabled={busy}>{busy ? "验证中…" : stage === "2fa" ? "验证并登录" : "登录"}</button>
       {stage === "2fa" && <button type="button" className="auth-link" onClick={() => { setStage("login"); setCode(""); }}>返回密码登录</button>}
