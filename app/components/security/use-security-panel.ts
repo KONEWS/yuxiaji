@@ -133,20 +133,41 @@ export function useSecurityPanel({
   // A failed operation can still have used a code. Trust the authenticated
   // count after the request settles, never subtract based on a form submit.
   useEffect(() => {
-    if (busy || !refreshRemaining.current) return;
-    const controller = new AbortController();
-    void requestAccount("/api/auth/status", { cache: "no-store", signal: controller.signal })
-      .then(result => (result.account as Security["account"] | null)?.recoveryCodesRemaining)
-      .catch(() => undefined)
-      .then(recoveryCodesRemaining => {
-        if (controller.signal.aborted) return;
-        refreshRemaining.current = false;
-        setData(previous => ({
-          ...previous, account: { ...previous.account, recoveryCodesRemaining },
-        }));
+    if (!ready || !data.account.twoFactorEnabled || (busy && !prompt)) return;
+    let pending: AbortController | undefined;
+    function showRemaining(recoveryCodesRemaining?: number) {
+      setData(previous => previous.account.recoveryCodesRemaining === recoveryCodesRemaining ? previous : {
+        ...previous, account: { ...previous.account, recoveryCodesRemaining },
       });
-    return () => controller.abort();
-  }, [busy]);
+    }
+    function refresh() {
+      if (document.hidden) return;
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      // Do not advertise a previous count while a slow request is in flight.
+      showRemaining();
+      refreshRemaining.current = true;
+      void requestAccount("/api/auth/status", { cache: "no-store", signal: controller.signal })
+        .then(result => (result.account as Security["account"] | null)?.recoveryCodesRemaining)
+        .catch(() => undefined)
+        .then(recoveryCodesRemaining => {
+          if (controller.signal.aborted) return;
+          refreshRemaining.current = false;
+          showRemaining(recoveryCodesRemaining);
+        });
+    }
+    // Another session can use or replace codes. Refresh only the count,
+    // without resetting drafts in the open security form.
+    if (refreshRemaining.current || prompt || twoFactorAction || usernameConfirmOpen) refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      pending?.abort();
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [busy, ready, data.account.twoFactorEnabled, prompt, twoFactorAction, usernameConfirmOpen]);
   const integrations = useIntegrations(
     tab === "integrations" && ready && !data.account.mustChangePassword,
     draft,

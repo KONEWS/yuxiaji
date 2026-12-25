@@ -39,6 +39,10 @@ function grantRejected(error: unknown) {
   return error instanceof BackupApiError && error.payload.code === "backup_auth_required";
 }
 
+function backupBusy(error: unknown) {
+  return error instanceof BackupApiError && error.status === 409 && error.payload.code === "backup_busy";
+}
+
 /** All writes remain behind the authenticated backup APIs. */
 
 export type BackupPanelProps = { onBusyChange: (busy: boolean) => void; requestProof: RequestProof };
@@ -52,7 +56,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
   const operation = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const downloadGrant = useRef<{ id: string; grant: string; validUntil: number } | null>(null);
-  const uploadPreviewGrant = useRef<{ id: string; grant: string; expiresAt: number } | null>(null);
+  const uploadPreviewGrants = useRef(new Map<string, { grant: string; expiresAt: number }>());
   const restoreCheckpoint = useRef<{ key: string; id: string } | null>(null);
   const [busyLabel, setBusyLabel] = useState("");
   const [message, setMessage] = useState("");
@@ -157,7 +161,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
         setPlan(null);
         setImportRevision(null);
       }
-      if (context === "restore" && (!denied || grantRejected(error))) {
+      if (context === "restore" && !backupBusy(error) && (!denied || grantRejected(error))) {
         setRestorePreview(null);
         setRestoreConfirmed(false);
       }
@@ -173,22 +177,21 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
   }
 
   async function finishArchive(
-    backup: ArchiveSummary, signal: AbortSignal, grant: string,
+    backup: ArchiveSummary, signal: AbortSignal, authorization: { grant: string },
     restore?: { restoreId: string; expectedFingerprint: string },
   ) {
     const advance = async (id: string) => {
       const result = await requestBackup("/api/backup/archives", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "continue", id, grant, ...restore }),
+        body: JSON.stringify({ action: "continue", id, grant: authorization.grant, ...restore }),
         signal,
       });
-      grant = grantFromPayload(result);
+      authorization.grant = grantFromPayload(result);
       return archiveFromPayload(result);
     };
     const initial = backup.status === "failed" ? await advance(backup.id) : backup;
     await completeArchive(initial, advance, rememberArchive, signal);
-    return grant;
   }
 
   async function refreshNetdisk(queue = false) {
@@ -228,22 +231,37 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
         rememberArchive(backup);
         throw new Error(backup.error || "备份失败，请查看记录后重试。");
       }
-      await finishArchive(backup, signal, grantFromPayload(result));
+      await finishArchive(backup, signal, { grant: grantFromPayload(result) });
       setMessage("完整备份已保存，可在备份记录中下载 ZIP 或预览恢复。");
     });
   }
 
-  async function uploadArchive(files: File[]) {
-    const proof = await requestProof("上传完整备份并授权预览恢复");
-    if (!proof) return;
+  function pruneUploadGrants() {
+    const now = Date.now();
+    for (const [id, ticket] of uploadPreviewGrants.current) {
+      if (ticket.expiresAt <= now) uploadPreviewGrants.current.delete(id);
+    }
+  }
+
+  function uploadArchive(files: File[]) {
+    if (operation.current) return;
+    setRestorePreview(null);
+    setRestoreConfirmed(false);
     void runOperation("正在检查完整备份文件…", async (signal) => {
-      const { warnings, previewGrant } = await uploadBackupParts(files, {
-        proof, signal,
+      const result = await uploadBackupParts(files, {
+        requestProof: () => requestProof("上传完整备份并授权预览恢复"), signal,
         onArchive: rememberArchive,
+        onCheck: (index, count) => setMessage("正在检查备份图片 " + index + " / " + count + "…"),
         onProgress: (index, count) =>
           setMessage("正在上传备份图片 " + index + " / " + count + "，请保持页面打开…"),
       });
-      uploadPreviewGrant.current = previewGrant;
+      if (!result) {
+        setMessage("已取消上传。");
+        return;
+      }
+      const { warnings, previewGrant } = result;
+      pruneUploadGrants();
+      if (previewGrant) uploadPreviewGrants.current.set(result.id, previewGrant);
       setMessage(["备份文件已上传并校验，当前数据尚未改变。可在记录中选择预览恢复。", ...warnings].join(" "));
     });
   }
@@ -314,9 +332,11 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
 
   async function previewRestore(backup: ArchiveSummary) {
     if (operation.current) return;
-    const cached = uploadPreviewGrant.current;
-    const proof = cached?.id === backup.id && cached.expiresAt > Date.now()
-      ? { grant: cached.grant } : await requestProof("预览并授权恢复这份备份");
+    setRestorePreview(null);
+    setRestoreConfirmed(false);
+    pruneUploadGrants();
+    const cached = uploadPreviewGrants.current.get(backup.id);
+    const proof = cached ? { grant: cached.grant } : await requestProof("预览并授权恢复这份备份");
     if (!proof) return;
     // Only snapshot IDs survive a reload. The server checks the snapshot
     // against the current fingerprint before signing a resumed restore.
@@ -330,8 +350,6 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
       }
     } catch { /* In-memory resume remains available. */ }
     const resumeId = checkpoint?.id;
-    setRestorePreview(null);
-    setRestoreConfirmed(false);
     void runOperation("正在核对备份与当前数据…", async (signal) => {
       const payload = await requestBackup("/api/backup/archive", {
         method: "POST",
@@ -339,7 +357,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
         body: JSON.stringify({ action: "preview", id: backup.id, preRestoreBackupId: resumeId, ...proof }),
         signal,
       }).catch((error: unknown) => {
-        if (grantRejected(error)) uploadPreviewGrant.current = null;
+        if (grantRejected(error)) uploadPreviewGrants.current.delete(backup.id);
         if (checkpoint && error instanceof BackupApiError && [400, 404, 409].includes(error.status)) forgetCheckpoint(checkpoint.key);
         throw error;
       });
@@ -351,7 +369,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
         throw new Error("恢复预览不完整，请刷新后重试。");
       }
       const preview = payload.preview as { current: BackupCounts; incoming: BackupCounts };
-      if ("grant" in proof) uploadPreviewGrant.current = null;
+      if ("grant" in proof) uploadPreviewGrants.current.delete(backup.id);
       setRestorePreview({ backup, ...preview, warnings: archiveWarnings(payload), expectedFingerprint: payload.expectedFingerprint,
         grant: grantFromPayload(payload), resumeId });
       setMessage("恢复预览已就绪，当前数据尚未改变。");
@@ -373,16 +391,16 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
           confirmed: true,
           expectedFingerprint: selected.expectedFingerprint,
         };
-        let grant = selected.grant;
+        const authorization = { grant: selected.grant, resumeId };
         const restoreRequest = async (preRestoreId?: string) => {
           const reply = await requestBackup("/api/backup/archive", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ ...body, preRestoreBackupId: preRestoreId, grant }),
+            body: JSON.stringify({ ...body, preRestoreBackupId: preRestoreId, grant: authorization.grant }),
             signal,
           });
           if (reply.needsPreparation || reply.needsMore) {
-            grant = grantFromPayload(reply);
+            authorization.grant = grantFromPayload(reply);
           }
           return reply;
         };
@@ -391,11 +409,12 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
             resumeId,
             restoreRequest,
             async (before) => {
-              grant = await finishArchive(before, signal, grant, {
+              await finishArchive(before, signal, authorization, {
                 restoreId: body.id, expectedFingerprint: body.expectedFingerprint,
               });
             },
             (id) => {
+              authorization.resumeId = id;
               restoreCheckpoint.current = { key, id };
               try {
                 sessionStorage.setItem(key, id);
@@ -409,6 +428,12 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
             signal,
           );
         } catch (error) {
+          // Only a transient lease conflict can resume the same confirmation.
+          // Keep the most recent ticket paired with its own safety snapshot.
+          if (backupBusy(error)) {
+            setRestorePreview({ ...selected, ...authorization });
+            setRestoreConfirmed(false);
+          }
           if (error instanceof BackupApiError && error.payload.code === "backup_not_found") forgetCheckpoint(key);
           throw error;
         }

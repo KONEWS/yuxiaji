@@ -79,7 +79,10 @@ export async function POST(request: Request) {
       if (denied) return denied;
       const result = await withBackupLock(env.BUCKET, user, async (assertBackupLease) => {
         const input = await prepare();
-        return restoreBackupArchive({ ...runtime, assertBackupLease }, user, input);
+        // Repeated confirmations from the same preview have a stable identity.
+        // Legacy clients have no preview ticket, so scope those starts to their session.
+        const startKey = typeof body.grant === "string" ? body.grant : current.session.sessionTokenHash;
+        return restoreBackupArchive({ ...runtime, assertBackupLease }, user, input, startKey);
       });
       if (result.needsPreparation || result.needsMore) {
         const ticket = await issueBackupGrant(current, ["restore", user, id, expectedFingerprint, result.preRestoreBackupId]);

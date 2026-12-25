@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { createBackupZip } from "../app/lib/backup-zip.ts";
+import { backupCrc32, createBackupZip, inspectBackupZip } from "../app/lib/backup-zip.ts";
 import { uploadBackupParts } from "../app/lib/client/backup-upload.ts";
 import type { ArchiveSummary } from "../app/lib/backup-client";
 import { BackupApiError, archiveDownloadLinks, archiveDownloadUrl, backupFailure, completeArchive, completeRestore, inspectBackupZipParts, requestBackup, validateBackupZipEntries } from "../app/lib/backup-client.ts";
@@ -239,14 +240,18 @@ test("25,000 assets complete through backup and a resumed restoration in batches
   assert.equal(processed, total);
 });
 
-async function archiveFile() {
-  const entry = (name: string, contents: string) => {
+const image = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+const asset = { sha256: createHash("sha256").update(image).digest("hex"), size: image.length, crc32: backupCrc32(image), contentType: "image/gif" };
+const uploadManifest = { ...manifest, assets: [asset] };
+const proof = { currentPassword: "test-only", totpCode: "one-use" };
+async function archiveFile(metadata = asset, assets = [metadata]) {
+  const entry = (name: string, contents: BlobPart) => {
     const data = new Blob([contents]);
     return { name, size: data.size, stream: data.stream() };
   };
   return new Response(createBackupZip([
-    entry("backup.json", JSON.stringify(manifest)),
-    entry("assets/" + hash, "demo"),
+    entry("backup.json", JSON.stringify({ ...uploadManifest, assets })),
+    entry("assets/" + metadata.sha256, image),
   ])).blob();
 }
 
@@ -257,7 +262,8 @@ function uploadEvents() {
   return {
     controller, archives, progress,
     events: {
-      proof: { currentPassword: "test-only", totpCode: "one-use" },
+      requestProof: async () => proof,
+      onCheck: () => {},
       signal: controller.signal,
       onArchive: (record: ArchiveSummary) => archives.push(record),
       onProgress: (index: number, count: number) => progress.push([index, count]),
@@ -265,16 +271,56 @@ function uploadEvents() {
   };
 }
 
+test("corrupt images and inconsistent ZIP metadata fail before asking for proof or starting an upload", async () => {
+  const valid = await archiveFile();
+  const bytes = new Uint8Array(await valid.arrayBuffer());
+  bytes[(await inspectBackupZip(valid))[1].dataOffset + 10] ^= 1;
+  for (const file of [
+    new Blob([bytes]),
+    await archiveFile({ ...asset, sha256: secondHash }),
+    await archiveFile({ ...asset, crc32: 0 }),
+    await archiveFile({ ...asset, contentType: "image/png" }),
+  ]) {
+    const { events } = uploadEvents();
+    await assert.rejects(uploadBackupParts([file], {
+      ...events, requestProof: async () => assert.fail("unexpected prompt"),
+    }, async () => assert.fail("unexpected request")), /校验失败/);
+  }
+});
+
+test("a bad final ZIP part stops verification even when the first image is valid and referenced twice", async () => {
+  const second = { ...asset, sha256: secondHash };
+  const assets = [asset, asset, second];
+  const parts = [await archiveFile(asset, assets), await archiveFile(second, assets)];
+  const { events } = uploadEvents();
+  const checks: number[][] = [];
+  await assert.rejects(uploadBackupParts(parts, {
+    ...events, onCheck: (index, count) => checks.push([index, count]),
+    requestProof: async () => assert.fail("unexpected prompt"),
+  }, async () => assert.fail("unexpected request")), /校验失败/);
+  assert.deepEqual(checks, [[1, 2], [2, 2]]);
+});
+
+test("cancelling after ZIP validation sends nothing", async () => {
+  const { events } = uploadEvents();
+  const order: string[] = [];
+  assert.equal(await uploadBackupParts([await archiveFile()], {
+    ...events, onCheck: (index, total) => order.push(`${index}/${total}`),
+    requestProof: async () => { order.push("prompt"); return null; },
+  }, async () => assert.fail("unexpected request")), null);
+  assert.deepEqual(order, ["1/1", "prompt"]);
+});
+
 test("ZIP upload sends only missing images once and finishes without requesting a restore", async () => {
   const { events, archives, progress } = uploadEvents();
   const calls: string[] = [];
   const completed = await uploadBackupParts([await archiveFile()], events, async (path, init) => {
     assert.equal(init?.signal, events.signal);
     if (init?.method === "PUT") {
-      assert.equal(path, "/api/backup/archive?id=backup-1&sha256=" + hash);
+      assert.equal(path, "/api/backup/archive?id=backup-1&sha256=" + asset.sha256);
       assert.equal(new Headers(init.headers).get("x-backup-grant"), "first");
       assert.ok(init.body instanceof Blob);
-      assert.equal(await init.body.text(), "demo");
+      assert.deepEqual(Buffer.from(await init.body.arrayBuffer()), image);
       calls.push("image");
       return { backup: archive(1), grant: "next" };
     }
@@ -282,12 +328,13 @@ test("ZIP upload sends only missing images once and finishes without requesting 
     const body = JSON.parse(String(init?.body));
     calls.push(body.action);
     if (body.action === "upload-start") {
-      assert.deepEqual(body, { action: "upload-start", manifest, forRestore: true, ...events.proof });
-      return { backup: archive(), grant: "first", missingAssets: [hash, hash], warnings: ["缺少备注图片"] };
+      assert.deepEqual(body, { action: "upload-start", manifest: uploadManifest, forRestore: true, ...proof });
+      return { backup: archive(), grant: "first", missingAssets: [asset.sha256, asset.sha256], warnings: ["缺少备注图片"] };
     }
     assert.deepEqual(body, { action: "upload-finish", id: "backup-1", grant: "next" });
     return { backup: archive(1, "complete"), previewGrant: { grant: "preview-only", expiresAt: 1234 } };
   });
+  assert.ok(completed);
   assert.equal(completed.status, "complete");
   assert.deepEqual(completed.previewGrant, { id: "backup-1", grant: "preview-only", expiresAt: 1234 });
   assert.ok(archives.every(item => !("previewGrant" in item)));
@@ -313,7 +360,7 @@ test("ZIP upload rejects mismatched confirmations and never reports them as prog
     const { events, archives } = uploadEvents();
     let count = 0;
     await assert.rejects(uploadBackupParts([await archiveFile()], events, async () => {
-      if (++count === 1) return { backup: archive(), grant: "first", missingAssets: atImage ? [hash] : [] };
+      if (++count === 1) return { backup: archive(), grant: "first", missingAssets: atImage ? [asset.sha256] : [] };
       return { backup: { ...archive(1, "complete"), id: "another-job" } };
     }), /当前任务不一致/);
     assert.equal(count, 2);
@@ -326,7 +373,7 @@ test("a missing upload grant stops the client before sending image data or compl
   let calls = 0;
   await assert.rejects(uploadBackupParts([await archiveFile()], events, async () => {
     calls++;
-    return { backup: archive(), missingAssets: [hash] };
+    return { backup: archive(), missingAssets: [asset.sha256] };
   }), /重新验证/);
   assert.equal(calls, 1);
 });
@@ -335,7 +382,7 @@ test("aborting a ZIP upload during the last image leaves the unconfirmed backup 
   const { events, archives, controller } = uploadEvents();
   let count = 0;
   await assert.rejects(uploadBackupParts([await archiveFile()], events, async () => {
-    if (++count === 1) return { backup: archive(), grant: "first", missingAssets: [hash] };
+    if (++count === 1) return { backup: archive(), grant: "first", missingAssets: [asset.sha256] };
     controller.abort();
     return { backup: archive(1) };
   }), { name: "AbortError" });

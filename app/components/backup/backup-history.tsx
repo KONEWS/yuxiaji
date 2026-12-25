@@ -1,5 +1,5 @@
 import { ActionButton } from "../tracker/ui";
-import { kindLabels, backupDate, backupSize, BackupDownloads } from "./backup-display";
+import { kindLabels, backupLabel, backupSize, BackupDownloads } from "./backup-display";
 import type { useBackupPanel } from "./use-backup-panel";
 
 export function BackupHistory({
@@ -32,7 +32,7 @@ export function BackupHistory({
             <article className="backup-history-row" key={backup.id}>
               <div className="backup-history-copy">
                 <div className="backup-history-title">
-                  <b>{backupDate(backup.createdAt)}</b>
+                  <b>{backupLabel(backup)}</b>
                   <span className="backup-status" data-status={backup.status}>
                     {backup.status === "complete" ? "已完成" : backup.status === "failed" ? "未完成" : "待继续"}
                   </span>

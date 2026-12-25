@@ -55,5 +55,10 @@ export async function POST(request: Request) {
     if (!result.backup) return Response.json({ ok: true, ...result }, { headers });
     const ticket = await issueBackupGrant(current, scope ?? ["continue", user, result.backup.id]);
     return Response.json({ ok: true, ...result, ...ticket }, { headers });
-  } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "备份失败" }, { status: error instanceof SiteBackupError ? error.status : 500, headers }); }
+  } catch (error) {
+    return Response.json({
+      error: error instanceof Error ? error.message : "备份失败",
+      code: error instanceof SiteBackupError ? error.code : "backup_error",
+    }, { status: error instanceof SiteBackupError ? error.status : 500, headers });
+  }
 }

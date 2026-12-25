@@ -1072,6 +1072,86 @@ test("an offline ZIP can be uploaded, previewed and restored with one code and s
   await remaining(9);
 });
 
+test("one preview creates just one safety snapshot even if its first response is lost", async t => {
+  const { id } = await createComplete();
+  const { proof, remaining } = await enableRecovery(t);
+  const path = "/api/backup/archive";
+  const { grant, expectedFingerprint } = (await api(path, { action: "preview", id, ...proof })).body;
+  const start = { action: "restore", id, confirmed: true, grant, expectedFingerprint };
+  const first = await api(path, start);
+  assert.equal(first.status, 202);
+  const safety = first.body.preRestoreBackupId;
+  assert.equal(first.body.backup.status, "pending");
+  const retry = await api(path, start);
+  assert.equal(retry.status, 202);
+  assert.equal(retry.body.preRestoreBackupId, safety);
+  await complete(safety, retry.body.grant, { restoreId: id, expectedFingerprint });
+  const afterCapture = await api(path, start);
+  assert.equal(afterCapture.body.backup.id, safety);
+  assert.equal(afterCapture.body.backup.status, "complete");
+  assert.equal((await list()).backups.filter(item => item.kind === "before-restore").length, 1);
+  assert.equal((await api(path, { ...start, grant: afterCapture.body.grant, preRestoreBackupId: safety })).status, 202);
+  await remaining(9);
+});
+
+test("a freshly authorized second archive cannot claim a snapshot before restore progress exists", async t => {
+  const a = await createComplete();
+  const b = await createComplete();
+  const path = "/api/backup/archive";
+  const { grant, expectedFingerprint } = (await api(path, { action: "preview", id: a.id, currentPassword })).body;
+  const first = await api(path, { action: "restore", id: a.id, confirmed: true, grant, expectedFingerprint });
+  const preRestoreBackupId = first.body.preRestoreBackupId;
+  assert.equal(first.status, 202);
+  const { proof, remaining } = await enableRecovery(t);
+  const swapped = { id: b.id, preRestoreBackupId, ...proof };
+  for (const body of [{ action: "preview" }, { action: "restore", confirmed: true, expectedFingerprint }]) {
+    const rejected = await api(path, { ...swapped, ...body });
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.body.grant, undefined);
+    await remaining(10);
+  }
+  const valid = await api(path, { ...swapped, action: "preview", id: a.id });
+  assert.equal(valid.status, 200);
+  assert.equal(valid.body.expectedFingerprint, expectedFingerprint);
+  await remaining(9);
+});
+
+test("legacy safety snapshots resume only with matching saved progress, with no code spent on an unbound snapshot", async t => {
+  const { id } = await createComplete();
+  const path = "/api/backup/archive";
+  const expectedFingerprint = (await data()).fingerprint;
+  const start = { action: "restore", id, confirmed: true, currentPassword, expectedFingerprint };
+  const first = await api(path, start);
+  assert.equal(first.status, 202);
+  const { preRestoreBackupId } = first.body;
+  assert.equal((await api(path, start)).body.preRestoreBackupId, preRestoreBackupId);
+  await complete(preRestoreBackupId);
+  const key = backupPrefix + "records/" + preRestoreBackupId + ".json";
+  const snapshot = await (await request("/__test/object?key=" + encodeURIComponent(key))).json();
+  assert.equal(snapshot.restoreArchiveId, id);
+  assert.ok(!("restoreArchiveId" in (await download(preRestoreBackupId)).manifest));
+  delete snapshot.restoreArchiveId;
+  await putObject(key, JSON.stringify(snapshot), "application/json");
+  const { proof, remaining } = await enableRecovery(t);
+  const preview = { action: "preview", id, preRestoreBackupId, ...proof };
+  assert.equal((await api(path, preview)).status, 409);
+  const progress = { archiveId: id, preRestoreBackupId, fingerprint: expectedFingerprint, processed: 0, urls: {}, status: "preparing" };
+  const save = fields => putObject(backupPrefix + "restores/" + preRestoreBackupId + ".json", JSON.stringify({ ...progress, ...fields }), "application/json");
+  for (const field of ["archiveId", "preRestoreBackupId", "fingerprint"]) {
+    await save({ [field]: "different" });
+    assert.equal((await api(path, preview)).status, 409);
+  }
+  await remaining(10);
+  await save({});
+  const accepted = await api(path, preview);
+  assert.equal(accepted.status, 200);
+  const resumed = await api(path, { ...start, currentPassword: undefined, preRestoreBackupId, grant: accepted.body.grant });
+  assert.equal(resumed.status, 202);
+  assert.equal(resumed.body.needsMore, true);
+  assert.equal(resumed.body.preRestoreBackupId, preRestoreBackupId);
+  await remaining(9);
+});
+
 test("ZIP grants cannot cross sessions, archives, actions, fingerprints or safety snapshots", async () => {
   const path = "/api/backup/archive";
   const { id } = await createComplete();

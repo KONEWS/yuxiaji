@@ -1,5 +1,5 @@
 import { ActionButton } from "../tracker/ui";
-import { backupDate, BackupDownloads, countLabels } from "./backup-display";
+import { backupLabel, BackupDownloads, countLabels } from "./backup-display";
 import type { useBackupPanel } from "./use-backup-panel";
 
 export function RestoreReview({
@@ -22,7 +22,7 @@ export function RestoreReview({
         <div className="backup-restore-preview" ref={previewRegion} role="region" aria-labelledby={previewId}>
           <div className="backup-section-heading">
             <h3 id={previewId}>恢复这份备份</h3>
-            <span className="backup-meta">{backupDate(restorePreview.backup.createdAt)}</span>
+            <span className="backup-meta">{backupLabel(restorePreview.backup)}</span>
           </div>
           <p>
             恢复会以备份内容替换当前收藏、藏品、偏好和日历。当前有、备份中没有的记录会被删除；开始前会先保存当前完整备份。

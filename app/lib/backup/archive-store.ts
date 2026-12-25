@@ -1,5 +1,7 @@
 import type { CoverHash } from "../backup-cover-hashes";
 import { SiteBackupError, type SiteBackup } from "../site-backup-data";
+import { backupSha256 } from "./asset-integrity";
+export { backupSha256 };
 
 /** R2 keys, records, leases and retention settings shared by backup operations. */
 export type ArchiveKind = "manual" | "scheduled" | "before-restore" | "uploaded";
@@ -13,7 +15,11 @@ type AssetKind = "media" | "device" | "avatar" | "background";
 export type BackupAsset = { kind: AssetKind; purpose?: "cover" | "receipt"; urls: string[]; sha256: string; size: number; contentType: string; crc32: number };
 export type ArchiveManifest = { format: "yuexiaji-archive"; version: 1; createdAt: string; data: SiteBackup; dataSha256: string; coverHashes?: CoverHash[]; assets: BackupAsset[] };
 export type AssetSource = { kind: AssetKind; purpose?: "cover" | "receipt"; urls: string[]; key: string; fallbackKey?: string };
-export type ArchiveRecord = ArchiveSummary & { manifest: ArchiveManifest; sources: AssetSource[]; _etag?: string; failureCount?: number };
+export type ArchiveRecord = ArchiveSummary & {
+  manifest: ArchiveManifest; sources: AssetSource[]; _etag?: string; failureCount?: number;
+  // Private to the safety record. Never copied to a portable manifest.
+  restoreArchiveId?: string;
+};
 
 export type BackupEnv = { DB: D1Database; BUCKET: R2Bucket; DEFAULT_USER_ID?: string; BACKUP_COMPONENT_ENABLED?: string; assertBackupLease?: () => Promise<void> };
 export const MAX_MANIFEST_BYTES = 20 * 1024 * 1024;
@@ -27,11 +33,6 @@ export const HASH = /^[a-f0-9]{64}$/;
 export const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const defaults: BackupSettings = { enabled: true, retentionDays: 14, scheduleLabel: "每天北京时间 04:00" };
 export function backupUser(env: BackupEnv) { return env.DEFAULT_USER_ID?.trim() || "owner"; }
-export async function backupSha256(bytes: ArrayBuffer | Uint8Array | string) {
-  const value = typeof bytes === "string" ? encoder.encode(bytes) : bytes;
-  const hash = await crypto.subtle.digest("SHA-256", value as BufferSource);
-  return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
-}
 export async function root(user: string) { return "backups-v2/" + await backupSha256(user) + "/"; }
 export async function recordKey(user: string, id: string) {
   if (!ID.test(id)) throw new SiteBackupError("备份编号无效");

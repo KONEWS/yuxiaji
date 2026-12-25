@@ -3,7 +3,8 @@ import { crc32 as nativeCrc32 } from "node:zlib";
 import { exportSiteBackup, parseSiteBackup, restoredSequences, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, validateSiteStorageLinks, type SiteBackup } from "./site-backup-data";
 import { putVersionedImage } from "./versioned-image";
 import { type ArchiveKind, type ArchiveSummary, type ArchiveRecord, type BackupEnv, MAX_ASSET_BYTES, JSON_HEADERS, HASH, backupUser, backupSha256, root, recordKey, blobKey, readJson, summary, saveRecord, readRecord, withBackupLock, getBackupSettings, listBackupArchives } from "./backup/archive-store";
-import { clearInvalidBackdrops, collectSources, detectImage, parseArchiveManifest } from "./backup/archive-assets";
+import { clearInvalidBackdrops, collectSources, parseArchiveManifest } from "./backup/archive-assets";
+import { detectImage } from "./backup/asset-integrity";
 
 /** Public archive API. Snapshot capture, restore and scheduled work keep the same lease and progress rules. */
 export { type ArchiveKind, type ArchiveSummary, type BackupSettings, type BackupAsset, type ArchiveManifest, type BackupEnv, backupUser, backupSha256, withBackupLock, getBackupSettings, getLastScheduledBackupError, configureBackup, listBackupArchives } from "./backup/archive-store";
@@ -16,10 +17,15 @@ export async function createBackupArchive(env: BackupEnv, user: string, kind: Ar
   const archiveId = id ?? Date.now() + "-" + crypto.randomUUID();
   const existing = await readJson<ArchiveRecord>(env.BUCKET, await recordKey(user, archiveId));
   if (existing) return summary(existing);
-  const data = await exportSiteBackup(env.DB, user); const sources = await collectSources(data, user);
+  return captureArchive(env, user, kind, archiveId, await exportSiteBackup(env.DB, user));
+}
+
+async function captureArchive(env: BackupEnv, user: string, kind: ArchiveKind, archiveId: string, data: SiteBackup, restoreArchiveId?: string) {
+  const sources = await collectSources(data, user);
   const coverHashes = await backupCoverHashes(env.DB, user, data);
   const createdAt = new Date().toISOString();
   const record: ArchiveRecord = { id: archiveId, kind, createdAt, status: sources.length ? "pending" : "complete", counts: data.counts,
+    restoreArchiveId,
     assetCount: 0, assetBytes: 0, downloadParts: 1, processedAssets: 0, totalAssets: sources.length, sources,
     manifest: { format: "yuexiaji-archive", version: 1, createdAt, data, dataSha256: await siteBackupFingerprint(data), ...(coverHashes.length ? { coverHashes } : {}), assets: [] } };
   await saveRecord(env.BUCKET, user, record); return summary(record);
@@ -71,10 +77,15 @@ export async function advanceBackupArchive(env: BackupEnv, user: string, id: str
 
 async function readRestoreCheckpoint(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId: string) {
   const safety = await readRecord(env.BUCKET, user, preRestoreBackupId);
-  if (safety.kind !== "before-restore" || safety.manifest.dataSha256 !== fingerprint) throw new SiteBackupError("恢复前备份尚未完成或不属于本次操作", "backup_conflict", 409);
   const progressKey = await root(user) + "restores/" + preRestoreBackupId + ".json";
   const progress = await readJson<RestoreProgress>(env.BUCKET, progressKey);
-  if (progress && (progress.archiveId !== id || progress.fingerprint !== fingerprint)) throw new SiteBackupError("恢复任务不匹配");
+  // Older safety copies have no source ID. Only an existing matching progress
+  // record can establish their source, never a matching live fingerprint alone.
+  if (safety.id !== preRestoreBackupId || safety.kind !== "before-restore" || safety.manifest.dataSha256 !== fingerprint
+    || (safety.restoreArchiveId ?? progress?.archiveId) !== id
+    || (progress && (progress.archiveId !== id || progress.fingerprint !== fingerprint || progress.preRestoreBackupId !== preRestoreBackupId))) {
+    throw new SiteBackupError("恢复前备份尚未完成或不属于本次操作", "backup_conflict", 409);
+  }
   return { safety, preRestoreBackupId, progressKey, progress };
 }
 
@@ -133,13 +144,21 @@ export async function prepareArchiveRestore(env: BackupEnv, user: string, id: st
       (checkpoint.progress?.status === "complete" || checkpoint.progress?.status === "committing"))) {
     throw new SiteBackupError("预览后数据发生了变化，请重新预览", "backup_conflict", 409);
   }
-  return { record, id, fingerprint, currentHash, checkpoint };
+  return { record, id, fingerprint, currentHash, current, checkpoint };
 }
 
-export async function restoreBackupArchive(env: BackupEnv, user: string, input: Awaited<ReturnType<typeof prepareArchiveRestore>>) {
+export async function restoreBackupArchive(env: BackupEnv, user: string, input: Awaited<ReturnType<typeof prepareArchiveRestore>>, startKey: string) {
   const { record, id, fingerprint, currentHash, checkpoint } = input;
   if (!checkpoint) {
-    const backup = await createBackupArchive(env, user, "before-restore");
+    // The first acknowledgement can be lost. Under the lease, return the same
+    // snapshot for this start without advancing the task or copying live data again.
+    const safetyId = "before-" + await backupSha256(JSON.stringify([user, id, fingerprint, startKey]));
+    const existing = await readJson<ArchiveRecord>(env.BUCKET, await recordKey(user, safetyId));
+    if (existing && (existing.id !== safetyId || existing.kind !== "before-restore" ||
+      existing.restoreArchiveId !== id || existing.manifest.dataSha256 !== fingerprint)) {
+      throw new SiteBackupError("恢复前备份与本次操作不一致", "backup_conflict", 409);
+    }
+    const backup = existing ? summary(existing) : await captureArchive(env, user, "before-restore", safetyId, input.current, id);
     return { needsPreparation: true, backup, preRestoreBackupId: backup.id };
   }
   const { safety, preRestoreBackupId, progressKey } = checkpoint;

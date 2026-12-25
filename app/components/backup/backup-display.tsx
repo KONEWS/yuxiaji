@@ -16,10 +16,9 @@ export const kindLabels: Record<ArchiveSummary["kind"], string> = {
   uploaded: "上传的备份",
 };
 
-export function backupDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "时间未知";
-  return new Intl.DateTimeFormat("zh-CN", {
+export function backupLabel({ createdAt, id }: Pick<ArchiveSummary, "createdAt" | "id">) {
+  const date = new Date(createdAt);
+  const time = Number.isNaN(date.getTime()) ? "时间未知" : new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -28,6 +27,7 @@ export function backupDate(value: string) {
     hour12: false,
     timeZone: "Asia/Shanghai",
   }).format(date);
+  return `${time} · #${id.slice(-8)}`;
 }
 export function backupSize(bytes: number) {
   if (bytes < 1024) return `${bytes || 0} B`;
