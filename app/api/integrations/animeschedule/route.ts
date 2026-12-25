@@ -43,10 +43,10 @@ export async function POST(request: Request) {
   if (current instanceof Response) return current;
   try {
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const token = typeof body?.token === "string" ? body.token.trim().replace(/^Bearer\s+/i, "") : "";
+    if (!token || token.length > 1024) return Response.json({ error: "请填写有效的 AnimeSchedule Application Token" }, { status: 400 });
     const denied = await sensitiveCheck(request, current.account, body);
     if (denied) return denied;
-    const token = typeof body.token === "string" ? body.token.trim().replace(/^Bearer\s+/i, "") : "";
-    if (!token || token.length > 1024) return Response.json({ error: "请填写有效的 AnimeSchedule Application Token" }, { status: 400 });
     await verifyToken(token);
     const now = new Date();
     const tokenCiphertext = await encryptCredential(token);

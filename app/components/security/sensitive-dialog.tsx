@@ -1,5 +1,6 @@
 import { useLayoutEffect, useId, useRef, useState } from "react";
 import { ActionButton } from "../tracker/ui";
+import { RecoveryCodeField } from "./recovery-code-field";
 
 type Proof = { currentPassword: string; totpCode: string };
 export type RequestProof = (title: string) => Promise<Proof | null>;
@@ -14,7 +15,7 @@ export function useSensitiveDialog() {
 
 export function SensitiveDialog({ prompt, account }: {
   prompt: NonNullable<ReturnType<typeof useSensitiveDialog>["prompt"]>;
-  account: { username: string; twoFactorEnabled: boolean };
+  account: { username: string; twoFactorEnabled: boolean; recoveryCodesRemaining?: number };
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const title = useId();
@@ -43,11 +44,7 @@ export function SensitiveDialog({ prompt, account }: {
           <input type="password" name="currentPassword" autoComplete="current-password" required />
         </label>
         {account.twoFactorEnabled && (
-          <label>
-            TOTP 验证码或恢复码
-            <input name="totpCode" type="password" placeholder="6 位动态口令或一次性恢复码"
-              autoComplete="one-time-code" required />
-          </label>
+          <RecoveryCodeField label="TOTP 验证码或恢复码" name="totpCode" required remaining={account.recoveryCodesRemaining} />
         )}
         <div className="security-inline-actions">
           <ActionButton variant="primary" type="submit">验证并继续</ActionButton>

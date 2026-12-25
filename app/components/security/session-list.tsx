@@ -1,4 +1,5 @@
 import { ActionButton } from "../tracker/ui";
+import { RecoveryCodeField } from "./recovery-code-field";
 import type { useSecurityPanel } from "./use-security-panel";
 
 const durationLabels: Record<number, string> = {
@@ -42,15 +43,10 @@ export function SessionList({
             />
           </label>
           {data.account.twoFactorEnabled && (
-            <label>
-              动态口令或恢复码
-              <input
-                type="password" autoComplete="one-time-code"
-                placeholder="6 位动态口令或一次性恢复码"
-                value={sessionAuth.totpCode}
-                onChange={(event) => setSessionAuth({ ...sessionAuth, totpCode: event.target.value })}
-              />
-            </label>
+            <RecoveryCodeField label="动态口令或恢复码" remaining={data.account.recoveryCodesRemaining}
+              value={sessionAuth.totpCode}
+              onChange={(event) => setSessionAuth({ ...sessionAuth, totpCode: event.target.value })}
+            />
           )}
           <div className="session-duration-row">
             <label>

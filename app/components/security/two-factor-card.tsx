@@ -1,4 +1,5 @@
 import { ActionButton } from "../tracker/ui";
+import { RecoveryCodeField } from "./recovery-code-field";
 import type { useSecurityPanel } from "./use-security-panel";
 
 export function TwoFactorCard({
@@ -128,17 +129,10 @@ export function TwoFactorCard({
                   required
                 />
               </label>
-              <label>
-                两步验证码或恢复码
-                <input
-                  type="password" autoComplete="one-time-code"
-                  placeholder="6 位动态口令或一次性恢复码"
-                  value={twoFactorAuth.totpCode}
-                  disabled={busy}
-                  onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, totpCode: event.target.value })}
-                  required
-                />
-              </label>
+              <RecoveryCodeField label="两步验证码或恢复码" remaining={data.account.recoveryCodesRemaining}
+                value={twoFactorAuth.totpCode} disabled={busy} required
+                onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, totpCode: event.target.value })}
+              />
               <div className="security-inline-actions">
                 <ActionButton variant="primary" type="submit" disabled={busy}>
                   {twoFactorAction === "disable" ? "确认关闭" : "确认生成"}

@@ -383,6 +383,8 @@ npx wrangler deploy --config wrangler.jsonc
 
 `app/lib/totp-vault.ts` 使用 Web Crypto AES-256-GCM，随机 12 字节 IV，认证附加数据绑定管理员编号、版本和密钥标识。新绑定只保存密文，启用时的验证码也会消耗对应时间步。旧版生成的 32 位 Base32 种子仍能验证。密文损坏或缺少密钥时禁止降级使用，登录与敏感操作仍可在核对密码后使用一次性恢复码。两者共用 `consumeSecondFactor`，原子消费同一批恢复码，登录成功不豁免后续验证。网页端备份写入、下载、预览、恢复和手动触发 OpenList 均需验证身份。分步操作的授权范围和期限见[备份与恢复](BACKUPS.md)。
 
+敏感操作先检查参数。需要读取受保护数据的校验通过 `checkSensitiveInput` 在凭据匹配后只读执行，通过后才原子消费验证码。写入和授权必须等原子更新成功。登录后的账户信息只返回恢复码剩余数量 `recoveryCodesRemaining`。ZIP 预览授权和恢复授权分别限于指定备份和本次预览指纹，恢复前快照生成后继续绑定快照编号。
+
 `scripts/totp-release.mjs` 在发布前用聚合查询核对密钥标识与存储格式。[配置和轮换](GITHUB_CLOUDFLARE.md#两步验证密钥)只使用独立部署密钥。集成凭据、OpenList、Agent 和恢复码散列保持原样。
 
 现有 Worker 定时任务通过 `app/lib/totp-migration.ts` 在运行时验证密文，迁移旧种子及上一把密钥加密的记录。只有管理员编号、旧值、启用状态都匹配时才改动密钥列。已用当前密钥加密的记录仅验证，不重新写入。无新接口，无 D1 表结构变更。

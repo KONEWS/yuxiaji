@@ -25,10 +25,15 @@ export async function createBackupArchive(env: BackupEnv, user: string, kind: Ar
   await saveRecord(env.BUCKET, user, record); return summary(record);
 }
 
-export async function advanceBackupArchive(env: BackupEnv, user: string, id: string, limit = 8): Promise<ArchiveSummary> {
+export async function readContinuableArchive(env: BackupEnv, user: string, id: string) {
   const record = await readRecord(env.BUCKET, user, id);
+  if (record.kind === "uploaded" && record.status !== "complete") throw new SiteBackupError("请重新选择离线备份包以继续上传");
+  return record;
+}
+
+export async function advanceBackupArchive(env: BackupEnv, user: string, id: string, limit = 8): Promise<ArchiveSummary> {
+  const record = await readContinuableArchive(env, user, id);
   if (record.status === "complete") return summary(record);
-  if (record.kind === "uploaded") throw new SiteBackupError("请重新选择离线备份包以继续上传");
   record.status = "pending"; delete record.error;
   try {
     for (let i = 0; i < limit && record.processedAssets < record.sources.length; i++) {
@@ -64,13 +69,24 @@ export async function advanceBackupArchive(env: BackupEnv, user: string, id: str
   await saveRecord(env.BUCKET, user, record); return summary(record);
 }
 
-export async function previewArchiveRestore(env: BackupEnv, user: string, id: string) {
+async function readRestoreCheckpoint(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId: string) {
+  const safety = await readRecord(env.BUCKET, user, preRestoreBackupId);
+  if (safety.kind !== "before-restore" || safety.manifest.dataSha256 !== fingerprint) throw new SiteBackupError("恢复前备份尚未完成或不属于本次操作", "backup_conflict", 409);
+  const progressKey = await root(user) + "restores/" + preRestoreBackupId + ".json";
+  const progress = await readJson<RestoreProgress>(env.BUCKET, progressKey);
+  if (progress && (progress.archiveId !== id || progress.fingerprint !== fingerprint)) throw new SiteBackupError("恢复任务不匹配");
+  return { safety, preRestoreBackupId, progressKey, progress };
+}
+
+export async function previewArchiveRestore(env: BackupEnv, user: string, id: string, resumeId?: string) {
   const record = await readRecord(env.BUCKET, user, id);
   if (record.status !== "complete") throw new SiteBackupError("备份尚未完成，不能恢复");
   const warnings: string[] = [];
   await parseArchiveManifest(record.manifest, user, warnings);
   const current = await exportSiteBackup(env.DB, user);
-  return { warnings, preview: { current: current.counts, incoming: record.manifest.data.counts }, expectedFingerprint: await siteBackupFingerprint(current) };
+  const expectedFingerprint = await siteBackupFingerprint(current);
+  if (resumeId) await readRestoreCheckpoint(env, user, id, expectedFingerprint, resumeId);
+  return { warnings, preview: { current: current.counts, incoming: record.manifest.data.counts }, expectedFingerprint };
 }
 export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string, string>, backgroundVersion?: number, previous?: SiteBackup): SiteBackup {
   function visit(value: unknown): unknown {
@@ -100,7 +116,7 @@ async function saveRestoreProgress(env: BackupEnv, key: string, progress: Restor
   if (!stored) throw new SiteBackupError("恢复进度已由另一项操作更新，请刷新核对", "backup_conflict", 409);
   Object.defineProperty(progress, "_etag", { value: stored.etag, enumerable: false, writable: true });
 }
-export async function restoreBackupArchive(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId?: string, continuing = false) {
+export async function prepareArchiveRestore(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId?: string, continuing = false) {
   const record = await readRecord(env.BUCKET, user, id);
   if (record.status !== "complete" || !HASH.test(fingerprint)) throw new SiteBackupError("请先预览完整备份后再恢复");
   // A direct or resumed restore may have been previewed before migration 0035.
@@ -111,20 +127,26 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
   else await parseArchiveManifest(record.manifest, user);
   const current = await exportSiteBackup(env.DB, user);
   const currentHash = await siteBackupFingerprint(current);
-  if (!preRestoreBackupId) {
-    if (currentHash !== fingerprint) throw new SiteBackupError("预览后数据发生了变化，请重新预览", "backup_conflict", 409);
+  const checkpoint = preRestoreBackupId ? await readRestoreCheckpoint(env, user, id, fingerprint, preRestoreBackupId) : null;
+  // A completed or committing operation may already have replaced the live data.
+  if (currentHash !== fingerprint && !(checkpoint?.safety.status === "complete" &&
+      (checkpoint.progress?.status === "complete" || checkpoint.progress?.status === "committing"))) {
+    throw new SiteBackupError("预览后数据发生了变化，请重新预览", "backup_conflict", 409);
+  }
+  return { record, id, fingerprint, currentHash, checkpoint };
+}
+
+export async function restoreBackupArchive(env: BackupEnv, user: string, input: Awaited<ReturnType<typeof prepareArchiveRestore>>) {
+  const { record, id, fingerprint, currentHash, checkpoint } = input;
+  if (!checkpoint) {
     const backup = await createBackupArchive(env, user, "before-restore");
     return { needsPreparation: true, backup, preRestoreBackupId: backup.id };
   }
-  const safety = await readRecord(env.BUCKET, user, preRestoreBackupId);
-  if (safety.kind !== "before-restore" || safety.manifest.dataSha256 !== fingerprint) throw new SiteBackupError("恢复前备份尚未完成或不属于本次操作", "backup_conflict", 409);
+  const { safety, preRestoreBackupId, progressKey } = checkpoint;
   if (safety.status !== "complete") {
-    if (currentHash !== fingerprint) throw new SiteBackupError("预览后数据发生了变化，请重新预览", "backup_conflict", 409);
     return { needsPreparation: true, backup: summary(safety), preRestoreBackupId };
   }
-  const progressKey = await root(user) + "restores/" + preRestoreBackupId + ".json";
-  let progress = await readJson<RestoreProgress>(env.BUCKET, progressKey);
-  if (progress && (progress.archiveId !== id || progress.fingerprint !== fingerprint)) throw new SiteBackupError("恢复任务不匹配");
+  let { progress } = checkpoint;
   if (progress?.status === "complete") return { preRestoreBackupId, restored: progress.restored ?? record.manifest.data.counts };
   if (progress?.status === "committing") {
     const applied = rewriteRestoredBackupUrls(record.manifest.data, progress.urls, progress.backgroundVersion, safety.manifest.data);
@@ -136,7 +158,6 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, id: str
     }
     throw new SiteBackupError("上次恢复没有返回确定结果，请先刷新并核对当前数据；不要重复覆盖", "backup_outcome_unknown", 503, false);
   }
-  if (currentHash !== fingerprint) throw new SiteBackupError("预览后数据发生了变化，请重新预览", "backup_conflict", 409);
   if (!progress) progress = { archiveId: id, preRestoreBackupId, fingerprint, processed: 0, urls: {}, status: "preparing" };
   const hash = await backupSha256(user);
   const assets = record.manifest.assets;

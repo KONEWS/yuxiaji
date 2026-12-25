@@ -1,10 +1,11 @@
 import { env } from "cloudflare:workers";
 import { csrfFailure, guardBrowserApi, requireAdminSession } from "../../../lib/admin-auth";
-import { sensitiveCheck } from "../../../lib/sensitive-check";
+import { checkSensitiveInput, sensitiveCheck } from "../../../lib/sensitive-check";
+import { parseBackupSettings } from "../../../lib/backup/archive-store";
 import { checkBackupGrant, issueBackupGrant, type BackupScope } from "../../../lib/backup/authorization";
 import { getCurrentUser } from "../../../lib/current-user";
 import { isBackupComponentEnabledValue } from "../../../lib/backup-providers";
-import { advanceBackupArchive, configureBackup, createBackupArchive, getBackupSettings, getLastScheduledBackupError, listBackupArchives, withBackupLock, type BackupEnv } from "../../../lib/backup-archive";
+import { advanceBackupArchive, configureBackup, createBackupArchive, getBackupSettings, getLastScheduledBackupError, listBackupArchives, readContinuableArchive, withBackupLock, type BackupEnv } from "../../../lib/backup-archive";
 import { SiteBackupError } from "../../../lib/site-backup-data";
 const headers = { "cache-control": "no-store" };
 const runtime = env as typeof env & BackupEnv;
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
       throw new SiteBackupError("未知备份操作");
     }
     const user = getCurrentUser();
+    const settings = body.action === "configure" ? parseBackupSettings(body.enabled, body.retentionDays) : null;
     // A restore can only advance its own safety snapshot. Renew the exact
     // scope we verified, never mint a restore grant from a manual request.
     let scope: BackupScope | undefined;
@@ -39,11 +41,14 @@ export async function POST(request: Request) {
         ? ["restore", user, body.restoreId, body.expectedFingerprint, id]
         : ["continue", user, id];
     }
-    const denied = scope ? await checkBackupGrant(current, scope, body.grant) : await sensitiveCheck(request, current.account, body);
+    const denied = scope ? await checkBackupGrant(current, scope, body.grant)
+      : body.action === "continue" ? await checkSensitiveInput(request, current.account, body, async () => {
+        await readContinuableArchive(runtime, user, id);
+      }) : await sensitiveCheck(request, current.account, body);
     if (denied) return denied;
     const result = await withBackupLock(env.BUCKET, user, async (assertBackupLease) => {
       const locked = { ...runtime, assertBackupLease };
-      if (body.action === "configure") return { settings: await configureBackup(env.BUCKET, user, body.enabled, body.retentionDays) };
+      if (settings) return { settings: await configureBackup(env.BUCKET, user, settings) };
       const backup = body.action === "create" ? await createBackupArchive(locked, user) : await advanceBackupArchive(locked, user, id);
       return { backup };
     });

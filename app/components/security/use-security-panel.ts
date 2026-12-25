@@ -1,5 +1,5 @@
 import { clearLibraryCache } from "../../lib/library-cache";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { SyncField, SyncProvider, SyncSettings } from "../../lib/constants";
 import { ClientApiError } from "../../lib/client/http";
 import type { SettingsNavigation, SettingsPage } from "../tracker/settings-frame";
@@ -8,7 +8,7 @@ import { useSensitiveDialog } from "./sensitive-dialog";
 import { useIntegrations } from "./use-integrations";
 
 type Security = {
-  account: { username: string; twoFactorEnabled: boolean; mustChangePassword: boolean; sessionDuration: number };
+  account: { username: string; twoFactorEnabled: boolean; recoveryCodesRemaining?: number; mustChangePassword: boolean; sessionDuration: number };
   durations: number[];
   sessions: Array<{
     id: number;
@@ -27,6 +27,10 @@ const initialSecurity: Security = {
   durations: [86400, 604800, 1296000, 2592000, 31536000],
   sessions: [],
 };
+
+function mayUseRecoveryCode(value: unknown) {
+  return typeof value === "string" && !!value.trim() && !/^\d{6}$/.test(value.trim());
+}
 
 export type SecurityPanelProps = SettingsNavigation & {
   draft: ReturnType<typeof import("../tracker/settings-modal").useSecurityDraft>;
@@ -119,7 +123,30 @@ export function useSecurityPanel({
     };
   }, [loadAttempt, receiveSecurity]);
 
-  const { prompt, requestProof } = useSensitiveDialog();
+  const { prompt, requestProof: openDialog } = useSensitiveDialog();
+  const refreshRemaining = useRef(false);
+  async function requestProof(title: string) {
+    const proof = await openDialog(title);
+    if (mayUseRecoveryCode(proof?.totpCode)) refreshRemaining.current = true;
+    return proof;
+  }
+  // A failed operation can still have used a code. Trust the authenticated
+  // count after the request settles, never subtract based on a form submit.
+  useEffect(() => {
+    if (busy || !refreshRemaining.current) return;
+    const controller = new AbortController();
+    void requestAccount("/api/auth/status", { cache: "no-store", signal: controller.signal })
+      .then(result => (result.account as Security["account"] | null)?.recoveryCodesRemaining)
+      .catch(() => undefined)
+      .then(recoveryCodesRemaining => {
+        if (controller.signal.aborted) return;
+        refreshRemaining.current = false;
+        setData(previous => ({
+          ...previous, account: { ...previous.account, recoveryCodesRemaining },
+        }));
+      });
+    return () => controller.abort();
+  }, [busy]);
   const integrations = useIntegrations(
     tab === "integrations" && ready && !data.account.mustChangePassword,
     draft,
@@ -158,6 +185,7 @@ export function useSecurityPanel({
       }
       return payload;
     } catch (error) {
+      if (mayUseRecoveryCode(body.totpCode)) refreshRemaining.current = true;
       setMessageTone("error");
       setMessage(error instanceof Error ? error.message : "操作失败，请重试");
       return null;

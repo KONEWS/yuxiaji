@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { mediaStorageLinks, userSubjectImages, userSubjects } from "../../../../db/schema";
 import { csrfFailure, requireAdminSession } from "../../../lib/admin-auth";
-import { sensitiveCheck } from "../../../lib/sensitive-check";
+import { checkSensitiveInput } from "../../../lib/sensitive-check";
 import { buildCollectionBackup } from "../../../lib/collection-backup-store";
 import {
   CollectionBackupError, parseCollectionBackup, planCollectionImport,
@@ -45,40 +45,44 @@ export async function POST(request: Request) {
     } catch {
       return Response.json({ error: "请求体必须是有效 JSON 对象", rolledBack: true }, { status: 400, headers });
     }
-    const denied = await sensitiveCheck(request, session.account, body);
-    if (denied) return denied;
-    const backup = parseCollectionBackup(body.backup);
-    // Validate before the transaction; never discard a malformed attachment
-    // after its old associations have already been removed.
-    const prepared = backup.subjects.map((subject) => {
-      const sanitizedImages = sanitizeGalleryImages(subject.images);
-      if (sanitizedImages.length !== subject.images.length) throw new CollectionBackupError(`《${subject.title}》的画廊图片存在重复或无效项`);
-      // The backup parser already checked every source line. Preserve its raw
-      // text instead of applying the ordinary form input's whitespace cleanup.
-      const images = sanitizedImages.map((image, index) => ({ ...image, sourceUrl: subject.images[index].sourceUrl }));
-      const links = subject.storageLinks.map((link) => sanitizeMediaStorageLink({ ...link, verifiedAt: link.verifiedAtMs }));
-      validateBackupStorageLinks(links, `《${subject.title}》`);
-      if (links.filter((link) => link.isPrimary).length > 1) throw new CollectionBackupError(`《${subject.title}》存在多个主存储关联`);
-      // Legacy exports flatten the two tag columns. Restore any overflow
-      // into the historical column instead of truncating it during import.
-      const input = sanitizeSubject({ ...toBrowserBody(subject), tags: subject.tags.slice(0, 30) });
-      const characterTags = JSON.stringify(validateTagList(subject.tags.slice(30)));
-      return { subject: { ...input, characterTags, sourceUrl: subject.sourceUrl }, images, links };
-    });
+    const checked = await checkSensitiveInput(request, session.account, body, async () => {
+      if (body.mode !== undefined && body.mode !== "preview" && body.mode !== "import") throw new CollectionBackupError("未知导入操作");
+      if (body.mode === "import" && body.confirmed !== true) throw new CollectionBackupError("导入前请先预览并确认");
+      const backup = parseCollectionBackup(body.backup);
+      // Validate before the transaction; never discard a malformed attachment
+      // after its old associations have already been removed.
+      const prepared = backup.subjects.map((subject) => {
+        const sanitizedImages = sanitizeGalleryImages(subject.images);
+        if (sanitizedImages.length !== subject.images.length) throw new CollectionBackupError(`《${subject.title}》的画廊图片存在重复或无效项`);
+        // The backup parser already checked every source line. Preserve its raw
+        // text instead of applying the ordinary form input's whitespace cleanup.
+        const images = sanitizedImages.map((image, index) => ({ ...image, sourceUrl: subject.images[index].sourceUrl }));
+        const links = subject.storageLinks.map((link) => sanitizeMediaStorageLink({ ...link, verifiedAt: link.verifiedAtMs }));
+        validateBackupStorageLinks(links, `《${subject.title}》`);
+        if (links.filter((link) => link.isPrimary).length > 1) throw new CollectionBackupError(`《${subject.title}》存在多个主存储关联`);
+        // Legacy exports flatten the two tag columns. Restore any overflow
+        // into the historical column instead of truncating it during import.
+        const input = sanitizeSubject({ ...toBrowserBody(subject), tags: subject.tags.slice(0, 30) });
+        const characterTags = JSON.stringify(validateTagList(subject.tags.slice(30)));
+        return { subject: { ...input, characterTags, sourceUrl: subject.sourceUrl }, images, links };
+      });
 
-    const db = getDb();
-    const current = await exportCollectionSnapshot(db.$client, key);
-    const plan = planCollectionImport(current.tables.user_subjects.map((row) => ({
-      id: Number(row.id), type: String(row.type), subjectId: row.subject_id === null ? null : Number(row.subject_id), title: String(row.title),
-    })), backup);
-    const revision = await collectionRevision(current);
+      const db = getDb();
+      const current = await exportCollectionSnapshot(db.$client, key);
+      const plan = planCollectionImport(current.tables.user_subjects.map((row) => ({
+        id: Number(row.id), type: String(row.type), subjectId: row.subject_id === null ? null : Number(row.subject_id), title: String(row.title),
+      })), backup);
+      const revision = await collectionRevision(current);
+      if (body.mode === "import" && body.expectedRevision !== undefined && body.expectedRevision !== revision) {
+        throw new SiteBackupError("预览后收藏已更新，请重新预览后再导入。", "backup_conflict", 409);
+      }
+      return { prepared, db, current, plan, revision };
+    });
+    if (checked instanceof Response) return checked;
+    const { prepared, db, current, plan, revision } = checked;
     if (body.mode !== "import") return Response.json({ ok: true, mode: "preview", plan, revision }, { headers });
     // Preview and its error paths must never expose a session-only export.
     preImportBackup = await buildCollectionBackup(db, key, current);
-    if (body.confirmed !== true) return Response.json({ error: "导入前请先预览并确认", plan, preImportBackup, rolledBack: true }, { status: 400, headers });
-    if (body.expectedRevision !== undefined && body.expectedRevision !== revision) {
-      return Response.json({ error: "预览后收藏已更新，请重新预览后再导入。", code: "backup_conflict", rolledBack: true, preImportBackup }, { status: 409, headers });
-    }
 
     const statements = siteBackupGuardStatements(db.$client, key, current, COLLECTION_BACKUP_TABLE_NAMES);
     let nextId = 0;

@@ -144,9 +144,7 @@ export async function parseArchiveManifest(value: unknown, user: string, warning
   return manifest;
 }
 type UploadRecord = ArchiveRecord & { uploadedHashes?: string[] };
-export async function startArchiveUpload(env: BackupEnv, user: string, value: unknown) {
-  const warnings: string[] = [];
-  const manifest = await parseArchiveManifest(value, user, warnings);
+export async function startArchiveUpload(env: BackupEnv, user: string, manifest: ArchiveManifest) {
   const id = "upload-" + await backupSha256(JSON.stringify(manifest));
   let record = await readJson<UploadRecord>(env.BUCKET, await recordKey(user, id));
   const assets = [...new Map(manifest.assets.map((asset) => [asset.sha256, asset])).values()];
@@ -161,7 +159,7 @@ export async function startArchiveUpload(env: BackupEnv, user: string, value: un
   }
   record.processedAssets = record.uploadedHashes?.length ?? 0;
   if (record.status !== "complete") await saveRecord(env.BUCKET, user, record);
-  return { id, warnings, backup: summary(record), missingAssets: assets.filter((asset) => !record!.uploadedHashes?.includes(asset.sha256)).map((asset) => asset.sha256) };
+  return { id, backup: summary(record), missingAssets: assets.filter((asset) => !record!.uploadedHashes?.includes(asset.sha256)).map((asset) => asset.sha256) };
 }
 export async function readLimitedBody(request: Request, maximum: number): Promise<Uint8Array> {
   if (Number(request.headers.get("content-length") || 0) > maximum) throw new SiteBackupError("上传文件超过大小限制", "backup_too_large", 413);
