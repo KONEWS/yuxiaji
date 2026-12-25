@@ -1,2 +1,2 @@
-CREATE UNIQUE INDEX `media_storage_links_archive_key_idx` ON `media_storage_links` (`user_key`,`media_id`,`provider`,`operation_key`) WHERE "media_storage_links"."operation_key" <> '';--> statement-breakpoint
-CREATE UNIQUE INDEX `media_storage_links_location_idx` ON `media_storage_links` (`user_key`,`media_id`,`provider`,`path`,`url`) WHERE "media_storage_links"."path" <> '' AND "media_storage_links"."url" <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS `media_storage_links_archive_key_idx` ON `media_storage_links` (`user_key`,`media_id`,`provider`,`operation_key`) WHERE "media_storage_links"."operation_key" <> '';--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `media_storage_links_location_idx` ON `media_storage_links` (`user_key`,`media_id`,`provider`,`path`,`url`) WHERE "media_storage_links"."path" <> '' AND "media_storage_links"."url" <> '';

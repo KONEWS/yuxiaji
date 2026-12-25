@@ -38,7 +38,9 @@ export async function GET(request: Request) {
   const guard = await guardBrowserApi(request);
   if (guard) return guard;
   const query = new URL(request.url).searchParams.get("q")?.trim() || "";
-  if (query.length < 2 || query.length > 100) return new Response("Invalid query", { status: 400 });
+  // v1 stores the complete lookup URL (up to 4096 characters). Single
+  // character titles and older long catalog queries remain valid.
+  if (!query || query.length > 4096) return new Response("Invalid query", { status: 400 });
 
   try {
     const source = await aniListCover(query).catch(() => null) || await bangumiCover(query).catch(() => null);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   archiveFromPayload,
+  archiveWarnings,
   grantFromPayload,
   backupFailure,
   BackupApiError,
@@ -25,6 +26,7 @@ type ProviderStatus = {
 };
 type ImportPlan = { create: number; update: number; total: number };
 type RestorePreview = {
+  warnings: string[];
   backup: ArchiveSummary;
   current: BackupCounts;
   incoming: BackupCounts;
@@ -228,13 +230,13 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     const proof = await requestProof("上传完整备份");
     if (!proof) return;
     void runOperation("正在检查完整备份文件…", async (signal) => {
-      await uploadBackupParts(files, {
+      const { warnings } = await uploadBackupParts(files, {
         proof, signal,
         onArchive: rememberArchive,
         onProgress: (index, count) =>
           setMessage("正在上传备份图片 " + index + " / " + count + "，请保持页面打开…"),
       });
-      setMessage("备份文件已上传并校验，当前数据尚未改变。可在记录中选择预览恢复。");
+      setMessage(["备份文件已上传并校验，当前数据尚未改变。可在记录中选择预览恢复。", ...warnings].join(" "));
     });
   }
 
@@ -318,7 +320,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
         throw new Error("恢复预览不完整，请刷新后重试。");
       }
       const preview = payload.preview as { current: BackupCounts; incoming: BackupCounts };
-      setRestorePreview({ backup, ...preview, expectedFingerprint: payload.expectedFingerprint });
+      setRestorePreview({ backup, ...preview, warnings: archiveWarnings(payload), expectedFingerprint: payload.expectedFingerprint });
       setMessage("恢复预览已就绪，当前数据尚未改变。");
     });
   }

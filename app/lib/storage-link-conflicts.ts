@@ -1,4 +1,4 @@
-import type { MediaStorageLinkInput } from "./media-storage-links.ts";
+import { storageProviderKey, type MediaStorageLinkInput } from "./media-storage-links.ts";
 
 export type StorageIdentity = Pick<MediaStorageLinkInput, "provider" | "operationKey" | "path" | "url">;
 
@@ -9,11 +9,24 @@ export const storageConflictMessages = {
 } as const;
 export type StorageConflictCode = keyof typeof storageConflictMessages;
 
-/** Compare the exact values that will be stored, scoped to one owner's media entry (at most 12 links). */
-export function storageIdentityConflict(a: StorageIdentity, b: StorageIdentity) {
+// Compare legacy rows and new inputs alike, without rewriting snapshots,
+// opaque operation keys, path case or case-sensitive share tokens.
+export function storageIdentity(link: StorageIdentity): StorageIdentity {
+  const url = link.url.trim();
+  return {
+    provider: storageProviderKey(link.provider), operationKey: link.operationKey,
+    path: link.path.trim(), url: URL.parse(url)?.href ?? url,
+  };
+}
+
+export function storageIdentityConflict(left: StorageIdentity, right: StorageIdentity) {
+  const a = storageIdentity(left);
+  const b = storageIdentity(right);
   if (a.provider !== b.provider) return;
   if (a.operationKey && a.operationKey === b.operationKey) return "storage_archive_key_conflict";
-  if (a.path && a.url && a.path === b.path && a.url === b.url) return "storage_location_conflict";
+  // A legacy whitespace-only path still counts as nonempty in the SQL index.
+  const exact = left.provider === right.provider && left.path && left.url && left.path === right.path && left.url === right.url;
+  if (exact || (a.path && a.url && a.path === b.path && a.url === b.url)) return "storage_location_conflict";
 }
 
 /** SQLite reports the same two leading columns for all three unique indexes. */

@@ -17,7 +17,7 @@ function fixture(t) {
   const db = new DatabaseSync(file);
   t.after(() => { db.close(); unlinkSync(file); });
   for (const migration of migrations) db.exec(migration);
-  async function audit() {
+  async function audit(expectIncomplete = false) {
     const before = readFileSync(file);
     const changes = () => db.prepare("SELECT total_changes() AS n").get().n;
     const writes = changes();
@@ -40,18 +40,58 @@ function fixture(t) {
     assert.ok(Buffer.byteLength(sql) < 30000);
     assert.match(sql, /^SELECT /);
     assert.doesNotMatch(sql, /;|\b(?:UPDATE|INSERT|REPLACE|ALTER|CREATE|DROP|DELETE|PRAGMA|ATTACH|VACUUM)\b|admin_|mcp_oauth_|bangumi_account|external_service_credentials|anime_json|SELECT \*/i);
-    assert.notEqual(report.status, "incomplete");
+    if (!expectIncomplete) assert.notEqual(report.status, "incomplete");
     assert.doesNotMatch(JSON.stringify(report), /private-fixture|735014|other-domain|\.invalid|secret/i);
     return report;
   }
   return { db, audit };
 }
 
-test("empty, custom-owner and historical data are counted without exposing values or changing the database", async t => {
+test("empty, wrong or uninitialized databases never pass the production positive control", async t => {
   const { db, audit } = fixture(t);
-  const empty = await audit();
-  assert.equal(empty.status, "ok");
-  assert.ok(Object.values(empty.baseline).every(n => n === 0));
+  const incomplete = { status: "incomplete", reason: "baseline" };
+  assert.deepEqual(await audit(true), incomplete);
+  db.exec("INSERT INTO user_subjects(user_key,type,title,updated_at) VALUES('fixture','anime','x',1)");
+  assert.equal((await audit()).status, "ok");
+  db.exec("DELETE FROM library_versions");
+  assert.deepEqual(await audit(true), incomplete);
+  db.exec("DROP TABLE library_versions");
+  assert.deepEqual(await audit(true), { status: "incomplete", reason: "wrangler" });
+});
+
+test("alias counts match backup validation for malformed pairs, duplicate names and capacity", async t => {
+  const { db, audit } = fixture(t);
+  db.exec(`INSERT INTO user_subjects(user_key,type,title,updated_at) VALUES('fixture','anime','x',1);
+    INSERT INTO user_state(user_key,anime_json,updated_at) VALUES('fixture','[]',1)`);
+  const set = db.prepare("UPDATE user_state SET tag_aliases_json=?");
+  const pairs = Array.from({ length: 300 }, (_, i) => [String(i), "same label"]);
+  for (const value of [null, "[]", JSON.stringify(pairs), JSON.stringify([["__proto__", "🌙".repeat(40)]])]) {
+    set.run(value);
+    assert.equal((await audit()).status, "ok");
+  }
+  for (const value of ["{", "{}", '[null]', '["bad"]', '[[1,"b"]]', '[["a",true]]', '[["a"]]', '[["a","b","c"]]',
+    '[["a","a"]]', '[["a",""]]', '[["a ","b"]]', '[["a","　b"]]', '[["a","b"],["a","c"]]',
+    JSON.stringify([["🌙".repeat(41), "b"]]), JSON.stringify([["a", "b".repeat(81)]]), JSON.stringify([...pairs, ["extra","label"]])]) {
+    set.run(value);
+    const report = await audit();
+    assert.equal(report.status, "review", value.slice(0, 50));
+    assert.equal(report.review.tagAliasesJson, 1);
+  }
+});
+
+test("historical visual scores are checked against the same ranges as backup export", async t => {
+  const { db, audit } = fixture(t);
+  db.exec("INSERT INTO user_subjects(user_key,type,title,updated_at) VALUES('fixture','visual','x',1)");
+  for (const [score, global, invalid] of [[null,null,0],[10,9.5,0],[99,0,1],[1.5,0,1],[1,-1,1]]) {
+    db.prepare("UPDATE user_subjects SET score=?,global_score=?").run(score,global);
+    const report = await audit();
+    assert.equal(report.review.mediaRating, invalid);
+    assert.equal(report.status, invalid ? "review" : "ok");
+  }
+});
+
+test("custom-owner and historical data are counted without exposing values or changing the database", async t => {
+  const { db, audit } = fixture(t);
   db.exec(`
     INSERT INTO user_subjects (id,user_key,type,title,tags,character_tags,updated_at,progress,total,score,global_score,thumbnail) VALUES
       (735014,'private-fixture','visual','private-fixture','plain，tag','[]',1,0,1,9,8.2,'/old-cover'),
@@ -82,7 +122,7 @@ test("empty, custom-owner and historical data are counted without exposing value
   assert.equal(report.status, "ok");
   assert.ok(Object.values(report.review).every(n => n === 0));
   assert.deepEqual(report.baseline, {
-    ownerDomains: 1, mediaRows: 4, mediaLegacyTags: 2, mediaLegacyTypes: 1, mediaProgressAboveTotal: 1,
+    versionRows: 1, ownerDomains: 1, mediaRows: 4, mediaLegacyTags: 2, mediaLegacyTypes: 1, mediaProgressAboveTotal: 1,
     imageRows: 2, noCoverGroups: 2, storageRows: 4, noPrimaryGroups: 2, repeatedStorageLocations: 1, repeatedUnverifiedKeys: 0,
     deviceRows: 1, deviceLegacyTags: 1, preferenceRows: 1, scheduleRows: 1, restoredCoverRows: 1, operationRows: 3,
   });
@@ -116,6 +156,26 @@ test("0035 preserves old links and the sequence, then enforces both identities e
   assert.equal(saved.lastInsertRowid, 51);
 });
 
+test("0035 fails on duplicates and retries safely after each conflict is corrected", t => {
+  const { db } = fixture(t);
+  const migrate = () => db.exec(readFileSync("drizzle/0035_storage_archive_uniqueness.sql", "utf8"));
+  db.exec(`DROP INDEX media_storage_links_archive_key_idx;
+    DROP INDEX media_storage_links_location_idx;
+    INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (1,'fixture','visual','x',1);
+    INSERT INTO media_storage_links(id,user_key,media_id,provider,path,url,operation_key,created_at,updated_at) VALUES
+      (1,'fixture',1,'p','/a','https://fixture.invalid','k',1,1),
+      (2,'fixture',1,'p','/a','https://fixture.invalid','k',1,1)`);
+  assert.throws(migrate, /UNIQUE.*operation_key/);
+  db.exec("UPDATE media_storage_links SET operation_key='different' WHERE id=2");
+  assert.throws(migrate, /UNIQUE.*path.*url/);
+  assert.throws(() => db.exec("UPDATE media_storage_links SET operation_key='k' WHERE id=2"), /UNIQUE/);
+  db.exec("UPDATE media_storage_links SET path='/b' WHERE id=2");
+  migrate();
+  migrate();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM media_storage_links").get().n, 2);
+  assert.throws(() => db.exec("UPDATE media_storage_links SET path='/a' WHERE id=2"), /UNIQUE.*path.*url/);
+});
+
 test("the audit reports both 0035 blockers before migration, including unverified keys", async t => {
   const { db, audit } = fixture(t);
   db.exec(`
@@ -137,7 +197,8 @@ test("the audit reports both 0035 blockers before migration, including unverifie
 
 test("upload statistics cover confirmed rows only and partial legacy rows are flagged", async t => {
   const { db, audit } = fixture(t);
-  db.exec(`INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+  db.exec(`INSERT INTO user_subjects(user_key,type,title,updated_at) VALUES('fixture','visual','x',1);
+    INSERT INTO agent_operations (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
     VALUES ('fixture','nova','test','gallery_asset','upload',201,'{}',1)`);
   assert.equal((await audit()).review.uploadReceiptFields, 0);
   db.exec("UPDATE agent_operations SET upload_confirmed_at=10");
@@ -246,7 +307,8 @@ test("Wrangler split and D1 execution accept the single aggregate SELECT on real
 });
 
 test("incomplete results never produce zero counts, report success or echo private Wrangler output", async t => {
-  const { audit } = fixture(t);
+  const { audit, db } = fixture(t);
+  db.exec("INSERT INTO user_subjects(user_key,type,title,updated_at) VALUES('fixture','anime','x',1)");
   const { baseline, review } = await audit();
   const row = { ...baseline, ...review };
   const good = { success: true, results: [row] };

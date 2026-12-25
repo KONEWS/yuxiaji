@@ -56,6 +56,8 @@ export async function readResponse(response: Response, writing = false): Promise
     }
     const operationMessages: Record<string, string> = {
       ...storageConflictMessages,
+      storage_archive_key_conflict: storageConflictMessages.storage_archive_key_conflict + "如需修改请求，核对后使用新幂等键。",
+      storage_location_conflict: storageConflictMessages.storage_location_conflict + "如需修改请求，核对后使用新幂等键。",
       media_conflict: "收藏版本已变更，请先重新读取并核对差异，确认新修改后使用新幂等键。",
       device_conflict: "藏品版本已变更，请重新读取并核对 updatedAtMs，确认新修改后使用新幂等键。",
       storage_conflict: "存储关联版本已变更，请重新读取并核对 updatedAt，确认新修改后使用新幂等键。",

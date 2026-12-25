@@ -3,7 +3,7 @@ import { crc32 as nativeCrc32 } from "node:zlib";
 import { exportSiteBackup, parseSiteBackup, restoredSequences, restoreSiteBackup, siteBackupFingerprint, SiteBackupError, validateSiteStorageLinks, type SiteBackup } from "./site-backup-data";
 import { putVersionedImage } from "./versioned-image";
 import { type ArchiveKind, type ArchiveSummary, type ArchiveRecord, type BackupEnv, MAX_ASSET_BYTES, JSON_HEADERS, HASH, backupUser, backupSha256, root, recordKey, blobKey, readJson, summary, saveRecord, readRecord, withBackupLock, getBackupSettings, listBackupArchives } from "./backup/archive-store";
-import { collectSources, detectImage, parseArchiveManifest } from "./backup/archive-assets";
+import { clearInvalidBackdrops, collectSources, detectImage, parseArchiveManifest } from "./backup/archive-assets";
 
 /** Public archive API. Snapshot capture, restore and scheduled work keep the same lease and progress rules. */
 export { type ArchiveKind, type ArchiveSummary, type BackupSettings, type BackupAsset, type ArchiveManifest, type BackupEnv, backupUser, backupSha256, withBackupLock, getBackupSettings, getLastScheduledBackupError, configureBackup, listBackupArchives } from "./backup/archive-store";
@@ -67,9 +67,10 @@ export async function advanceBackupArchive(env: BackupEnv, user: string, id: str
 export async function previewArchiveRestore(env: BackupEnv, user: string, id: string) {
   const record = await readRecord(env.BUCKET, user, id);
   if (record.status !== "complete") throw new SiteBackupError("备份尚未完成，不能恢复");
-  await parseArchiveManifest(record.manifest, user);
+  const warnings: string[] = [];
+  await parseArchiveManifest(record.manifest, user, warnings);
   const current = await exportSiteBackup(env.DB, user);
-  return { preview: { current: current.counts, incoming: record.manifest.data.counts }, expectedFingerprint: await siteBackupFingerprint(current) };
+  return { warnings, preview: { current: current.counts, incoming: record.manifest.data.counts }, expectedFingerprint: await siteBackupFingerprint(current) };
 }
 export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string, string>, backgroundVersion?: number, previous?: SiteBackup): SiteBackup {
   function visit(value: unknown): unknown {
@@ -89,6 +90,7 @@ export function rewriteRestoredBackupUrls(data: SiteBackup, urls: Record<string,
     return value;
   }
   const restored = visit(data) as SiteBackup;
+  clearInvalidBackdrops(restored);
   if (backgroundVersion !== undefined) for (const row of restored.tables.user_state) row.background_version = backgroundVersion;
   return parseSiteBackup(restored, true, previous);
 }
@@ -98,12 +100,15 @@ async function saveRestoreProgress(env: BackupEnv, key: string, progress: Restor
   if (!stored) throw new SiteBackupError("恢复进度已由另一项操作更新，请刷新核对", "backup_conflict", 409);
   Object.defineProperty(progress, "_etag", { value: stored.etag, enumerable: false, writable: true });
 }
-export async function restoreBackupArchive(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId?: string) {
+export async function restoreBackupArchive(env: BackupEnv, user: string, id: string, fingerprint: string, preRestoreBackupId?: string, continuing = false) {
   const record = await readRecord(env.BUCKET, user, id);
   if (record.status !== "complete" || !HASH.test(fingerprint)) throw new SiteBackupError("请先预览完整备份后再恢复");
   // A direct or resumed restore may have been previewed before migration 0035.
   // Reject duplicate links before creating a safety copy or writing any image.
-  validateSiteStorageLinks(record.manifest.data.tables.media_storage_links);
+  // A fresh proof may arrive without a preview, including on resume.
+  // Only a scoped continuation can reuse the previous image preflight.
+  if (continuing) validateSiteStorageLinks(record.manifest.data.tables);
+  else await parseArchiveManifest(record.manifest, user);
   const current = await exportSiteBackup(env.DB, user);
   const currentHash = await siteBackupFingerprint(current);
   if (!preRestoreBackupId) {

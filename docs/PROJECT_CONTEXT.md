@@ -90,7 +90,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 `media_storage_links` 已增加 `state/operationKey/objectCount/totalBytes/manifestSha256/verifiedAt`（迁移 `0024_salty_nightshade.sql`）；本轮已应用生产 D1 迁移并部署对应 Worker。SQL `0023_classy_jetstream.sql` 包含每条媒体最多 12 个链接的触发器与主存储唯一索引。更改 schema 时不能忽略这些数据库层约束。
 
-迁移 `0035_storage_archive_uniqueness.sql` 为同一用户、媒体和提供方添加两条局部唯一索引。非空归档操作键唯一，路径和分享链接均非空时二者组合唯一。`storage-link-conflicts.ts` 共用检查条件与冲突码。完整备份保留原始字段，旧版 JSON 导入按写入时的规范化结果查重。详见[旧备份兼容](BACKUPS.md#旧备份中的重复存储关联)。
+迁移 `0035_storage_archive_uniqueness.sql` 为同一用户、媒体和提供方添加两条局部唯一索引。非空归档操作键唯一，路径和分享链接均非空时二者组合唯一。`storage-link-conflicts.ts` 共用检查条件与冲突码。ZIP 与旧 JSON 预检统一比较规范化后的网盘名、路径和网址，保留原始备份字段和校验指纹。旧包非字符串背景图及非图片字段缺图在上传和预览时提示，实际图片字段缺图仍会中止导入。详见[旧备份兼容](BACKUPS.md#旧备份中的重复存储关联)。
 
 `getCurrentUser()` 当前忽略 Request，只返回 Worker 的 `DEFAULT_USER_ID` 或默认 `owner`。浏览器和三个 Agent 都通过此规则使用同一单用户数据域；管理员用户名、Nova/Hikari/Codex 名字和媒体外部 ID 都不是 user key。
 

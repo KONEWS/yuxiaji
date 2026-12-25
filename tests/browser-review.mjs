@@ -1152,6 +1152,7 @@ screens("archive preview names conflicting backup IDs and blocks confirmation", 
   await error.waitFor();
   await error.scrollIntoViewIfNeeded();
   assert.doesNotMatch(await error.innerText(), /fixture-private/);
+  assert.match(await error.innerText(), /恢复未开始，当前数据未改变.*不会自动合并.*请保留原包.*仍可下载/);
   assert.ok(await error.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   assert.equal(await backups.locator(".backup-restore-preview").count(), 0);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM media_storage_links").first()).n, 1);

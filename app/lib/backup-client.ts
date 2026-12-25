@@ -72,6 +72,10 @@ export function backupFailure(error: unknown, operation: "backup" | "import" | "
   const preRestoreBackupId = typeof payload.preRestoreBackupId === "string" ? payload.preRestoreBackupId : null;
   const rolledBack = payload.rolledBack === true;
   let message = error instanceof Error ? error.message : "操作未完成，请刷新后核对。";
+  if (payload.code === "backup_storage_conflict" && rolledBack) {
+    // Preflight and transaction failures already describe their distinct outcomes.
+    return { message, preImportBackup, preRestoreBackupId, rolledBack };
+  }
   if (rolledBack && operation !== "backup") {
     message += ` 本次${operation === "import" ? "导入" : "恢复"}未生效，当前数据已保留。`;
   } else if (operation === "import" && preImportBackup) {
@@ -80,6 +84,10 @@ export function backupFailure(error: unknown, operation: "backup" | "import" | "
     message += " 尚未确认操作结果，请刷新核对当前数据后再决定是否重试。";
   }
   return { message, preImportBackup, preRestoreBackupId, rolledBack };
+}
+
+export function archiveWarnings(payload: Record<string, unknown>) {
+  return Array.isArray(payload.warnings) ? payload.warnings.filter((item): item is string => typeof item === "string") : [];
 }
 
 export function grantFromPayload(payload: Record<string, unknown>) {

@@ -59,7 +59,7 @@ export async function POST(request: Request) {
         : await sensitiveCheck(request, current.account, body);
       if (denied) return denied;
       const result = await withBackupLock(env.BUCKET, user, (assertBackupLease) =>
-        restoreBackupArchive({ ...runtime, assertBackupLease }, user, id, expectedFingerprint, preRestoreBackupId));
+        restoreBackupArchive({ ...runtime, assertBackupLease }, user, id, expectedFingerprint, preRestoreBackupId, body.grant !== undefined));
       if (result.needsPreparation || result.needsMore) {
         const ticket = await issueBackupGrant(current, ["restore", user, id, expectedFingerprint, result.preRestoreBackupId]);
         return Response.json({ ok: true, ...result, ...ticket }, { status: 202, headers });

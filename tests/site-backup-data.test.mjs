@@ -115,7 +115,8 @@ test("site and legacy import preflight identify duplicate associations without e
     const link = backup.tables.media_storage_links[0];
     link.operation_key = byKey ? "private-share-key" : "";
     backup.tables.media_storage_links.push({ ...link, id: 302, is_primary: 0, note: "keep this difference",
-      path: byKey ? "/unrelated" : link.path });
+      provider: " MEGA ", url: "https://EXAMPLE.com:443/share",
+      path: byKey ? "/unrelated" : " " + link.path + " " });
     backup.counts.storageLinks++;
     backup.tables.user_subjects[0].note = "must not apply";
     const payload = structuredClone(legacy);
@@ -134,6 +135,7 @@ test("site and legacy import preflight identify duplicate associations without e
       assert.equal(result.status, 400, JSON.stringify(result.body));
       assert.equal(result.body.code, "backup_storage_conflict");
       assert.match(result.body.error, i < 2 ? /#20.*#301.*#302/ : /备份画廊.*第 1 和第 2 条/);
+      assert.match(result.body.error, /备份画廊.*恢复未开始，当前数据未改变.*不会自动合并.*保留原包.*仍可下载/);
       assert.match(result.body.error, byKey ? /归档操作键/ : /路径和分享链接/);
       assert.doesNotMatch(result.body.error, /private-share-key|https:|\/archive|keep this difference/);
       assert.equal(result.body.preImportBackup, undefined);

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { MAX_ALIAS_LENGTH, MAX_TAG_ALIASES } from "../app/lib/tag-aliases.ts";
 
 // Only static SQL fragments. No supplied SQL, owner, identifiers or filter arguments.
 const whitespace = "char(9,10,11,12,13,32,160,12288)";
@@ -22,6 +23,31 @@ const invalidJson = (column, shape, tags = false) =>
   `(CASE WHEN typeof(${column}) <> 'text' THEN 1 WHEN json_valid(${column}) THEN json_type(${column}) <> '${shape}'
     ELSE ${tags ? "NOT " + tagText(column) : "1"} END)`;
 
+// Match validAliasName (JS trim and UTF-16 code units). Only strings near
+// the limit can need the bounded supplementary-character count.
+const aliasSpaces = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+const invalidAliasName = name => `(length(${name}) NOT BETWEEN 1 AND ${MAX_ALIAS_LENGTH}
+  OR trim(${name},${aliasSpaces}) <> ${name}
+  OR CASE WHEN length(${name}) BETWEEN ${MAX_ALIAS_LENGTH / 2 + 1} AND ${MAX_ALIAS_LENGTH} THEN
+    length(${name}) + (WITH RECURSIVE pos(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM pos WHERE i<${MAX_ALIAS_LENGTH})
+      SELECT count(*) FROM pos WHERE unicode(substr(${name},i,1)) > 65535) > ${MAX_ALIAS_LENGTH}
+    ELSE 0 END)`;
+// Guard every JSON operation on untrusted text. Only the aggregate number
+// of affected state rows leaves D1, never the aliases themselves.
+const invalidAliases = `CASE
+  WHEN tag_aliases_json IS NULL THEN 0
+  WHEN ${invalidJson("tag_aliases_json", "array")} THEN 1
+  WHEN json_array_length(tag_aliases_json) > ${MAX_TAG_ALIASES} THEN 1
+  WHEN EXISTS (SELECT 1 FROM json_each(tag_aliases_json) AS pair WHERE CASE
+    WHEN pair.type <> 'array' THEN 1
+    WHEN json_array_length(pair.value) <> 2 THEN 1
+    WHEN json_type(pair.value,'$[0]') <> 'text' OR json_type(pair.value,'$[1]') <> 'text' THEN 1
+    ELSE json_extract(pair.value,'$[0]') = json_extract(pair.value,'$[1]')
+      OR ${invalidAliasName("json_extract(pair.value,'$[0]')")}
+      OR ${invalidAliasName("json_extract(pair.value,'$[1]')")} END) THEN 1
+  ELSE json_array_length(tag_aliases_json) <> (SELECT count(DISTINCT json_extract(pair.value,'$[0]'))
+    FROM json_each(tag_aliases_json) AS pair) END`;
+
 // Each subquery returns exactly one row, including on empty tables. Keeping a
 // single outer SELECT gives all counters the same snapshot and no raw resultsets.
 function group(from, review, baseline = {}) {
@@ -31,6 +57,8 @@ function group(from, review, baseline = {}) {
 }
 
 const groups = [
+  // 0030 creates this singleton even before the first media write.
+  group("library_versions WHERE id=1", {}, { versionRows: null }),
   // D1 limits each compound SELECT to five terms. User state is optional and
   // the configured owner is a Worker binding, not the administrator username.
   group(`(SELECT user_key FROM (
@@ -46,7 +74,7 @@ const groups = [
     mediaType: "type NOT IN ('anime','movie','tv','game','light_novel','manga','music','visual','video','book','novel')",
     mediaStatus: "status NOT IN ('watching','wish','finished','library','dropped')",
     mediaProgress: `${integer("progress")} OR ${integer("total")}`,
-    mediaRating: `type <> 'visual' AND (${optional("score", integer("score", 0, 10))} OR ${optional("global_score", number("global_score", 0, 10))})`,
+    mediaRating: `(${optional("score", integer("score", 0, 10))} OR ${optional("global_score", number("global_score", 0, 10))})`,
     mediaFlags: integer("anime_song", 0, 1),
     mediaTagsJson: `${invalidJson("tags", "array", true)} OR ${invalidJson("character_tags", "array", true)}`,
     mediaMetadataJson: invalidJson("metadata", "object"),
@@ -106,7 +134,7 @@ const groups = [
     deviceUpdatedAt: timestamp("updated_at"),
   }, { deviceRows: null, deviceLegacyTags: tagText("tags") }),
   group("user_state", {
-    tagAliasesJson: optional("tag_aliases_json", invalidJson("tag_aliases_json", "array")),
+    tagAliasesJson: invalidAliases,
     preferenceArrays: ["collections_json", "bangumi_sync_types_json", "media_order_json"]
       .map(column => invalidJson(column, "array")).join(" OR "),
     preferenceObjects: ["sync_settings_json", "device_subcategories_json", "device_category_labels_json",
@@ -160,6 +188,9 @@ export async function auditProductionData(execute = promisify(execFile)) {
   const [row] = statement.results;
   if (!row || Object.keys(row).length !== names.length ||
       !names.every(name => Number.isSafeInteger(row[name]) && row[name] >= 0)) return incomplete;
+  if (row.versionRows !== 1 || row.mediaRows < 1 || row.ownerDomains < 1) {
+    return { status: "incomplete", reason: "baseline" };
+  }
   const pick = keys => Object.fromEntries(keys.map(key => [key, row[key]]));
   const flagged = row.ownerDomains > 1 || review.some(key => row[key] > 0);
   return { status: flagged ? "review" : "ok", baseline: pick(baseline), review: pick(review) };
