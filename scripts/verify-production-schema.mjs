@@ -46,6 +46,23 @@ export async function verifyOAuthSchema(read = remoteSchema) {
   checkColumns(tables, fields);
 }
 
+async function verifyStorageIndexes(read) {
+  // Preserve empty string literals before stripping SQL whitespace and identifier quotes.
+  const definition = "replace(replace(replace(replace(replace(replace(replace(lower(trim(sql))," +
+    "char(39)||char(39),'@'),char(34),''),char(96),''),'media_storage_links.',''),' ',''),char(10),''),char(13),'')";
+  const indexes = {
+    media_storage_links_archive_key_idx: "(user_key,media_id,provider,operation_key)whereoperation_key<>@",
+    media_storage_links_location_idx: "(user_key,media_id,provider,path,url)wherepath<>@andurl<>@",
+  };
+  const checks = Object.entries(indexes).map(([name, suffix]) =>
+    `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='media_storage_links' AND name='${name}' ` +
+    `AND ${definition}='createuniqueindex${name}onmedia_storage_links${suffix}';`);
+  const results = await read(checks.join(" "));
+  for (const [i, name] of Object.keys(indexes).entries()) {
+    assert.equal(results[i]?.[0]?.name, name, name + " missing or mismatched unique index definition");
+  }
+}
+
 export async function verifyProductionSchema(read = remoteSchema) {
   await verifyOperationHistory(false, read);
   const tables = Object.keys(requiredColumns);
@@ -63,9 +80,10 @@ export async function verifyProductionSchema(read = remoteSchema) {
     "'agent_operations.',''),' ',''),char(10),''),char(13),'') GLOB '*whereupload_confirmed_atisnotnull';",
   );
   assert.equal(uploadIndexes.length, 1, "agent_operations_user_upload_idx filter mismatch");
-  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql", "0034_agent_upload_usage.sql"]) {
+  for (const file of ["0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql", "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql"]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
+  await verifyStorageIndexes(read);
   for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
     for (const op of ["insert", "update", "delete"]) {
       assert.ok(triggers.some(row => row.name === "library_version_" + table + "_" + op), table + " missing " + op + " cache trigger");
@@ -75,5 +93,5 @@ export async function verifyProductionSchema(read = remoteSchema) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await verifyProductionSchema();
-  console.log("Verified D1 recovery, operation retention, upload usage, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
+  console.log("Verified D1 recovery, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
 }

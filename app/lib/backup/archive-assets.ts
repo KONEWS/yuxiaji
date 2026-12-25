@@ -23,6 +23,13 @@ function resolveSource(value: string, user: string, hash: string): AssetSource |
 function parseMetadataForBackup(value: string): Record<string, unknown> {
   try { return JSON.parse(value) ?? {}; } catch { return {}; }
 }
+// highResCoverUrl stores a catalog lookup in user_subjects.image. Preserve
+// that query verbatim even if the remote provider no longer returns a cover.
+function isCatalogCover(value: string) {
+  const query = /^\/api\/cover\?q=([^&#]+)$/.exec(value)?.[1];
+  if (!query) return false;
+  try { return !!decodeURIComponent(query.replace(/\+/g, " ")).trim(); } catch { return false; }
+}
 export async function collectSources(data: SiteBackup, user: string) {
   const urls = new Set<string>();
   function visit(value: unknown, depth = 0) {
@@ -47,7 +54,9 @@ export async function collectSources(data: SiteBackup, user: string) {
     for (const [field, value] of Object.entries({ ...row, backdropImage: metadata.backdropImage })) {
       if (!["image", "thumbnail", "cover_image", "receipt_image", "avatar_image", "backdropImage"].includes(field) || typeof value !== "string") continue;
       for (const part of value.split(/\r\n|\r|\n/)) {
-        if (part.trim().startsWith("/api/") && !resolveSource(part.trim(), user, hash)) {
+        const url = part.trim();
+        if (field === "image" && isCatalogCover(url)) continue;
+        if (url.startsWith("/api/") && !resolveSource(url, user, hash)) {
           throw new SiteBackupError("发现无法识别的站内图片地址，请检查图片后重新备份");
         }
       }

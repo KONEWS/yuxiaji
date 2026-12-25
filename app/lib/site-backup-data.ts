@@ -1,6 +1,7 @@
 import { getTableColumns } from "drizzle-orm";
 import { userState } from "../../db/schema.ts";
 import { parseTagAliasPairs } from "./tag-aliases.ts";
+import { storageConstraintConflict, storageIdentityConflict, type StorageIdentity } from "./storage-link-conflicts.ts";
 
 export function splitLegacyTags(value: string): string[] {
   return value.split(/[,，、]/).map(tag => tag.trim()).filter(Boolean);
@@ -187,6 +188,35 @@ function countTables(tables: SiteBackup["tables"]): Counts {
   };
 }
 
+type BackupLink = StorageIdentity & { id?: number };
+
+/** Exact snapshots keep link IDs. Legacy collection files identify links by position. */
+export function validateBackupStorageLinks(links: BackupLink[], subject: string) {
+  for (const [i, link] of links.entries()) {
+    for (let j = 0; j < i; j++) {
+      const other = links[j];
+      const conflict = storageIdentityConflict(link, other);
+      if (!conflict) continue;
+      const pair = other.id && link.id ? `#${other.id} 和 #${link.id}` : `第 ${j + 1} 和第 ${i + 1} 条`;
+      const field = conflict === "storage_archive_key_conflict" ? "归档操作键" : "路径和分享链接";
+      throw new SiteBackupError(`${subject} 有两条存储关联（${pair}）使用了相同的${field}。请核对备份或选择其他版本。`, "backup_storage_conflict");
+    }
+  }
+}
+
+export function validateSiteStorageLinks(rows: SiteBackupRow[]) {
+  const groups = new Map<number, BackupLink[]>();
+  for (const row of rows) {
+    const mediaId = Number(row.media_id);
+    const links = groups.get(mediaId) ?? [];
+    if (links.length >= 12) throw new SiteBackupError("同一收藏的存储关联超过 12 条");
+    links.push({ id: Number(row.id), provider: String(row.provider), operationKey: String(row.operation_key),
+      path: String(row.path), url: String(row.url) });
+    groups.set(mediaId, links);
+  }
+  for (const [mediaId, links] of groups) validateBackupStorageLinks(links, `收藏 #${mediaId}`);
+}
+
 function validateRelations(tables: SiteBackup["tables"]) {
   const subjectIds = new Set(tables.user_subjects.map((row) => row.id));
   const seenImages = new Set<string>();
@@ -201,15 +231,12 @@ function validateRelations(tables: SiteBackup["tables"]) {
     if (count > 60) throw new SiteBackupError("同一收藏的画廊图片超过 60 张");
     imageCounts.set(row.subject_id, count);
   }
-  const linkCounts = new Map<Cell, number>();
+  validateSiteStorageLinks(tables.media_storage_links);
   const primary = new Set<Cell>();
   for (const row of tables.media_storage_links) {
     if (!subjectIds.has(row.media_id)) throw new SiteBackupError("存储关联的收藏不存在");
     if (!row.provider || (!row.url && !row.path)) throw new SiteBackupError("存储关联缺少网盘名称或地址/路径");
     if (row.manifest_sha256 && !/^[a-f\d]{64}$/i.test(String(row.manifest_sha256))) throw new SiteBackupError("存储关联 SHA-256 无效");
-    const count = (linkCounts.get(row.media_id) ?? 0) + 1;
-    if (count > 12) throw new SiteBackupError("同一收藏的存储关联超过 12 条");
-    linkCounts.set(row.media_id, count);
     if (row.is_primary) {
       if (primary.has(row.media_id)) throw new SiteBackupError("同一收藏存在多个主存储关联");
       primary.add(row.media_id);
@@ -408,6 +435,10 @@ export function siteBackupWriteError(error: unknown): SiteBackupError {
   if (/malformed JSON/i.test(message)) return new SiteBackupError("预览后数据已发生变化，请重新预览后再恢复。", "backup_conflict", 409);
   if (/SQLITE_(?:CONSTRAINT|ERROR|ABORT|MISMATCH|TOOBIG|RANGE)|constraint failed|injected.*failure|syntax error|no such (?:table|column|function)|too many SQL variables|datatype mismatch/i.test(message)
     && !/timeout|timed out|network|fetch failed|connection|internal error|temporarily unavailable|overloaded/i.test(message)) {
+    const conflict = storageConstraintConflict(message);
+    if (conflict === "storage_archive_key_conflict" || conflict === "storage_location_conflict") {
+      return new SiteBackupError("备份中的存储关联重复，整批修改已回滚。请核对备份或选择其他版本。", "backup_storage_conflict", 409);
+    }
     return new SiteBackupError("数据库恢复失败，整批修改已回滚，现有数据保持不变。", "backup_restore_failed", 500);
   }
   return new SiteBackupError("数据库未返回确定结果，请先重新读取当前数据核对，再决定是否重试。", "backup_outcome_unknown", 503, false);

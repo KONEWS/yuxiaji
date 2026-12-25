@@ -41,7 +41,8 @@ function details(error: unknown) {
 
 function failure(error: unknown, fallback: string) {
   const status = storageErrorStatus(error);
-  return agentJson({ error: error instanceof Error ? error.message : fallback, details: details(error) }, status);
+  return agentJson({ error: error instanceof Error ? error.message : fallback, details: details(error),
+    code: error instanceof MediaStorageLinkStoreError ? error.code : undefined }, status);
 }
 
 function storageErrorStatus(error: unknown) {
@@ -131,8 +132,9 @@ async function writeStorage(request: Request, identity: AgentIdentity, action: "
     return agentJson(payload, status);
   } catch (error) {
     const status = storageErrorStatus(error);
+    const code = error instanceof MediaStorageLinkStoreError ? error.code : undefined;
     const payload = { error: error instanceof Error ? error.message : "存储链接写入失败", details: details(error),
-      ...(action === "update" && status === 409 ? { code: "storage_conflict" } : {}) };
+      code: code ?? (action === "update" && status === 409 ? "storage_conflict" : undefined) };
     const finishError = await finish(reservation.id, status, payload);
     if (finishError) payload.details = `${payload.details}; 操作记录更新失败: ${details(finishError)}`.slice(0, 2000);
     return agentJson(payload, status);

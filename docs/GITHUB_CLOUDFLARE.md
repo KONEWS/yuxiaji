@@ -85,6 +85,8 @@ Schema 变更必须提交经过审阅的 `drizzle/*.sql` 和对应元数据。�
 
 迁移 `0034_agent_upload_usage.sql` 增加三个无默认值的可空 INTEGER 列 `upload_confirmed_at`、`upload_display_bytes`、`upload_preview_bytes`。切换前还要核对其迁移记录、列定义、`agent_operations_user_upload_idx` 的列顺序及 `upload_confirmed_at IS NOT NULL` 筛选条件。回滚旧 Worker 时可以保留这些列，旧代码不会记录新上传的用量。切换后用管理员会话只读查看「Agent 上传统计」，未登录或只带 Agent Token 的 `GET /api/upload-usage` 应返回 401。不需要为验证在生产环境上传图片。
 
+迁移 `0035_storage_archive_uniqueness.sql` 仅新增两个局部唯一索引。发布前按[存量盘点](DATA_AUDIT.md)确认 `repeatedArchiveKeys` 与 `repeatedArchiveLocations` 均为 0。若有冲突，停止发布并核对原记录。应用迁移后，切换前检查迁移记录及两个索引的唯一性、列顺序和筛选条件。发布后复查上述两项计数及关联总数。若需回退 Worker，保留索引并暂停导入含冲突的旧备份，旧版本可能误报主存储冲突或在执行恢复时才拒绝重复记录。
+
 发布后，`verify:content-connector` 再次确认四个 OAuth 表的实际列，核对匿名版本请求返回 401。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `uploadModes: ["prepared-v1"]`。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。
 
 GitHub 保存源码、迁移、测试和配置。生产 D1 数据、R2 图片、管理员信息与密钥保存在原有 Cloudflare 资源中；更换账户或新建环境时，需要另行迁移数据并配置资源绑定和密钥。

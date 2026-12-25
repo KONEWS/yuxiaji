@@ -26,7 +26,8 @@ async function jsonBody(request: Request) {
 
 function failure(error: unknown, fallback = "存储链接操作失败") {
   if (error instanceof MediaStorageLinkStoreError || error instanceof MediaStorageLinkValidationError) {
-    return Response.json({ error: error.message }, { status: error.status, headers: { "cache-control": "no-store" } });
+    return Response.json({ error: error.message, code: error instanceof MediaStorageLinkStoreError ? error.code : undefined },
+      { status: error.status, headers: { "cache-control": "no-store" } });
   }
   return Response.json({ error: error instanceof Error ? error.message : fallback }, { status: 500, headers: { "cache-control": "no-store" } });
 }

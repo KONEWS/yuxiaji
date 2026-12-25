@@ -11,11 +11,12 @@ import {
   type PresentedMediaStorageLink,
 } from "./media-storage-links";
 import { groupStorageLinkRows, normalizeStorageMediaIds, queryStorageLinkBatches } from "./media-storage-link-batches";
+import { storageConflictMessages, storageConstraintConflict, storageIdentityConflict, type StorageConflictCode, type StorageIdentity } from "./storage-link-conflicts";
 
 type Database = ReturnType<typeof getDb>;
 
 export class MediaStorageLinkStoreError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string, readonly status = 400, readonly code?: StorageConflictCode) {
     super(message);
     this.name = "MediaStorageLinkStoreError";
   }
@@ -31,15 +32,22 @@ function staleLink() {
   return new MediaStorageLinkStoreError("存储关联已变化，请重新读取并核对后再保存", 409);
 }
 
+function ensureDistinctLink(links: (StorageIdentity & { id: number })[], input: StorageIdentity, excludeId?: number) {
+  for (const link of links) {
+    if (link.id === excludeId) continue;
+    const code = storageIdentityConflict(link, input);
+    if (code) throw new MediaStorageLinkStoreError(storageConflictMessages[code], 409, code);
+  }
+}
+
 function normalizeDatabaseError(error: unknown): never {
   const message = error instanceof Error ? error.message + " " + String(error.cause ?? "") : String(error || "");
   if (/malformed JSON/i.test(message)) throw staleLink();
   if (message.includes("media storage link limit exceeded")) {
     throw new MediaStorageLinkStoreError(`每条媒体最多保存 ${MEDIA_STORAGE_LINK_LIMITS.maxPerMedia} 个存储链接`);
   }
-  if (message.includes("media_storage_links_primary_idx") || message.includes("UNIQUE constraint failed: media_storage_links.user_key, media_storage_links.media_id")) {
-    throw new MediaStorageLinkStoreError("该媒体已有主存储，请刷新后重试", 409);
-  }
+  const code = storageConstraintConflict(message);
+  if (code) throw new MediaStorageLinkStoreError(storageConflictMessages[code], 409, code);
   throw error;
 }
 
@@ -96,7 +104,7 @@ export function matchVerifiedArchive(links: PresentedMediaStorageLink[], input: 
   if (matches.length !== 1 || link.state !== "verified" || link.manifestSha256.toLowerCase() !== input.manifestSha256.toLowerCase()
     || fields.some((field) => Object.hasOwn(body, field) && link[field] !== input[field])
     || (input.isPrimary && !link.isPrimary)) {
-    throw new MediaStorageLinkStoreError("归档操作键对应的存储关联或清单不一致，请读取原关联核对", 409);
+    throw new MediaStorageLinkStoreError("归档操作键对应的存储关联或清单不一致，请读取原关联核对", 409, "storage_archive_key_conflict");
   }
   return link;
 }
@@ -106,6 +114,7 @@ export async function registerVerifiedArchive(db: Database, userKey: string, med
   let storageLinks = await listMediaStorageLinks(db, userKey, mediaId);
   const existing = matchVerifiedArchive(storageLinks, input, body);
   if (existing) return { storageLink: existing, storageLinks, created: false };
+  ensureDistinctLink(storageLinks, input);
 
   const d1 = db.$client;
   const now = Date.now();
@@ -155,14 +164,15 @@ export async function mediaStorageLinksByMediaIds(db: Database, userKey: string,
 export async function createMediaStorageLink(db: Database, userKey: string, mediaId: number, value: unknown) {
   await requireOwnedMedia(db, userKey, mediaId);
   const existing = await rawLinks(db, userKey, mediaId);
-  if (existing.length >= MEDIA_STORAGE_LINK_LIMITS.maxPerMedia) {
-    throw new MediaStorageLinkStoreError(`每条媒体最多保存 ${MEDIA_STORAGE_LINK_LIMITS.maxPerMedia} 个存储链接`);
-  }
   let input: MediaStorageLinkInput;
   try {
     input = sanitizeMediaStorageLink(value);
   } catch (error) {
     normalizeStoreError(error);
+  }
+  ensureDistinctLink(existing, input);
+  if (existing.length >= MEDIA_STORAGE_LINK_LIMITS.maxPerMedia) {
+    throw new MediaStorageLinkStoreError(`每条媒体最多保存 ${MEDIA_STORAGE_LINK_LIMITS.maxPerMedia} 个存储链接`);
   }
   const isPrimary = input.isPrimary || existing.length === 0;
   const now = new Date();
@@ -228,6 +238,7 @@ export async function updateMediaStorageLink(db: Database, userKey: string, medi
   } catch (error) {
     normalizeStoreError(error);
   }
+  ensureDistinctLink(links, input, id);
   const replacement = links.find((row) => row.id !== id);
   const now = new Date(Math.max(Date.now(), ...links.map(link => link.updatedAt.getTime() + 1)));
   const next = {

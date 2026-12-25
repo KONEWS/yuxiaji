@@ -1343,9 +1343,13 @@ test("D1 stores only hashes of codes and access and refresh tokens", async () =>
 
 test("saved storage links are verified, partial edits preserve data, and credentials are rejected", async () => {
   const media = successful(await call("create_media", { type: "music", title: "Storage fixture", idempotencyKey: "storage-media-create" })).media;
-  const args = { mediaId: media.id, provider: "mega", path: "/Fixture/music", note: "Archive note", idempotencyKey: "storage-link-create" };
+  const args = { mediaId: media.id, provider: "mega", path: "/Fixture/music", url: "https://example.invalid/music", note: "Archive note", idempotencyKey: "storage-link-create" };
   const first = successful(await call("add_storage_link", args));
   assert.equal(first.verified, true);
+  const duplicate = await call("add_storage_link", { ...args, idempotencyKey: "storage-link-duplicate" });
+  toolDenied(duplicate);
+  assert.match(JSON.stringify(duplicate), /storage_location_conflict/);
+  assert.doesNotMatch(JSON.stringify(duplicate), /版本已变更|example\.invalid|主存储/);
   const edited = successful(await call("update_storage_link", { mediaId: media.id, id: first.storageLink.id, expectedUpdatedAt: first.storageLink.updatedAt, label: "Renamed archive", idempotencyKey: "storage-link-edit" }));
   assert.ok(edited.storageLink.updatedAt > first.storageLink.updatedAt);
   for (const [i, version] of [undefined, first.storageLink.updatedAt].entries()) {
