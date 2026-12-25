@@ -44,8 +44,8 @@ export function SensitiveDialog({ prompt, account }: {
         </label>
         {account.twoFactorEnabled && (
           <label>
-            TOTP 验证码
-            <input name="totpCode" inputMode="numeric" pattern="[0-9]{6}" placeholder="6 位动态口令"
+            TOTP 验证码或恢复码
+            <input name="totpCode" type="password" placeholder="6 位动态口令或一次性恢复码"
               autoComplete="one-time-code" required />
           </label>
         )}

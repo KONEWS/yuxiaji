@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
-import { guardBrowserApi } from "../../../lib/admin-auth";
+import { csrfFailure, guardBrowserApi, requireAdminSession } from "../../../lib/admin-auth";
+import { sensitiveCheck } from "../../../lib/sensitive-check";
 import { getOpenListBackupStatus, requestOpenListBackup, type OpenListBackupEnv } from "../../../lib/openlist-backup";
 import { isBackupComponentEnabledValue } from "../../../lib/backup-providers";
 
@@ -21,12 +22,15 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const guard = await guardBrowserApi(request);
-  if (guard) return guard;
+  const current = csrfFailure(request) ?? await requireAdminSession(request);
+  if (current instanceof Response) return current;
   if (!isBackupComponentEnabledValue(backupEnv.BACKUP_COMPONENT_ENABLED)) {
     return Response.json({ error: "备份组件已关闭" }, { status: 404, headers });
   }
   try {
+    const body = await request.json().catch(() => null);
+    const denied = await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     const message = await requestOpenListBackup(backupEnv);
     if (!message) return Response.json({ error: "请配置 OpenList 备份服务并开启自动备份" }, { status: 409, headers });
     return Response.json({ ok: true, message }, { headers });

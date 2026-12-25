@@ -62,13 +62,13 @@ export function CredentialForms({
             </label>
             {data.account.twoFactorEnabled && (
               <label>
-                两步验证码
+                两步验证码或恢复码
                 <input
                   value={usernameAuth.totpCode}
                   disabled={busy}
                   onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })}
-                  inputMode="numeric"
-                  placeholder="6 位动态口令"
+                  type="password" autoComplete="one-time-code"
+                  placeholder="6 位动态口令或一次性恢复码"
                   required
                 />
               </label>
@@ -119,13 +119,13 @@ export function CredentialForms({
         </label>
         {data.account.twoFactorEnabled && (
           <label>
-            两步验证码
+            两步验证码或恢复码
             <input
               value={passwords.totpCode}
               disabled={!ready || busy}
               onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })}
-              inputMode="numeric"
-              placeholder="6 位动态口令"
+              type="password" autoComplete="one-time-code"
+              placeholder="6 位动态口令或一次性恢复码"
               required
             />
           </label>

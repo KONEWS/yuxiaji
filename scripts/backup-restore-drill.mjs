@@ -43,25 +43,26 @@ export async function runBackupRestoreDrill(files) {
     cookie = setup.headers.get("set-cookie")?.split(";")[0];
     if (!setup.ok || !cookie) throw new Error("无法建立本地演练会话");
 
-    const { id, missingAssets } = await json(archivePath, { action: "upload-start", manifest });
+    let { id, missingAssets, grant } = await json(archivePath, { action: "upload-start", manifest, currentPassword });
     for (const sha256 of missingAssets) {
       const { file, entry } = assets.get(sha256);
       const response = await fetchLocal(`${archivePath}?id=${encodeURIComponent(id)}&sha256=${sha256}`, {
-        method: "PUT",
+        method: "PUT", headers: { "x-backup-grant": grant },
         body: await readBackupZipEntry(file, entry),
       });
       if (!response.ok) throw new Error(`备份图片导入失败（HTTP ${response.status}）`);
-      await response.json();
+      grant = (await response.json()).grant;
     }
-    const upload = await json(archivePath, { action: "upload-finish", id });
+    const upload = await json(archivePath, { action: "upload-finish", id, grant });
     if (upload.backup.status !== "complete") throw new Error("导入的备份尚未完整");
-    const { expectedFingerprint } = await json(archivePath, { action: "preview", id });
+    const { expectedFingerprint } = await json(archivePath, { action: "preview", id, currentPassword });
     const restore = { action: "restore", id, expectedFingerprint, confirmed: true };
     let result = await json(archivePath, { ...restore, currentPassword });
     if (!result.needsPreparation || !result.preRestoreBackupId) throw new Error("恢复前快照未建立");
     restore.preRestoreBackupId = result.preRestoreBackupId;
     if (result.backup.status !== "complete") {
-      const safety = await json(archivesPath, { action: "continue", id: restore.preRestoreBackupId });
+      const safety = await json(archivesPath, { action: "continue", id: restore.preRestoreBackupId, restoreId: id, expectedFingerprint, grant: result.grant });
+      result.grant = safety.grant;
       if (safety.backup.status !== "complete") throw new Error("空白演练站点的恢复前快照未完成");
     }
     for (let attempt = 0; attempt < Math.ceil(manifest.assets.length / 8) + 2; attempt++) {

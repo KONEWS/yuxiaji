@@ -82,6 +82,11 @@ export function backupFailure(error: unknown, operation: "backup" | "import" | "
   return { message, preImportBackup, preRestoreBackupId, rolledBack };
 }
 
+export function grantFromPayload(payload: Record<string, unknown>) {
+  if (typeof payload.grant !== "string" || !payload.grant) throw new Error("请重新验证身份后继续备份操作。");
+  return payload.grant;
+}
+
 export function archiveFromPayload(payload: Record<string, unknown>): ArchiveSummary {
   const value = payload.backup;
   if (!value || typeof value !== "object") throw new Error("服务器尚未确认备份记录，请刷新列表核对。");

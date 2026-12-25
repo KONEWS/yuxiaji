@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   archiveFromPayload,
+  grantFromPayload,
   backupFailure,
   BackupApiError,
   completeArchive,
@@ -162,23 +163,32 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     }
   }
 
-  async function finishArchive(backup: ArchiveSummary, signal: AbortSignal) {
-    const advance = async (id: string) =>
-      archiveFromPayload(
-        await requestBackup("/api/backup/archives", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "continue", id }),
-          signal,
-        }),
-      );
+  async function finishArchive(
+    backup: ArchiveSummary, signal: AbortSignal, grant: string,
+    restore?: { restoreId: string; expectedFingerprint: string },
+  ) {
+    const advance = async (id: string) => {
+      const result = await requestBackup("/api/backup/archives", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "continue", id, grant, ...restore }),
+        signal,
+      });
+      grant = grantFromPayload(result);
+      return archiveFromPayload(result);
+    };
     const initial = backup.status === "failed" ? await advance(backup.id) : backup;
-    return completeArchive(initial, advance, rememberArchive, signal);
+    await completeArchive(initial, advance, rememberArchive, signal);
+    return grant;
   }
 
-  function refreshNetdisk(queue = false) {
+  async function refreshNetdisk(queue = false) {
+    const proof = queue ? await requestProof("安排 OpenList 网盘备份") : null;
+    if (queue && !proof) return;
     void runOperation(queue ? "正在安排网盘备份…" : "正在刷新网盘状态…", async (signal) => {
-      const result = queue ? await requestBackup("/api/backup/providers", { method: "POST", signal }) : null;
+      const result = queue ? await requestBackup("/api/backup/providers", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(proof), signal,
+      }) : null;
       const status = await requestBackup("/api/backup/providers", { cache: "no-store", signal });
       setProviders(status.providers as ProviderStatus[]);
       setProviderMessage(status.enabled === false ? "网站网盘备份已关闭。" : "");
@@ -193,32 +203,33 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     });
   }
 
-  function createArchive() {
-    void runOperation("正在创建完整备份…", async (signal) => {
-      const initial = archiveFromPayload(
-        await requestBackup("/api/backup/archives", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "create" }),
-          signal,
-        }),
-      );
-      await finishArchive(initial, signal);
+  async function createArchive(resume?: ArchiveSummary) {
+    const proof = await requestProof(resume ? "继续备份" : "创建完整备份");
+    if (!proof) return;
+    void runOperation(resume ? "正在继续备份…" : "正在创建完整备份…", async (signal) => {
+      const result = await requestBackup("/api/backup/archives", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: resume ? "continue" : "create", id: resume?.id, ...proof }),
+        signal,
+      });
+      const backup = archiveFromPayload(result);
+      if (resume && backup.id !== resume.id) throw new Error("备份编号不一致，请刷新核对。");
+      if (backup.status === "failed") {
+        rememberArchive(backup);
+        throw new Error(backup.error || "备份失败，请查看记录后重试。");
+      }
+      await finishArchive(backup, signal, grantFromPayload(result));
       setMessage("完整备份已保存，可在备份记录中下载 ZIP 或预览恢复。");
     });
   }
 
-  function resumeArchive(backup: ArchiveSummary) {
-    void runOperation("正在继续备份…", async (signal) => {
-      await finishArchive(backup, signal);
-      setMessage("完整备份已保存，可下载 ZIP。");
-    });
-  }
-
-  function uploadArchive(files: File[]) {
+  async function uploadArchive(files: File[]) {
+    const proof = await requestProof("上传完整备份");
+    if (!proof) return;
     void runOperation("正在检查完整备份文件…", async (signal) => {
       await uploadBackupParts(files, {
-        signal,
+        proof, signal,
         onArchive: rememberArchive,
         onProgress: (index, count) =>
           setMessage("正在上传备份图片 " + index + " / " + count + "，请保持页面打开…"),
@@ -227,12 +238,14 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     });
   }
 
-  function configureArchives(enabled: boolean, retentionDays: number) {
+  async function configureArchives(enabled: boolean, retentionDays: number) {
+    const proof = await requestProof(`${enabled ? "开启" : "关闭"}自动备份，保留 ${retentionDays} 天`);
+    if (!proof) return;
     void runOperation("正在保存自动备份设置…", async (signal) => {
       const payload = await requestBackup("/api/backup/archives", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "configure", enabled, retentionDays }),
+        body: JSON.stringify({ action: "configure", enabled, retentionDays, ...proof }),
         signal,
       });
       if (!payload.settings || typeof payload.settings !== "object")
@@ -284,15 +297,17 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     });
   }
 
-  function previewRestore(backup: ArchiveSummary) {
+  async function previewRestore(backup: ArchiveSummary) {
     if (operation.current) return;
+    const proof = await requestProof("预览恢复");
+    if (!proof) return;
     setRestorePreview(null);
     setRestoreConfirmed(false);
     void runOperation("正在核对备份与当前数据…", async (signal) => {
       const payload = await requestBackup("/api/backup/archive", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "preview", id: backup.id }),
+        body: JSON.stringify({ action: "preview", id: backup.id, ...proof }),
         signal,
       });
       if (
@@ -357,7 +372,10 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
             resumeId,
             restoreRequest,
             async (before) => {
-              await finishArchive(before, signal);
+              if (!grant) throw new Error("请重新验证后继续恢复。");
+              grant = await finishArchive(before, signal, grant, {
+                restoreId: body.id, expectedFingerprint: body.expectedFingerprint,
+              });
             },
             (id) => {
               restoreCheckpoint.current = { key, id };
@@ -409,8 +427,10 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
     });
   }
 
-  function previewImport(file: File) {
+  async function previewImport(file: File) {
     if (operation.current) return;
+    const proof = await requestProof("预览收藏 JSON");
+    if (!proof) return;
     setPlan(null);
     setBackupFile(null);
     setImportRevision(null);
@@ -420,7 +440,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
       const payload = await requestBackup("/api/backup/import", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mode: "preview", backup: parsed }),
+        body: JSON.stringify({ mode: "preview", backup: parsed, ...proof }),
         signal,
       });
       if (!payload.plan || typeof payload.plan !== "object" || typeof payload.revision !== "string")
@@ -504,7 +524,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
       lastError,
       busy,
       refreshHistory,
-      createArchive,
+      createArchive: () => createArchive(),
       uploadArchive,
       configureArchives,
     },
@@ -518,7 +538,7 @@ export function useBackupPanel({ onBusyChange, requestProof }: BackupPanelProps)
       busy,
       refreshHistory,
       downloadArchive,
-      resumeArchive,
+      resumeArchive: (backup: ArchiveSummary) => createArchive(backup),
       previewRestore,
       visibleBackups,
     },

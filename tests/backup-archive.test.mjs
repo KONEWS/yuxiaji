@@ -71,9 +71,10 @@ async function list() {
   assert.equal(result.status, 200, JSON.stringify(result.body));
   return result.body;
 }
-async function complete(id) {
+async function complete(id, grant, restore = {}) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const result = await api("/api/backup/archives", { action: "continue", id });
+    const result = await api("/api/backup/archives", { action: "continue", id, ...(grant ? { grant, ...restore } : { currentPassword }) });
+    grant = result.body.grant;
     assert.equal(result.status, 200, JSON.stringify(result.body));
     const backup = result.body.backup;
     assert.notEqual(backup.status, "failed", JSON.stringify(backup));
@@ -82,9 +83,9 @@ async function complete(id) {
   assert.fail("backup did not finish within its bounded continuation requests");
 }
 async function createComplete() {
-  const created = await api("/api/backup/archives", { action: "create" });
+  const created = await api("/api/backup/archives", { action: "create", currentPassword });
   assert.equal(created.status, 200, JSON.stringify(created.body));
-  return complete(created.body.backup.id);
+  return complete(created.body.backup.id, created.body.grant);
 }
 function streamArchive(id, grant, headers = {}) {
   return request(`/api/backup/archive?id=${encodeURIComponent(id)}`, {
@@ -117,13 +118,13 @@ async function download(id) {
   return { file, entries, parts, manifest };
 }
 async function restore(id) {
-  const preview = await api("/api/backup/archive", { action: "preview", id });
+  const preview = await api("/api/backup/archive", { action: "preview", currentPassword, id });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   const parameters = { action: "restore", id, expectedFingerprint: preview.body.expectedFingerprint, confirmed: true };
   const initial = await api("/api/backup/archive", { ...parameters, currentPassword });
   assert.equal(initial.status, 202, JSON.stringify(initial.body));
   assert.equal(initial.body.needsPreparation, true);
-  await complete(initial.body.preRestoreBackupId);
+  await complete(initial.body.preRestoreBackupId, initial.body.grant, { restoreId: id, expectedFingerprint: parameters.expectedFingerprint });
   parameters.preRestoreBackupId = initial.body.preRestoreBackupId;
   parameters.grant = initial.body.grant;
   let continuations = 0;
@@ -340,15 +341,15 @@ test("complete archives stream portable ZIPs and restore database, media, device
 
 test("missing original images cannot become a complete downloadable archive, and continuation can recover after repair", async () => {
   await deleteObject(sources[2].key);
-  const created = await api("/api/backup/archives", { action: "create" });
+  const created = await api("/api/backup/archives", { action: "create", currentPassword });
   const id = created.body.backup.id;
-  const result = await api("/api/backup/archives", { action: "continue", id });
+  const result = await api("/api/backup/archives", { action: "continue", currentPassword, id });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.equal(result.body.backup.status, "failed");
   assert.match(result.body.backup.error, /缺失/);
   const authorized = await api("/api/backup/archive", { action: "authorize-download", id, currentPassword });
   assert.notEqual((await streamArchive(id, authorized.body.grant)).status, 200);
-  assert.equal((await api("/api/backup/archive", { action: "preview", id })).status, 400);
+  assert.equal((await api("/api/backup/archive", { action: "preview", currentPassword, id })).status, 400);
   await putObject(sources[2].key, sources[2].bytes);
   assert.equal((await complete(id)).status, "complete");
   await download(id);
@@ -362,27 +363,37 @@ test("offline upload rejects changed data hashes and corrupt PNGs, then accepts 
   assert.equal(clear.status, 200);
   const invalid = structuredClone(zip.manifest);
   invalid.data.tables.user_subjects[0].title = "tampered data";
-  const rejected = await api("/api/backup/archive", { action: "upload-start", manifest: invalid });
+  const rejected = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: invalid });
   assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
   assert.match(rejected.body.error, /校验失败/);
   assert.equal((await data()).fingerprint, current.fingerprint);
 
-  const started = await api("/api/backup/archive", { action: "upload-start", manifest: zip.manifest });
+  const started = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: zip.manifest });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.equal(started.body.missingAssets.length, 3);
   const id = started.body.id;
   const firstHash = started.body.missingAssets[0];
+  const putPath = `/api/backup/archive?id=${id}&sha256=${firstHash}`;
+  const bytes = await zip.parts.get(`assets/${firstHash}`).arrayBuffer();
+  const unrelated = (await api("/api/backup/archive", { action: "authorize-download", currentPassword, id })).body.grant;
+  for (const grant of [undefined, unrelated]) {
+    const headers = grant ? { "x-backup-grant": grant } : {};
+    assert.equal((await request(putPath, { method: "PUT", headers, body: bytes })).status, 401);
+    assert.equal((await api("/api/backup/archive", { action: "upload-finish", id, grant })).status, 401);
+  }
+  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id: original.id, grant: started.body.grant })).status, 401);
+  assert.equal((await list()).backups[0].processedAssets, 0);
   const damaged = new Uint8Array(await zip.parts.get(`assets/${firstHash}`).arrayBuffer());
   damaged[damaged.length - 1] ^= 1;
-  const badImage = await request(`/api/backup/archive?id=${id}&sha256=${firstHash}`, { method: "PUT", body: damaged, headers: { "content-type": "application/octet-stream" } });
+  const badImage = await request(`/api/backup/archive?id=${id}&sha256=${firstHash}`, { method: "PUT", body: damaged, headers: { "content-type": "application/octet-stream", "x-backup-grant": started.body.grant } });
   assert.equal(badImage.status, 400, await badImage.text());
-  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id })).status, 400);
+  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id, grant: started.body.grant })).status, 400);
   assert.equal((await data()).fingerprint, current.fingerprint);
   for (const hash of started.body.missingAssets) {
-    const response = await request(`/api/backup/archive?id=${id}&sha256=${hash}`, { method: "PUT", body: await zip.parts.get(`assets/${hash}`).arrayBuffer(), headers: { "content-type": "application/octet-stream" } });
+    const response = await request(`/api/backup/archive?id=${id}&sha256=${hash}`, { method: "PUT", body: await zip.parts.get(`assets/${hash}`).arrayBuffer(), headers: { "content-type": "application/octet-stream", "x-backup-grant": started.body.grant } });
     assert.equal(response.status, 200, await response.text());
   }
-  const finished = await api("/api/backup/archive", { action: "upload-finish", id });
+  const finished = await api("/api/backup/archive", { action: "upload-finish", id, grant: started.body.grant });
   assert.equal(finished.status, 200, JSON.stringify(finished.body));
   assert.equal(finished.body.backup.status, "complete");
   assert.equal((await data()).fingerprint, current.fingerprint);
@@ -392,7 +403,7 @@ test("offline upload rejects changed data hashes and corrupt PNGs, then accepts 
 test("old ZIP with duplicate storage remains downloadable but cannot begin or resume a restore", async () => {
   const { id } = await createComplete();
   const path = "/api/backup/archive";
-  const { expectedFingerprint } = (await api(path, { action: "preview", id })).body;
+  const { expectedFingerprint } = (await api(path, { action: "preview", currentPassword, id })).body;
   const apply = { action: "restore", id, expectedFingerprint, confirmed: true, currentPassword };
   const pending = await api(path, apply);
   assert.equal(pending.status, 202);
@@ -414,7 +425,7 @@ test("old ZIP with duplicate storage remains downloadable but cannot begin or re
   const keys = () => api("/__test/objects").then(r => r.body.keys);
   const original = await keys();
   assert.deepEqual((await download(id)).manifest, manifest);
-  for (const body of [{ action: "preview", id }, { action: "upload-start", manifest }, apply,
+  for (const body of [{ action: "preview", currentPassword, id }, { action: "upload-start", currentPassword, manifest }, apply,
     { ...apply, grant: pending.body.grant, preRestoreBackupId: pending.body.preRestoreBackupId }]) {
     const rejected = await api(path, body);
     assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
@@ -427,7 +438,7 @@ test("old ZIP with duplicate storage remains downloadable but cannot begin or re
 
 test("restore previews become invalid after a concurrent live edit", async () => {
   const backup = await createComplete();
-  const preview = await api("/api/backup/archive", { action: "preview", id: backup.id });
+  const preview = await api("/api/backup/archive", { action: "preview", currentPassword, id: backup.id });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   await sql([{ sql: "UPDATE user_subjects SET note='预览后的新编辑' WHERE user_key=? AND id=10", params: [owner] }]);
   const changed = await data();
@@ -445,11 +456,11 @@ test("daily cron completes one snapshot per China date and respects persisted se
   }
   let current = await list();
   assert.deepEqual(current.backups.map((item) => [item.id, item.kind, item.status]), [["daily-2026-11-25", "scheduled", "complete"]]);
-  const disabled = await api("/api/backup/archives", { action: "configure", enabled: false, retentionDays: 7 });
+  const disabled = await api("/api/backup/archives", { action: "configure", currentPassword, enabled: false, retentionDays: 7 });
   assert.equal(disabled.status, 200);
   await api("/__test/cron", { now: "2026-11-25T20:05:00.000Z" });
   assert.equal((await list()).backups.length, 1);
-  await api("/api/backup/archives", { action: "configure", enabled: true, retentionDays: 7 });
+  await api("/api/backup/archives", { action: "configure", currentPassword, enabled: true, retentionDays: 7 });
   await api("/__test/cron", { now: "2026-11-25T20:05:00.000Z", componentEnabled: "false" });
   assert.equal((await list()).backups.length, 1);
   const resumed = await api("/__test/cron", { now: "2026-11-25T20:05:00.000Z" });
@@ -642,7 +653,7 @@ test("ZIP validates and restores aliases verbatim, including labels that resembl
   assert.equal(manifest.data.tables.user_state[0].tag_aliases_json, aliases);
   const tampered = structuredClone(manifest);
   tampered.data.tables.user_state[0].tag_aliases_json = "[]";
-  const invalid = await api("/api/backup/archive", { action: "upload-start", manifest: tampered });
+  const invalid = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: tampered });
   assert.equal(invalid.status, 400);
   assert.match(invalid.body.error, /校验失败/);
   await sql(["UPDATE user_state SET tag_aliases_json='[]'"]);
@@ -687,10 +698,10 @@ test("uploading the original cover after ZIP import skips the write even without
   const { manifest } = await download(backup.id);
   assert.deepEqual(manifest.coverHashes, [{ image: first.body.image, sourceHash: sha256(images[0]) }]);
   await sql(["DELETE FROM agent_operations"]);
-  const uploaded = await api("/api/backup/archive", { action: "upload-start", manifest });
+  const uploaded = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest });
   assert.equal(uploaded.status, 200, JSON.stringify(uploaded.body));
   const id = uploaded.body.backup.id;
-  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id })).status, 200);
+  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id, grant: uploaded.body.grant })).status, 200);
   await restore(id);
   const current = (await data()).data.tables.user_subjects.find(row => row.id === 30).image;
   assert.notEqual(current, first.body.image);
@@ -711,10 +722,10 @@ test("an older manifest can reuse local receipts and resume the same pending saf
   const backup = await createComplete();
   const { manifest } = await download(backup.id);
   delete manifest.coverHashes;
-  const uploaded = await api("/api/backup/archive", { action: "upload-start", manifest });
+  const uploaded = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest });
   const id = uploaded.body.backup.id;
-  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id })).status, 200);
-  const preview = await api("/api/backup/archive", { action: "preview", id });
+  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id, grant: uploaded.body.grant })).status, 200);
+  const preview = await api("/api/backup/archive", { action: "preview", currentPassword, id });
   const request = { action: "restore", confirmed: true, expectedFingerprint: preview.body.expectedFingerprint, id };
   const start = await api("/api/backup/archive", { ...request, currentPassword });
   assert.equal(start.body.backup.status, "pending");
@@ -759,13 +770,13 @@ test("daily backup and legacy ZIP restore preserve a dynamic catalog cover witho
   const path = "/api/backup/archive";
   const incomplete = structuredClone(manifest);
   incomplete.assets.pop();
-  const missing = await api(path, { action: "upload-start", manifest: incomplete });
+  const missing = await api(path, { action: "upload-start", currentPassword, manifest: incomplete });
   assert.equal(missing.status, 400);
   assert.match(missing.body.error, /缺少本站图片/);
-  const upload = await api(path, { action: "upload-start", manifest });
+  const upload = await api(path, { action: "upload-start", currentPassword, manifest });
   assert.equal(upload.status, 200, JSON.stringify(upload.body));
   const id = upload.body.backup.id;
-  assert.equal((await api(path, { action: "upload-finish", id })).status, 200);
+  assert.equal((await api(path, { action: "upload-finish", id, grant: upload.body.grant })).status, 200);
   await sql(["UPDATE user_subjects SET image=NULL WHERE id=10"]);
   await restore(id);
   assert.equal((await data()).data.tables.user_subjects.find(row => row.id === 10).image, cover);
@@ -775,13 +786,13 @@ test("the catalog cover exception never accepts unknown endpoints, malformed que
   for (const image of ["/api/cover", "/api/cover?q=%20", "/api/cover?q=%ZZ", "/api/cover?q=ok&q=extra",
     "/api/cover?q=ok&private=extra", "/api/cover?q=ok#extra", "/api/cover/other?q=extra", "/api/media-assets?q=extra"]) {
     await sql([{ sql: "UPDATE user_subjects SET image=? WHERE id=10", params: [image] }]);
-    const rejected = await api("/api/backup/archives", { action: "create" });
+    const rejected = await api("/api/backup/archives", { action: "create", currentPassword });
     assert.equal(rejected.status, 400, image);
     assert.match(rejected.body.error, /无法识别的站内图片/);
     assert.doesNotMatch(rejected.body.error, /extra/);
   }
   await sql(["UPDATE user_subjects SET image=NULL WHERE id=10", "UPDATE user_subjects SET thumbnail='/api/cover?q=other' WHERE id=20"]);
-  const rejected = await api("/api/backup/archives", { action: "create" });
+  const rejected = await api("/api/backup/archives", { action: "create", currentPassword });
   assert.equal(rejected.status, 400);
   assert.match(rejected.body.error, /无法识别的站内图片/);
   assert.equal((await list()).backups.length, 0);
@@ -789,7 +800,7 @@ test("the catalog cover exception never accepts unknown endpoints, malformed que
 
 test("invalid local thumbnails fail backup without disclosing the URL", async () => {
   await sql([{ sql: "UPDATE user_subjects SET thumbnail=? WHERE id=20", params: ["/api/media-assets?v=bad&private=value"] }]);
-  const created = await api("/api/backup/archives", { action: "create" });
+  const created = await api("/api/backup/archives", { action: "create", currentPassword });
   assert.ok(created.status >= 400);
   assert.match(created.body.error, /站内图片/);
   assert.doesNotMatch(created.body.error, /private/);
@@ -807,15 +818,15 @@ test("ZIP restore preserves deleted IDs, including empty tables, without lowerin
   });
   const tampered = structuredClone(manifest);
   tampered.data.sequences.user_subjects--;
-  const invalid = await api("/api/backup/archive", { action: "upload-start", manifest: tampered });
+  const invalid = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: tampered });
   assert.equal(invalid.status, 400);
   assert.match(invalid.body.error, /校验失败/);
   // First verify a truly fresh D1/R2, including its post-restore sequence fingerprint.
   assert.deepEqual((await runBackupRestoreDrill([file])).counts, manifest.data.counts);
-  const upload = await api("/api/backup/archive", { action: "upload-start", manifest });
+  const upload = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest });
   assert.equal(upload.status, 200, JSON.stringify(upload.body));
   const id = upload.body.backup.id;
-  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id })).status, 200);
+  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id, grant: upload.body.grant })).status, 200);
   // Reset just these synthetic tables to fresh state to exercise actual inserts.
   await sql([
     "DELETE FROM user_subject_images", "DELETE FROM media_storage_links", "DELETE FROM user_subjects",
@@ -848,35 +859,35 @@ test("v1 import rejects missing or unrecognized local images before writing and 
   const before = await data();
   const missing = structuredClone(manifest);
   missing.assets.pop();
-  const incomplete = await api("/api/backup/archive", { action: "upload-start", manifest: missing });
+  const incomplete = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: missing });
   assert.equal(incomplete.status, 400);
   assert.match(incomplete.body.error, /缺少本站图片/);
   const missingBackdrop = structuredClone(manifest);
   missingBackdrop.data.tables.user_subjects[0].metadata = '  {"backdropImage":"/api/media-assets?v=09876"}';
   missingBackdrop.dataSha256 = await siteBackupFingerprint(missingBackdrop.data);
-  const backdrop = await api("/api/backup/archive", { action: "upload-start", manifest: missingBackdrop });
+  const backdrop = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: missingBackdrop });
   assert.equal(backdrop.status, 400);
   assert.match(backdrop.body.error, /缺少本站图片/);
   const malformed = structuredClone(manifest);
   malformed.data.tables.user_subjects[0].metadata = JSON.stringify({ backdropImage: [sources[1].url] });
   malformed.dataSha256 = await siteBackupFingerprint(malformed.data);
-  const malformedResult = await api("/api/backup/archive", { action: "upload-start", manifest: malformed });
+  const malformedResult = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: malformed });
   assert.equal(malformedResult.status, 400);
   assert.match(malformedResult.body.error, /背景图片地址格式无效/);
   assert.doesNotMatch(malformedResult.body.error, /media-assets/);
   const unknown = structuredClone(manifest);
   unknown.data.tables.user_subjects[0].image = "/api/media-assets?v=bad&private=value";
   unknown.dataSha256 = await siteBackupFingerprint(unknown.data);
-  const rejected = await api("/api/backup/archive", { action: "upload-start", manifest: unknown });
+  const rejected = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: unknown });
   assert.equal(rejected.status, 400);
   assert.match(rejected.body.error, /无法识别的站内图片/);
   assert.doesNotMatch(rejected.body.error, /private/);
   assert.equal((await data()).fingerprint, before.fingerprint);
   assert.equal((await list()).backups.filter(record => record.kind === "uploaded").length, 0);
-  const upload = await api("/api/backup/archive", { action: "upload-start", manifest });
+  const upload = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest });
   assert.equal(upload.status, 200, JSON.stringify(upload.body));
   const id = upload.body.backup.id;
-  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id })).status, 200);
+  assert.equal((await api("/api/backup/archive", { action: "upload-finish", id, grant: upload.body.grant })).status, 200);
   await sql([
     "DELETE FROM user_subject_images", "DELETE FROM media_storage_links", "DELETE FROM user_subjects",
     "DELETE FROM sqlite_sequence WHERE name='user_subjects'",
@@ -888,10 +899,36 @@ test("v1 import rejects missing or unrecognized local images before writing and 
   assert.equal(inserted.results[0].id, 21);
 });
 
+test("a session alone cannot create, advance, configure, queue, upload or preview a backup", async () => {
+  const archives = "/api/backup/archives", archive = "/api/backup/archive", providers = "/api/backup/providers";
+  const original = await list();
+  const config = { action: "configure", enabled: false, retentionDays: 7 };
+  assert.equal((await api(archives, { action: "create" })).status, 401);
+  assert.equal((await api(archives, config)).status, 401);
+  assert.deepEqual(await list(), original);
+  assert.equal((await api(providers, {})).status, 401);
+  assert.equal((await request(providers, { method: "POST" })).status, 401);
+  assert.equal((await api(providers, { currentPassword })).status, 200);
+  const { backup: { id }, grant } = (await api(archives, { action: "create", currentPassword })).body;
+  assert.ok(grant);
+  assert.equal((await api(archives, { action: "continue", id })).status, 401);
+  assert.equal((await api(archives, { action: "continue", id: "other", grant })).status, 401);
+  assert.equal((await api(archives, { ...config, grant })).status, 401);
+  assert.equal((await list()).backups[0].processedAssets, 0);
+  await complete(id, grant);
+  assert.equal((await api(archive, { action: "preview", id })).status, 401);
+  assert.equal((await api(archive, { action: "preview", id, currentPassword })).status, 200);
+  const { manifest } = await download(id);
+  assert.equal((await api(archive, { action: "upload-start", manifest })).status, 401);
+  assert.equal((await list()).backups.length, 1);
+  assert.equal((await api(archives, { ...config, currentPassword })).status, 200);
+  assert.equal((await list()).settings.enabled, false);
+});
+
 test("ZIP grants cannot cross sessions, archives, actions, fingerprints or safety snapshots", async () => {
   const path = "/api/backup/archive";
   const { id } = await createComplete();
-  const preview = await api(path, { action: "preview", id });
+  const preview = await api(path, { action: "preview", currentPassword, id });
   const restore = { action: "restore", id, confirmed: true, expectedFingerprint: preview.body.expectedFingerprint };
   const authorize = { action: "authorize-download", id };
   assert.notEqual((await request(path + "?id=" + encodeURIComponent(id))).status, 200);

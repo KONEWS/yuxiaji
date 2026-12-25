@@ -381,7 +381,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 ## 两步验证的存储
 
-`app/lib/totp-vault.ts` 使用 Web Crypto AES-256-GCM，随机 12 字节 IV，认证附加数据绑定管理员编号、版本和密钥标识。新绑定只保存密文，启用时的验证码也会消耗对应时间步。旧版生成的 32 位 Base32 种子仍能验证。密文损坏或缺少密钥时禁止降级使用，密码通过后的登录仍可使用一次性恢复码。敏感操作保留密码和 TOTP 双重核对。
+`app/lib/totp-vault.ts` 使用 Web Crypto AES-256-GCM，随机 12 字节 IV，认证附加数据绑定管理员编号、版本和密钥标识。新绑定只保存密文，启用时的验证码也会消耗对应时间步。旧版生成的 32 位 Base32 种子仍能验证。密文损坏或缺少密钥时禁止降级使用，登录与敏感操作仍可在核对密码后使用一次性恢复码。两者共用 `consumeSecondFactor`，原子消费同一批恢复码，登录成功不豁免后续验证。网页端备份写入、下载、预览、恢复和手动触发 OpenList 均需验证身份。分步操作的授权范围和期限见[备份与恢复](BACKUPS.md)。
 
 `scripts/totp-release.mjs` 在发布前用聚合查询核对密钥标识与存储格式。[配置和轮换](GITHUB_CLOUDFLARE.md#两步验证密钥)只使用独立部署密钥。集成凭据、OpenList、Agent 和恢复码散列保持原样。
 

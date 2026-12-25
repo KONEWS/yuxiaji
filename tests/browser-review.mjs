@@ -668,8 +668,8 @@ screens("disabling two-factor authentication hides obsolete recovery codes", asy
   const card = page.locator(".twofa-card");
   for (const [start, finish] of [["重新生成恢复码", "确认生成"], ["关闭两步验证", "确认关闭"]]) {
     await action(card, start).click();
-    await card.locator("input[type=password]").fill("simulated");
-    await card.getByPlaceholder("6 位动态口令").fill("000000");
+    await card.locator('input[type=password]:not([autocomplete="one-time-code"])').fill("simulated");
+    await card.getByPlaceholder("6 位动态口令或一次性恢复码").fill("D3MO-RC_42");
     await action(card, finish).click();
     if (finish === "确认生成") await card.locator(".backup-codes").waitFor();
   }
@@ -1084,17 +1084,29 @@ screens("number lookup keeps the underlying scope, history and keyword grouping"
   assert.equal(writes.length, 0);
 });
 
-screens("a ZIP download verifies the account before submitting the scoped grant", async ({ db, page, shot }) => {
+async function setBackupPassword(db) {
   const password = randomUUID();
   const salt = randomBytes(16);
   const hash = pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("base64url");
   await db.prepare("UPDATE admin_account SET password_hash=? WHERE id=1")
     .bind(["pbkdf2-sha256", 100000, salt.toString("base64url"), hash].join("$")).run();
+  return password;
+}
+
+async function verifyBackup(page, password) {
+  const dialog = page.locator(".sensitive-dialog");
+  await dialog.getByLabel("当前密码").fill(password);
+  await action(dialog, "验证并继续").click();
+}
+
+screens("a ZIP download verifies the account before submitting the scoped grant", async ({ db, page, shot }) => {
+  const password = await setBackupPassword(db);
   await openLibrary(page);
   await action(page, "打开偏好设置").click();
   await page.getByText("数据备份", { exact: true }).first().click();
   const backups = page.locator(".backup-panel");
   await action(backups, "创建完整备份").click();
+  await verifyBackup(page, password);
   const button = action(backups, "下载 ZIP");
   const prompt = page.locator(".sensitive-dialog");
   await button.click();
@@ -1112,6 +1124,7 @@ screens("a ZIP download verifies the account before submitting the scoped grant"
 });
 
 screens("archive preview names conflicting backup IDs and blocks confirmation", async ({ db, worker, page, shot }) => {
+  const password = await setBackupPassword(db);
   await db.prepare("INSERT INTO media_storage_links(id,user_key,media_id,provider,path,operation_key,created_at,updated_at) VALUES(21,?,4,'mega','/first','fixture-private',1,1)")
     .bind(owner).run();
   await openLibrary(page);
@@ -1119,6 +1132,7 @@ screens("archive preview names conflicting backup IDs and blocks confirmation", 
   await page.getByText("数据备份", { exact: true }).first().click();
   const backups = page.locator(".backup-panel");
   await action(backups, "创建完整备份").click();
+  await verifyBackup(page, password);
   const preview = action(backups, "预览恢复");
   await preview.waitFor();
   const bucket = await worker.getR2Bucket("BUCKET");
@@ -1133,6 +1147,7 @@ screens("archive preview names conflicting backup IDs and blocks confirmation", 
   record.manifest.dataSha256 = createHash("sha256").update(JSON.stringify({ format, version, tables, counts, sequences })).digest("hex");
   await bucket.put(key, JSON.stringify(record));
   await preview.click();
+  await verifyBackup(page, password);
   const error = backups.getByText(/收藏 #4.*#21.*#22.*归档操作键/).first();
   await error.waitFor();
   await error.scrollIntoViewIfNeeded();
@@ -1144,6 +1159,7 @@ screens("archive preview names conflicting backup IDs and blocks confirmation", 
 });
 
 screens("archive preview requires confirmation and cancellation keeps the library intact", async ({ db, page, control, shot }) => {
+  const password = await setBackupPassword(db);
   const actions = [];
   control.before = ({ path, method, req }) => {
     if (method === "POST" && (path === "/api/backup/archives" || path === "/api/backup/archive")) {
@@ -1155,7 +1171,9 @@ screens("archive preview requires confirmation and cancellation keeps the librar
   await page.getByText("数据备份", { exact: true }).first().click();
   const backups = page.locator(".backup-panel");
   await action(backups, "创建完整备份").click();
+  await verifyBackup(page, password);
   await action(backups, "预览恢复").click();
+  await verifyBackup(page, password);
   const preview = backups.locator(".backup-restore-preview");
   const confirm = action(preview, "确认恢复");
   await preview.waitFor();
@@ -1169,6 +1187,7 @@ screens("archive preview requires confirmation and cancellation keeps the librar
   await action(preview, "取消").click();
   await preview.waitFor({ state: "hidden" });
   await action(backups, "预览恢复").click();
+  await verifyBackup(page, password);
   await preview.waitFor();
   assert.equal(await confirm.isDisabled(), true);
   assert.equal(await preview.getByRole("checkbox").isChecked(), false);

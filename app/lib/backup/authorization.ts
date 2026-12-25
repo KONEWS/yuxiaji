@@ -1,15 +1,15 @@
 import { timingSafeEqualText, type getAdminSession } from "../admin-auth";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getAdminSession>>>;
-type Scope =
-  | ["download", string, string]
+export type BackupScope =
+  | ["download" | "upload" | "continue", string, string]
   | ["restore", string, string, string, string];
 
 const encoder = new TextEncoder();
 
 // A session cookie alone cannot mint grants. Rotation of the password,
 // session or TOTP setup invalidates every outstanding grant.
-async function signature({ account, session }: Session, scope: Scope, expiresAt: number) {
+async function signature({ account, session }: Session, scope: BackupScope, expiresAt: number) {
   const key = await crypto.subtle.importKey(
     "raw", encoder.encode(account.passwordHash), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
   );
@@ -20,12 +20,12 @@ async function signature({ account, session }: Session, scope: Scope, expiresAt:
   return btoa(String.fromCharCode(...new Uint8Array(mac)));
 }
 
-export async function issueBackupGrant(current: Session, scope: Scope) {
+export async function issueBackupGrant(current: Session, scope: BackupScope) {
   const expiresAt = Date.now() + (scope[0] === "download" ? 5 : 15) * 60_000;
   return { grant: `${expiresAt}.${await signature(current, scope, expiresAt)}`, expiresAt };
 }
 
-export async function checkBackupGrant(current: Session, scope: Scope, grant: unknown) {
+export async function checkBackupGrant(current: Session, scope: BackupScope, grant: unknown) {
   if (typeof grant === "string" && /^\d{13}\.[A-Za-z0-9+/]{43}=$/.test(grant)) {
     const expiresAt = Number(grant.slice(0, 13));
     if (expiresAt > Date.now() && timingSafeEqualText(grant.slice(14), await signature(current, scope, expiresAt))) {

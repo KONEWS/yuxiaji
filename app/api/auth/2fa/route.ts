@@ -1,7 +1,7 @@
 import { and, eq, gt } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { adminSessions } from "../../../../db/schema";
-import { CHALLENGE_COOKIE, consumeBackupCode, createSession, csrfFailure, getPendingChallenge, loadAdminAccount, reserveTwoFactorAttempt, consumeTotp, reserveAuthAttempt, throttled, totpFailure, TotpUnavailable, writeAuthLog } from "../../../lib/admin-auth";
+import { CHALLENGE_COOKIE, consumeSecondFactor, createSession, csrfFailure, getPendingChallenge, loadAdminAccount, reserveTwoFactorAttempt, reserveAuthAttempt, throttled, totpFailure, TotpUnavailable, writeAuthLog } from "../../../lib/admin-auth";
 
 const MAX_ATTEMPTS = 5;
 
@@ -26,9 +26,8 @@ export async function POST(request: Request) {
     const attempt = await reserveTwoFactorAttempt(pending.id, MAX_ATTEMPTS);
     if (!attempt.allowed) return exhaustedChallenge();
     const code = typeof body.code === "string" ? body.code : typeof body.recoveryCode === "string" ? body.recoveryCode : "";
-    const validTotp = await consumeTotp(account, code);
-    const validRecovery = !validTotp && code.trim() ? await consumeBackupCode(account, code) : false;
-    if (!validTotp && !validRecovery) {
+    const factor = await consumeSecondFactor(account, code);
+    if (!factor) {
       await writeAuthLog(request, "two_factor_failed", { username: account.username, sessionId: pending.id });
       if (attempt.attempts >= MAX_ATTEMPTS) {
         await getDb().delete(adminSessions).where(eq(adminSessions.id, pending.id));
@@ -46,7 +45,7 @@ export async function POST(request: Request) {
     if (!consumed) return Response.json({ error: "2FA 验证已过期或已使用，请重新登录" }, { status: 401, headers: { "cache-control": "no-store" } });
     await clear();
     const session = await createSession(request, account.id, account.sessionDuration);
-    await writeAuthLog(request, "login_success", { username: account.username, sessionId: session.session.id, metadata: { recoveryCode: validRecovery } });
+    await writeAuthLog(request, "login_success", { username: account.username, sessionId: session.session.id, metadata: { recoveryCode: factor === "recovery" } });
     const headers = new Headers({ "set-cookie": session.cookie, "cache-control": "no-store" });
     headers.append("set-cookie", `${CHALLENGE_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`);
     return Response.json({ ok: true }, { headers });

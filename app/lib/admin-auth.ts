@@ -145,9 +145,15 @@ async function hotp(secret: string, counter: number) {
 export class TotpUnavailable extends Error {}
 
 export function totpFailure() {
-  return Response.json({ error: "两步验证配置暂不可用，请联系管理员核对密钥。登录时仍可使用恢复码。" }, {
+  return Response.json({ error: "两步验证配置暂不可用，请联系管理员核对密钥。登录或验证身份时仍可使用一次性恢复码。" }, {
     status: 503, headers: { "cache-control": "no-store" },
   });
+}
+
+/** Login and reauthentication share the same single-use factors. */
+export async function consumeSecondFactor(account: AdminAccount, code: string) {
+  if (await consumeTotp(account, code)) return "totp";
+  return await consumeBackupCode(account, code) ? "recovery" : null;
 }
 
 export async function consumeTotp(account: AdminAccount, code: string) {

@@ -115,7 +115,7 @@ export function TwoFactorCard({
             <form className="security-inline-confirm" onSubmit={submitTwoFactorAction}>
               <small>
                 {twoFactorAction === "disable"
-                  ? "关闭两步验证需要核验当前密码与动态口令"
+                  ? "请输入当前密码，并提供动态口令或未使用的恢复码"
                   : "重新生成后，旧的备用恢复码将立即失效"}
               </small>
               <label>
@@ -129,10 +129,10 @@ export function TwoFactorCard({
                 />
               </label>
               <label>
-                两步验证码
+                两步验证码或恢复码
                 <input
-                  inputMode="numeric"
-                  placeholder="6 位动态口令"
+                  type="password" autoComplete="one-time-code"
+                  placeholder="6 位动态口令或一次性恢复码"
                   value={twoFactorAuth.totpCode}
                   disabled={busy}
                   onChange={(event) => setTwoFactorAuth({ ...twoFactorAuth, totpCode: event.target.value })}
