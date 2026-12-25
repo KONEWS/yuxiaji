@@ -282,13 +282,15 @@ test("ZIP upload sends only missing images once and finishes without requesting 
     const body = JSON.parse(String(init?.body));
     calls.push(body.action);
     if (body.action === "upload-start") {
-      assert.deepEqual(body, { action: "upload-start", manifest, ...events.proof });
+      assert.deepEqual(body, { action: "upload-start", manifest, forRestore: true, ...events.proof });
       return { backup: archive(), grant: "first", missingAssets: [hash, hash], warnings: ["缺少备注图片"] };
     }
     assert.deepEqual(body, { action: "upload-finish", id: "backup-1", grant: "next" });
-    return { backup: archive(1, "complete") };
+    return { backup: archive(1, "complete"), previewGrant: { grant: "preview-only", expiresAt: 1234 } };
   });
   assert.equal(completed.status, "complete");
+  assert.deepEqual(completed.previewGrant, { id: "backup-1", grant: "preview-only", expiresAt: 1234 });
+  assert.ok(archives.every(item => !("previewGrant" in item)));
   assert.deepEqual(completed.warnings, ["缺少备注图片"]);
   assert.deepEqual(calls, ["upload-start", "image", "upload-finish"]);
   assert.deepEqual(progress, [[1, 1]]);

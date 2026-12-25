@@ -1,4 +1,5 @@
 import { ActionButton } from "../tracker/ui";
+import { RecoveryCodeField } from "./recovery-code-field";
 import type { useSecurityPanel } from "./use-security-panel";
 
 export function CredentialForms({
@@ -61,17 +62,10 @@ export function CredentialForms({
               />
             </label>
             {data.account.twoFactorEnabled && (
-              <label>
-                两步验证码或恢复码
-                <input
-                  value={usernameAuth.totpCode}
-                  disabled={busy}
-                  onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })}
-                  type="password" autoComplete="one-time-code"
-                  placeholder="6 位动态口令或一次性恢复码"
-                  required
-                />
-              </label>
+              <RecoveryCodeField label="两步验证码或恢复码" remaining={data.account.recoveryCodesRemaining}
+                value={usernameAuth.totpCode} disabled={busy} required
+                onChange={(event) => setUsernameAuth({ ...usernameAuth, totpCode: event.target.value })}
+              />
             )}
             <div className="security-inline-actions">
               <ActionButton variant="primary" type="submit" disabled={busy}>
@@ -118,17 +112,10 @@ export function CredentialForms({
           />
         </label>
         {data.account.twoFactorEnabled && (
-          <label>
-            两步验证码或恢复码
-            <input
-              value={passwords.totpCode}
-              disabled={!ready || busy}
-              onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })}
-              type="password" autoComplete="one-time-code"
-              placeholder="6 位动态口令或一次性恢复码"
-              required
-            />
-          </label>
+          <RecoveryCodeField label="两步验证码或恢复码" remaining={data.account.recoveryCodesRemaining}
+            value={passwords.totpCode} disabled={!ready || busy} required
+            onChange={(event) => setPasswords({ ...passwords, totpCode: event.target.value })}
+          />
         )}
         <ActionButton variant="primary" type="submit" disabled={!ready || busy}>
           更新密码

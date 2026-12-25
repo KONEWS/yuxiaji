@@ -137,6 +137,8 @@ screens("login accepts recovery codes with letters, digits and punctuation", asy
   await action(page, "登录").click();
   const input = page.getByLabel("6 位验证码或恢复码", { exact: true });
   await input.waitFor();
+  assert.match(await page.locator(".auth-card").innerText(), /恢复码一次性，验证失败也会消耗一枚；共 10 枚，用完需重新生成/);
+  assert.doesNotMatch(await page.locator(".auth-card").innerText(), /剩余 \d+ 枚/);
   assert.equal(await input.getAttribute("inputmode"), "text");
   assert.equal(await input.getAttribute("autocomplete"), "one-time-code");
   assert.equal(await input.getAttribute("autocorrect"), "off");
@@ -1182,9 +1184,6 @@ screens("archive preview requires confirmation and cancellation keeps the librar
   await shot("restore-preview");
   await preview.getByRole("checkbox").check();
   assert.equal(await confirm.isEnabled(), true);
-  await confirm.click();
-  await action(page.locator(".sensitive-dialog"), "取消").click();
-  assert.ok(await preview.isVisible());
   await action(preview, "取消").click();
   await preview.waitFor({ state: "hidden" });
   await action(backups, "预览恢复").click();
@@ -1197,6 +1196,63 @@ screens("archive preview requires confirmation and cancellation keeps the librar
   assert.equal(actions.includes("restore"), false);
   const counts = await db.prepare("SELECT COUNT(*) AS n FROM user_subjects WHERE user_key=?").bind(owner).first();
   assert.equal(counts.n, 4);
+});
+
+screens("one recovery code covers ZIP upload, preview and confirmed restore with a live remaining count", async ({ db, page, control, shot }) => {
+  const password = await setBackupPassword(db);
+  const backups = page.locator(".backup-panel");
+  const prompt = page.locator(".sensitive-dialog");
+  const openBackup = async () => {
+    await openLibrary(page);
+    await action(page, "打开偏好设置").click();
+    await page.getByText("数据备份", { exact: true }).first().click();
+    await backups.getByRole("switch", { name: "自动备份" }).waitFor();
+  };
+  await openBackup();
+  await action(backups, "创建完整备份").click();
+  await verifyBackup(page, password);
+  await action(backups, "下载 ZIP").click();
+  const [download] = await Promise.all([page.waitForEvent("download"), verifyBackup(page, password)]);
+  const buffer = readFileSync(await download.path());
+  const codes = Array.from({ length: 10 }, () => randomBytes(8).toString("base64url").slice(0, 10).toUpperCase());
+  const hashes = codes.map(value => createHash("sha256").update(value).digest("hex"));
+  await db.batch([
+    db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret='unavailable',backup_codes=?").bind(JSON.stringify(hashes)),
+    db.prepare("UPDATE user_subjects SET title='恢复前的记录' WHERE id=1"),
+  ]);
+  const actions = [];
+  control.before = ({ path, method, req }) => {
+    if (method !== "POST" || !path.startsWith("/api/backup/archive")) return;
+    const body = req.postDataJSON();
+    actions.push([body.action, !!body.grant, "currentPassword" in body || "totpCode" in body]);
+  };
+  await openBackup();
+  await backups.getByLabel("选择完整备份的全部 ZIP 文件").setInputFiles({ name: "fixture.zip", mimeType: "application/zip", buffer });
+  await prompt.getByText("剩余 10 枚。", { exact: true }).waitFor();
+  assert.match(await prompt.innerText(), /恢复码一次性，验证失败也会消耗一枚；共 10 枚，用完需重新生成/);
+  assert.ok(await prompt.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await shot("recovery-code-count");
+  await prompt.getByLabel("TOTP 验证码或恢复码", { exact: true }).fill(codes[0]);
+  await verifyBackup(page, password);
+  await backups.getByText(/备份文件已上传并校验/).waitFor();
+  await action(backups, "创建完整备份").click();
+  await prompt.getByText("剩余 9 枚。", { exact: true }).waitFor();
+  await action(prompt, "取消").click();
+  await action(backups.locator(".backup-history-row").filter({ hasText: "上传的备份" }), "预览恢复").click();
+  const preview = backups.locator(".backup-restore-preview");
+  await preview.waitFor();
+  assert.equal(await action(preview, "确认恢复").isDisabled(), true);
+  assert.equal((await db.prepare("SELECT title FROM user_subjects WHERE id=1").first()).title, "恢复前的记录");
+  await preview.getByRole("checkbox").check();
+  const reloaded = page.waitForEvent("load");
+  await action(preview, "确认恢复").click();
+  await reloaded;
+  assert.deepEqual(actions, [
+    ["upload-start", false, true], ["upload-finish", true, false], ["preview", true, false],
+    ["restore", true, false], ["restore", true, false],
+  ]);
+  assert.equal((await db.prepare("SELECT title FROM user_subjects WHERE id=1").first()).title, "晴空列车");
+  assert.deepEqual(JSON.parse((await db.prepare("SELECT backup_codes FROM admin_account").first()).backup_codes), hashes.slice(1));
 });
 
 screens("on-demand gallery upload persists a prepared cover with its preview", async ({ page, db, worker, writes, requests, shot }) => {

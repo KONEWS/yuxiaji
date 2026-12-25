@@ -26,7 +26,7 @@ export async function uploadBackupParts(
   const started = await request("/api/backup/archive", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "upload-start", manifest, ...proof }),
+    body: JSON.stringify({ action: "upload-start", manifest, forRestore: true, ...proof }),
     signal,
   });
   const backup = archiveFromPayload(started);
@@ -63,16 +63,18 @@ export async function uploadBackupParts(
     grant = grantFromPayload(payload);
   }
   signal.throwIfAborted();
-  const completed = archiveFromPayload(
-    await request("/api/backup/archive", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "upload-finish", id: backup.id, grant }),
-      signal,
-    }),
-  );
+  const finished = await request("/api/backup/archive", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "upload-finish", id: backup.id, grant }),
+    signal,
+  });
+  const completed = archiveFromPayload(finished);
   recordProgress(completed);
   if (completed.status !== "complete")
     throw new Error("备份尚未上传完整，请重新选择这份备份的全部 ZIP 文件继续。");
-  return { ...completed, warnings: archiveWarnings(started) };
+  const ticket = finished.previewGrant as { grant?: unknown; expiresAt?: unknown } | undefined;
+  const previewGrant = typeof ticket?.grant === "string" && typeof ticket.expiresAt === "number"
+    ? { id: completed.id, grant: ticket.grant, expiresAt: ticket.expiresAt } : null;
+  return { ...completed, warnings: archiveWarnings(started), previewGrant };
 }

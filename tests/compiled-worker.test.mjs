@@ -501,7 +501,8 @@ test("sensitive actions require credentials and password rotation invalidates ol
   const first = await login();
   const other = await login();
   for (const action of ["duration", "session-delete-all", "2fa-start"]) {
-    assert.equal((await submit("security", { action }, first)).status, 401);
+    const params = action === "duration" ? { sessionDuration: 86400 } : {};
+    assert.equal((await submit("security", { action, ...params }, first)).status, 401);
   }
   const change = await submit("security", { action: "password", currentPassword: password, newPassword: randomUUID() }, first);
   assert.equal(change.status, 200);
@@ -1381,8 +1382,64 @@ test("sensitive recovery requires a password, consumes atomically across operati
   assert.equal((await state()).two_factor_enabled, 0);
 });
 
+test("invalid sensitive parameters and an incorrect password preserve all ten codes, including the submitted one", async t => {
+  const { db, worker, state, api, password, security } = await totpFixture(t);
+  const codes = Array.from({ length: 10 }, () => randomBytes(8).toString("base64url").slice(0, 10).toUpperCase());
+  const hashes = codes.map(value => createHash("sha256").update(value).digest("hex"));
+  await db.prepare("UPDATE admin_account SET two_factor_enabled=1,totp_secret='unavailable',backup_codes=? WHERE id=1")
+    .bind(JSON.stringify(hashes)).run();
+  const proof = { currentPassword: password, totpCode: codes[0] };
+  const config = { action: "configure", enabled: true, retentionDays: 14 };
+  const archive = "/api/backup/archive";
+  const archives = "/api/backup/archives";
+  const account = "/api/auth/security";
+  const blank = { format: "yuexiaji-collection-backup", version: 1, subjects: [] };
+  for (const [path, body, status = 400] of [
+    [account, { action: "username", username: "!" }],
+    [account, { action: "duration", sessionDuration: 42 }],
+    [account, { action: "session-delete", id: -1 }],
+    [account, { action: "session-delete", id: 999999 }, 404],
+    [account, { action: "password", newPassword: "short" }],
+    ["/api/bangumi/account", { accessToken: " " }],
+    ["/api/bangumi/account", { token: "test", tokenValidityDays: 2 }],
+    ["/api/integrations/animeschedule", { token: "" }],
+    [archives, { ...config, enabled: "true" }],
+    [archives, { ...config, retentionDays: 8 }],
+    [archives, { action: "continue", id: "missing-record" }, 404],
+    [archive, { action: "authorize-download", id: " " }],
+    [archive, { action: "preview", id: "missing-record" }, 404],
+    [archive, { action: "upload-start", manifest: { version: 0 } }],
+    [archive, { action: "restore", confirmed: false, id: "missing-record", expectedFingerprint: "x" }],
+    ["/api/backup/import", { mode: "preview", backup: { ...blank, subjects: "invalid" } }],
+    ["/api/backup/import", { mode: "import", backup: blank, confirmed: false }],
+    ["/api/backup/import", { mode: "import", backup: blank, confirmed: true, expectedRevision: "stale" }, 409],
+    [archives, { ...config, currentPassword: "wrong" }, 401],
+  ]) {
+    const result = await api(path, "POST", { ...proof, ...body });
+    assert.equal(result.status, status, path + " " + (body.action ?? body.mode ?? "bind"));
+    assert.equal(result.body.grant, undefined);
+    assert.equal(result.body.preImportBackup, undefined);
+    assert.deepEqual(JSON.parse((await state()).backup_codes), hashes);
+  }
+  const status = (await api(account)).body.account;
+  assert.equal(status.recoveryCodesRemaining, 10);
+  const anonymous = await worker.dispatchFetch("http://localhost/api/auth/status");
+  assert.equal((await anonymous.json()).account, null);
+  for (const secret of [...codes, ...hashes]) assert.ok(!JSON.stringify(status).includes(secret));
+  assert.equal((await api(archives, "POST", { ...proof, ...config })).status, 200);
+  assert.equal((await api("/api/auth/status")).body.account.recoveryCodesRemaining, 9);
+  assert.equal((await security("duration", { ...proof, sessionDuration: 86400 })).status, 401);
+  assert.deepEqual(JSON.parse((await state()).backup_codes), hashes.slice(1));
+  // The isolated Worker has no OpenList service. Once valid parameters
+  // and credentials pass, an operation failure does not refund the code.
+  const next = { ...proof, totpCode: codes[1] };
+  assert.equal((await api("/api/backup/providers", "POST", next)).status, 409);
+  assert.equal((await api(archives, "POST", { ...next, ...config })).status, 401);
+  assert.deepEqual(JSON.parse((await state()).backup_codes), hashes.slice(2));
+});
+
 test("TOTP key failure never bypasses a challenge, one-use recovery codes remain usable", async t => {
-  const { db, state, code, security, challenge } = await totpFixture(t, randomBytes(32).toString("base64url"));
+  const { db, state, code, security, challenge, api } = await totpFixture(t, randomBytes(32).toString("base64url"));
   const { sealTotp, totpKeys } = await import("../app/lib/totp-vault.ts");
   const [old] = await totpKeys(randomBytes(32).toString("base64url"));
   const sealed = await sealTotp(1, "A".repeat(32), old);
@@ -1396,6 +1453,7 @@ test("TOTP key failure never bypasses a challenge, one-use recovery codes remain
   assert.equal(rejected.headers.get("set-cookie"), null);
   assert.equal((await security("2fa-disable", { totpCode: code() })).status, 503);
   assert.equal((await verify(recovery)).status, 200);
+  assert.equal((await api("/api/auth/security")).body.account.recoveryCodesRemaining, 0);
   assert.equal((await (await challenge())(recovery)).status, 401);
   assert.deepEqual(await state(), { totp_secret: sealed, backup_codes: "[]", last_totp_step: null, two_factor_enabled: 1 });
 });

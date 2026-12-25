@@ -2,7 +2,7 @@ import { timingSafeEqualText, type getAdminSession } from "../admin-auth";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getAdminSession>>>;
 export type BackupScope =
-  | ["download" | "upload" | "continue", string, string]
+  | ["download" | "upload" | "upload-for-restore" | "continue" | "preview", string, string]
   | ["restore", string, string, string, string];
 
 const encoder = new TextEncoder();
@@ -35,4 +35,13 @@ export async function checkBackupGrant(current: Session, scope: BackupScope, gra
   return Response.json({ error: "请重新验证身份后继续。", code: "backup_auth_required" }, {
     status: 401, headers: { "cache-control": "no-store" },
   });
+}
+
+// Preserve the scope signed at upload-start across every image. Only an
+// explicit upload-for-restore can receive a preview grant upon completion.
+export async function checkUploadGrant(current: Session, user: string, id: string, grant: unknown) {
+  const restore = ["upload-for-restore", user, id] satisfies BackupScope;
+  if (!await checkBackupGrant(current, restore, grant)) return restore;
+  const upload = ["upload", user, id] satisfies BackupScope;
+  return await checkBackupGrant(current, upload, grant) ?? upload;
 }

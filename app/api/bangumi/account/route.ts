@@ -32,15 +32,16 @@ export async function POST(request: Request) {
   if (current instanceof Response) return current;
   try {
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
-    const denied = await sensitiveCheck(request, current.account, body);
-    if (denied) return denied;
-    const token = typeof body.accessToken === "string" ? body.accessToken.trim() : typeof body.token === "string" ? body.token.trim() : "";
+    const token = typeof body?.accessToken === "string" ? body.accessToken.trim() : typeof body?.token === "string" ? body.token.trim() : "";
     // Older clients did not send a validity period. Keep that route usable
     // while new clients can still mirror the lifetime chosen on Bangumi.
-    const validityDays = body.tokenValidityDays === undefined ? 30 : Number(body.tokenValidityDays);
+    const days = body?.tokenValidityDays;
+    const validityDays = days === undefined ? 30 : typeof days === "number" || typeof days === "string" ? Number(days) : NaN;
     const allowedValidityDays = new Set([7, 14, 30, 90, 180, 365]);
     if (!token || token.length > 512) return Response.json({ error: "请填写有效的 Bangumi Access Token" }, { status: 400 });
     if (!allowedValidityDays.has(validityDays)) return Response.json({ error: "请选择与 Bangumi 令牌一致的有效期" }, { status: 400 });
+    const denied = await sensitiveCheck(request, current.account, body);
+    if (denied) return denied;
     const user = await getBangumiCurrentUser({ userToken: token });
     const username = (user.username || user.nickname || "").trim();
     if (!Number.isInteger(user.id) || user.id <= 0 || !username) return Response.json({ error: "Bangumi 用户资料不完整" }, { status: 502 });

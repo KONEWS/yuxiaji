@@ -34,6 +34,7 @@ export async function POST(request: Request) {
   if (current instanceof Response) return current;
   let body: Record<string, unknown>;
   try { body = await request.json() as Record<string, unknown>; } catch { return Response.json({ error: "请求体必须是 JSON" }, { status: 400 }); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return Response.json({ error: "请求体必须是 JSON 对象" }, { status: 400 });
   const action = typeof body.action === "string" && body.action
     ? body.action
     : typeof body.username === "string" ? "username"
@@ -45,19 +46,25 @@ export async function POST(request: Request) {
     branch: action || "unknown",
   });
   try {
-    if (["duration", "session-delete-all", "session-delete", "2fa-start"].includes(action)) {
+    if (["session-delete-all", "2fa-start"].includes(action)) {
       const check = await sensitiveCheck(request, current.account, body);
       if (check) return check;
     }
     if (action === "duration") {
-      const duration = Number(body.sessionDuration);
+      const duration = typeof body.sessionDuration === "string" || typeof body.sessionDuration === "number" ? Number(body.sessionDuration) : NaN;
       if (!allowedDurations.has(duration)) return Response.json({ error: "不支持的 Session 时长" }, { status: 400 });
+      const check = await sensitiveCheck(request, current.account, body);
+      if (check) return check;
       await getDb().update(adminAccount).set({ sessionDuration: duration, updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id));
       return Response.json({ ok: true, sessionDuration: duration });
     }
     if (action === "session-delete") {
-      const id = Number(body.id);
-      if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "缺少 Session id" }, { status: 400 });
+      const id = typeof body.id === "string" || typeof body.id === "number" ? Number(body.id) : NaN;
+      if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "缺少 Session id" }, { status: 400 });
+      const [target] = await getDb().select({ id: adminSessions.id }).from(adminSessions).where(eq(adminSessions.id, id)).limit(1);
+      if (!target) return Response.json({ error: "Session 不存在" }, { status: 404 });
+      const check = await sensitiveCheck(request, current.account, body);
+      if (check) return check;
       await getDb().delete(adminSessions).where(eq(adminSessions.id, id));
       await writeAuthLog(request, "session_revoked", { username: current.account.username, sessionId: id });
       const headers = id === current.session.id ? { "set-cookie": (await import("../../../lib/admin-auth")).clearSessionCookie() } : undefined;
@@ -152,10 +159,10 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, setupCompleted: true, mustChangePassword: false, updateRows: updatedRows.length }, { headers: { "set-cookie": rotated.cookie, "cache-control": "no-store" } });
     }
     if (action === "username") {
-      const check = await sensitiveCheck(request, current.account, body);
-      if (check) return check;
       const username = typeof body.username === "string" ? body.username.trim() : "";
       if (!/^[\p{L}\p{N}_.-]{2,40}$/u.test(username)) return Response.json({ error: "用户名需为 2-40 个字母、数字或常用符号" }, { status: 400 });
+      const check = await sensitiveCheck(request, current.account, body);
+      if (check) return check;
       const updatedRows = await getDb().update(adminAccount).set({ username, updatedAt: new Date() }).where(eq(adminAccount.id, current.account.id)).returning({ id: adminAccount.id, username: adminAccount.username });
       await logSecurityWrite(request, current, "security_update_result", { branch: "username", updateRows: updatedRows.length });
       if (!updatedRows.length) throw new Error("用户名更新未影响管理员记录");

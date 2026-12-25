@@ -151,12 +151,12 @@ export function totpFailure() {
 }
 
 /** Login and reauthentication share the same single-use factors. */
-export async function consumeSecondFactor(account: AdminAccount, code: string) {
-  if (await consumeTotp(account, code)) return "totp";
-  return await consumeBackupCode(account, code) ? "recovery" : null;
+export async function consumeSecondFactor(account: AdminAccount, code: string, beforeConsume?: () => Promise<void>) {
+  if (await consumeTotp(account, code, beforeConsume)) return "totp";
+  return await consumeBackupCode(account, code, beforeConsume) ? "recovery" : null;
 }
 
-export async function consumeTotp(account: AdminAccount, code: string) {
+export async function consumeTotp(account: AdminAccount, code: string, beforeConsume?: () => Promise<void>) {
   // Recovery codes do not depend on the availability of the encryption key.
   if (!account.twoFactorEnabled || !/^\d{6}$/.test(code.trim())) return false;
   let secret: string;
@@ -167,7 +167,8 @@ export async function consumeTotp(account: AdminAccount, code: string) {
     throw new TotpUnavailable();
   }
   const step = await matchingStep(secret, code, Date.now());
-  if (step === false) return false;
+  if (step === false || step <= (account.lastTotpStep ?? -1)) return false;
+  await beforeConsume?.();
   const [updated] = await getDb().update(adminAccount).set({ lastTotpStep: step }).where(and(
     eq(adminAccount.id, account.id), eq(adminAccount.twoFactorEnabled, true), eq(adminAccount.totpSecret, account.totpSecret),
     sql`coalesce(${adminAccount.lastTotpStep}, -1) < ${step}`,
@@ -199,7 +200,14 @@ export async function createBackupCodes(count = 10) {
   return { plain, hashes };
 }
 
-export async function consumeBackupCode(account: AdminAccount, code: string) {
+function backupCodeHashes(encoded: string): string[] | undefined {
+  try {
+    const parsed = JSON.parse(encoded);
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) return parsed;
+  } catch { /* An unreadable list is neither usable nor a known zero. */ }
+}
+
+export async function consumeBackupCode(account: AdminAccount, code: string, beforeConsume?: () => Promise<void>) {
   if (!code.trim()) return false;
   const hash = await hashBackupCode(code);
   let encoded = account.backupCodes;
@@ -207,16 +215,11 @@ export async function consumeBackupCode(account: AdminAccount, code: string) {
   // concurrent 2FA requests from consuming the same recovery code; on a
   // conflict, reload once so a different valid code can still succeed.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    let hashes: string[];
-    try {
-      const parsed = JSON.parse(encoded);
-      if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) return false;
-      hashes = parsed as string[];
-    } catch {
-      return false;
-    }
+    const hashes = backupCodeHashes(encoded);
+    if (!hashes) return false;
     const index = hashes.indexOf(hash);
     if (index < 0) return false;
+    if (attempt === 0) await beforeConsume?.();
     hashes.splice(index, 1);
     const [updated] = await getDb().update(adminAccount).set({ backupCodes: JSON.stringify(hashes), updatedAt: new Date() }).where(and(
       eq(adminAccount.id, account.id),
@@ -382,7 +385,11 @@ export function csrfFailure(request: Request) {
 
 export function publicAccount(account: AdminAccount | null) {
   if (!account) return null;
-  return { id: account.id, username: account.username, twoFactorEnabled: account.twoFactorEnabled, mustChangePassword: account.mustChangePassword, sessionDuration: account.sessionDuration };
+  return {
+    id: account.id, username: account.username, twoFactorEnabled: account.twoFactorEnabled,
+    mustChangePassword: account.mustChangePassword, sessionDuration: account.sessionDuration,
+    ...(account.twoFactorEnabled ? { recoveryCodesRemaining: backupCodeHashes(account.backupCodes)?.length } : {}),
+  };
 }
 
 export function sessionDurations() { return [...SESSION_DURATIONS]; }

@@ -103,9 +103,12 @@ export async function getLastScheduledBackupError(bucket: R2Bucket, user: string
   const value = await readJson<{ error: string | null }>(bucket, await root(user) + "last-error.json");
   return typeof value?.error === "string" ? value.error : null;
 }
-export async function configureBackup(bucket: R2Bucket, user: string, enabled: unknown, retentionDays: unknown) {
-  if (typeof enabled !== "boolean" || ![7, 14, 30].includes(Number(retentionDays))) throw new SiteBackupError("备份开关或保留天数无效");
-  const settings = { ...defaults, enabled, retentionDays: Number(retentionDays) };
+export function parseBackupSettings(enabled: unknown, retentionDays: unknown): BackupSettings {
+  const days = typeof retentionDays === "number" || typeof retentionDays === "string" ? Number(retentionDays) : NaN;
+  if (typeof enabled !== "boolean" || ![7, 14, 30].includes(days)) throw new SiteBackupError("备份开关或保留天数无效");
+  return { ...defaults, enabled, retentionDays: days };
+}
+export async function configureBackup(bucket: R2Bucket, user: string, settings: BackupSettings) {
   await bucket.put(await root(user) + "settings.json", JSON.stringify(settings), { httpMetadata: JSON_HEADERS }); return settings;
 }
 export async function listBackupArchives(bucket: R2Bucket, user: string): Promise<ArchiveSummary[]> {
