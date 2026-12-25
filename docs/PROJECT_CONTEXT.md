@@ -14,7 +14,7 @@
 
 Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证与权限检查 → 幂等审计 → 媒体、设备和图片存储。
 
-- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.4、Drizzle ORM 0.45.2 和 Wrangler 4.176.0。Node 限定为 `>=22.19.0 <23`，`.nvmrc` 与 CI 使用 22.22.2。
+- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.5、Drizzle ORM 0.45.4 和 Wrangler 4.176.1。Node 限定为 `>=22.19.0 <23`，`.nvmrc` 与 CI 使用 22.22.2。
 - 开发和构建均通过 Vite 加载 Vinext 与 Cloudflare 插件。`scripts/build-verified.mjs` 使用当前 Node 运行本地 Vite，保持临时文件和工具缓存位于项目内。
 - `vite.config.ts` 将 Vinext 与 Cloudflare Vite plugin 组合，并把开发 Worker 入口指定为 `worker/index.ts`。
 - `worker/index.ts` 保留登录、强制改密、CSRF 和 Agent 路径隔离。`worker/gallery-request.ts` 对声明长度和实收字节执行相同的 21 MiB 限制。`worker/response-headers.ts` 负责安全响应头及 MCP 的专用响应头边界。
