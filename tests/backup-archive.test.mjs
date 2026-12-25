@@ -738,6 +738,55 @@ test("an older manifest can reuse local receipts and resume the same pending saf
   assert.notEqual(replaced.body.image, again.body.image);
 });
 
+test("daily backup and legacy ZIP restore preserve a dynamic catalog cover without expecting an R2 file", async () => {
+  const cover = "/api/cover?q=" + encodeURIComponent("星空 & 星 / #2?");
+  const now = "2026-12-24T20:05:00.000Z";
+  await sql([{ sql: "UPDATE user_subjects SET image=? WHERE id=10", params: [cover] }]);
+  const result = await api("/__test/cron", { now });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const current = await list();
+  assert.equal(current.lastError, null);
+  assert.equal(current.backups.length, 1);
+  assert.equal(current.backups[0].status, "complete");
+  const { manifest } = await download(current.backups[0].id);
+  assert.equal(manifest.data.tables.user_subjects.find(row => row.id === 10).image, cover);
+  assert.equal(manifest.assets.length, sources.length);
+  assert.ok(!manifest.assets.some(asset => asset.urls.includes(cover)));
+
+  delete manifest.data.sequences;
+  delete manifest.data.tables.user_state[0].tag_aliases_json;
+  manifest.dataSha256 = await siteBackupFingerprint(manifest.data);
+  const path = "/api/backup/archive";
+  const incomplete = structuredClone(manifest);
+  incomplete.assets.pop();
+  const missing = await api(path, { action: "upload-start", manifest: incomplete });
+  assert.equal(missing.status, 400);
+  assert.match(missing.body.error, /缺少本站图片/);
+  const upload = await api(path, { action: "upload-start", manifest });
+  assert.equal(upload.status, 200, JSON.stringify(upload.body));
+  const id = upload.body.backup.id;
+  assert.equal((await api(path, { action: "upload-finish", id })).status, 200);
+  await sql(["UPDATE user_subjects SET image=NULL WHERE id=10"]);
+  await restore(id);
+  assert.equal((await data()).data.tables.user_subjects.find(row => row.id === 10).image, cover);
+});
+
+test("the catalog cover exception never accepts unknown endpoints, malformed queries or other image slots", async () => {
+  for (const image of ["/api/cover", "/api/cover?q=%20", "/api/cover?q=%ZZ", "/api/cover?q=ok&q=extra",
+    "/api/cover?q=ok&private=extra", "/api/cover?q=ok#extra", "/api/cover/other?q=extra", "/api/media-assets?q=extra"]) {
+    await sql([{ sql: "UPDATE user_subjects SET image=? WHERE id=10", params: [image] }]);
+    const rejected = await api("/api/backup/archives", { action: "create" });
+    assert.equal(rejected.status, 400, image);
+    assert.match(rejected.body.error, /无法识别的站内图片/);
+    assert.doesNotMatch(rejected.body.error, /extra/);
+  }
+  await sql(["UPDATE user_subjects SET image=NULL WHERE id=10", "UPDATE user_subjects SET thumbnail='/api/cover?q=other' WHERE id=20"]);
+  const rejected = await api("/api/backup/archives", { action: "create" });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.error, /无法识别的站内图片/);
+  assert.equal((await list()).backups.length, 0);
+});
+
 test("invalid local thumbnails fail backup without disclosing the URL", async () => {
   await sql([{ sql: "UPDATE user_subjects SET thumbnail=? WHERE id=20", params: ["/api/media-assets?v=bad&private=value"] }]);
   const created = await api("/api/backup/archives", { action: "create" });
