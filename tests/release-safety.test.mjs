@@ -480,7 +480,8 @@ test("release actions are pinned and the same commit's complete artifact moves f
 test("release workflow limits production history reads to the master decision and preserves the final head check", () => {
   const workflow = readFileSync(".github/workflows/cloudflare.yml", "utf8");
   const verify = workflow.slice(workflow.indexOf("  verify:"), workflow.indexOf("      - name: Compare master"));
-  assert.match(verify, /run: npm test\s+- name: [^\n]+\s+run: npx playwright install --with-deps --only-shell chromium\s+- name: [^\n]+\s+run: npm run test:browser/);
+  assert.match(verify, /run: npm test\s+- name: [^\n]+\s+run: npx playwright install --with-deps --only-shell chromium webkit\s+- name: [^\n]+\s+run: npm run test:browser/);
+  assert.equal(JSON.parse(readFileSync("package.json", "utf8")).scripts["test:browser"], "node --test tests/browser-review.mjs");
   assert.doesNotMatch(workflow, /github\.event\.before/);
   assert.match(workflow, /deployments: read/);
   assert.match(workflow, /id: changes\s+if: github\.ref == 'refs\/heads\/master' && github\.event_name != 'pull_request'[\s\S]*?run: node scripts\/production-changes\.mjs/);

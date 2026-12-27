@@ -4,13 +4,14 @@ import { createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { extname, join, resolve, sep } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import wrangler from "wrangler";
 import { inspectBackupZip } from "../app/lib/backup-zip.ts";
+import { browserFiles } from "./fixtures/browser-files.mjs";
 import { seedUploadUsage } from "./fixtures/upload-usage.mjs";
 
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
+const { chromium, webkit } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
 const origin = "http://localhost";
 const owner = "ui-fixture";
 const tags = ["Project Sekai", "北,南", "朝、夕"];
@@ -25,19 +26,24 @@ const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).
 const mime = { ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png" };
 
 let browser;
-before(async () => { browser = await chromium.launch({ headless: true, channel: process.env.REVIEW_BROWSER || undefined }); });
 after(async () => { await browser?.close(); });
 
-async function fixture(t, width, count) {
+async function fixture(t, width, count, useWebKit = false) {
+  if (!useWebKit && !browser) {
+    browser = await chromium.launch({ headless: true, channel: process.env.REVIEW_BROWSER || undefined });
+  }
   const worker = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: root, modules, compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
     d1Databases: ["DB"], r2Buckets: ["BUCKET"], bindings: { DEFAULT_USER_ID: owner },
     outboundService: () => new Response(null, { status: 503 }),
   }));
   const errors = [];
-  let context;
+  let context, files;
   t.after(async () => {
-    try { await context?.close(); } finally { await worker.dispose(); }
+    try { await context?.close(); } finally {
+      files?.close();
+      await worker.dispose();
+    }
     assert.deepEqual(errors, []);
   });
   const db = await worker.getD1Database("DB");
@@ -54,15 +60,30 @@ async function fixture(t, width, count) {
       "INSERT INTO user_subjects(id,user_key,type,title,note,source,score,global_score,status,tags,updated_at) VALUES(?,?,'anime',?,?,'manual',?,8.4,'watching',?,?)",
     ).bind(i + 1, owner, titles[i] || "作品 " + (i + 1), "模拟备注 " + (i + 1), 6 + i % 4, JSON.stringify(tags), now + i)),
   ]);
+  const control = {};
+  async function dispatch(url, method, original, body) {
+    const headers = { ...original, cookie: control.anonymous ? "" : "__Host-yuexiaji_session=" + token };
+    delete headers["accept-encoding"];
+    delete headers["content-length"];
+    const response = await worker.dispatchFetch(url, { method, headers, body });
+    const result = Object.fromEntries(response.headers);
+    for (const name of ["content-encoding", "content-length", "transfer-encoding", "set-cookie", "connection"]) delete result[name];
+    return { status: response.status, headers: result, body: Buffer.from(await response.arrayBuffer()) };
+  }
+  if (useWebKit) files = await browserFiles(dispatch, errors);
   const mobile = width === 390;
-  context = await browser.newContext({
+  const options = {
     viewport: { width, height: mobile ? 844 : 980 }, isMobile: mobile, hasTouch: mobile,
-    locale: "zh-CN", reducedMotion: "reduce", serviceWorkers: "block", baseURL: origin,
-  });
-  const page = await context.newPage();
+    locale: "zh-CN", reducedMotion: "reduce", serviceWorkers: "block", baseURL: files?.origin ?? origin,
+  };
+  // WebKit private contexts reject IndexedDB Blob writes. An empty profile path
+  // creates a fresh temporary directory that Playwright removes on close.
+  context = useWebKit
+    ? await webkit.launchPersistentContext("", { ...options, headless: true })
+    : await browser.newContext(options);
+  const page = context.pages()[0] ?? await context.newPage();
   page.setDefaultTimeout(12000);
   page.on("pageerror", error => errors.push(error.message));
-  const control = {};
   page.on("dialog", dialog => control.dialog ? control.dialog(dialog) : dialog.accept());
   const writes = [];
   const requests = [];
@@ -71,28 +92,24 @@ async function fixture(t, width, count) {
     const url = new URL(req.url());
     const path = url.pathname;
     const method = req.method();
-    if (url.origin !== origin) return route.abort();
+    if (url.origin !== options.baseURL) return route.abort();
+    if (url.protocol === "blob:") return route.continue();
     try {
       const info = { path, method, req, url, route };
       requests.push({ path, method });
       if (await control.before?.(info)) return;
+      if (files?.handles(info)) return await files.send(route);
       if (/^\/(?:_next\/|assets\/|favicon)/.test(path)) {
         const file = resolve(client, "." + path);
         if (!file.startsWith(client + sep) || !existsSync(file)) return await route.fulfill({ status: 404 });
         return await route.fulfill({ path: file, contentType: mime[extname(file)] });
       }
-      const headers = { ...req.headers(), cookie: control.anonymous ? "" : "__Host-yuexiaji_session=" + token };
-      delete headers["accept-encoding"];
-      delete headers["content-length"];
-      const response = await worker.dispatchFetch(url.href, { method, headers, body: req.postDataBuffer() || undefined });
-      const data = Buffer.from(await response.arrayBuffer());
-      const result = Object.fromEntries(response.headers);
-      for (const name of ["content-encoding", "content-length", "transfer-encoding", "set-cookie", "connection"]) delete result[name];
+      const response = await dispatch(url.href, method, req.headers(), req.postDataBuffer() || undefined);
       if (method !== "GET" && path === "/api/media") {
         writes.push({ method, status: response.status, body: method === "POST" ? req.postDataJSON() : null });
       }
-      if (await control.after?.({ ...info, status: response.status, data })) return;
-      await route.fulfill({ status: response.status, headers: result, body: data });
+      if (await control.after?.({ ...info, status: response.status, data: response.body })) return;
+      await route.fulfill(response);
     } catch (error) {
       if (!page.isClosed() && !/Target.*closed|already handled/.test(error.message)) errors.push(error.message);
       await route.abort().catch(() => {});
@@ -101,18 +118,24 @@ async function fixture(t, width, count) {
   const shot = async name => {
     const output = process.env.REVIEW_SHOTS;
     if (!output) return;
-    mkdirSync(output, { recursive: true });
-    await page.screenshot({ path: join(output, name + "-" + page.viewportSize().width + ".png"), animations: "disabled" });
+    const directory = useWebKit ? join(output, "webkit") : output;
+    mkdirSync(directory, { recursive: true });
+    await page.screenshot({ path: join(directory, name + "-" + page.viewportSize().width + ".png"), animations: "disabled" });
   };
   return { db, worker, page, writes, requests, control, shot };
 }
 
-function screens(name, scenario, count = 4) {
+function screens(name, scenario, count = 4, useWebKit = false) {
   for (const width of [1440, 390]) {
-    test(name + " at " + width + "px", { timeout: 60000 }, async t => {
-      await scenario(await fixture(t, width, count));
+    test((useWebKit ? "WebKit " : "") + name + " at " + width + "px", { timeout: 60000 }, async t => {
+      await scenario(await fixture(t, width, count, useWebKit));
     });
   }
+}
+
+function coreScreens(name, scenario, count) {
+  screens(name, scenario, count);
+  screens(name, scenario, count, true);
 }
 
 async function openLibrary(page) {
@@ -122,7 +145,7 @@ async function openLibrary(page) {
 const addButton = page => page.locator(".add-trigger:visible, .mobile-nav-add:visible, .mobile-add:visible").first();
 const action = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
-screens("login accepts recovery codes with letters, digits and punctuation", async ({ page, control, shot }) => {
+coreScreens("login accepts recovery codes with letters, digits and punctuation", async ({ page, control, shot }) => {
   control.anonymous = true;
   const submissions = [];
   control.before = async ({ path, req, route }) => {
@@ -547,7 +570,7 @@ async function appendTags(page) {
   await action(page, "应用到 4 项").click();
 }
 
-screens("append preserves exact existing tags, notes and ratings in D1", async ({ page, db, writes, shot }) => {
+coreScreens("append preserves exact existing tags, notes and ratings in D1", async ({ page, db, writes, shot }) => {
   await appendTags(page);
   await page.getByText("已保存 4 项。", { exact: true }).waitFor();
   assert.equal(writes.length, 4);
@@ -682,7 +705,7 @@ screens("disabling two-factor authentication hides obsolete recovery codes", asy
   await shot("account");
 });
 
-screens("an exact storage duplicate shows the conflict and keeps the unsaved draft", async ({ db, page, shot }) => {
+coreScreens("an exact storage duplicate shows the conflict and keeps the unsaved draft", async ({ db, page, shot }) => {
   await db.prepare("INSERT INTO media_storage_links(user_key,media_id,provider,path,url,is_primary,created_at,updated_at) VALUES(?,4,'mega','/动画/冬日来信','https://example.invalid/letter',1,1,1)")
     .bind(owner).run();
   await openLibrary(page);
@@ -755,7 +778,7 @@ screens("archive review reflects provider IDs and saved links without exporting 
   assert.match(await noLinks.innerText(), /4$/);
 });
 
-screens("reload and Forward select the right work and Back aborts delayed reads", async ({ page, control, shot }) => {
+coreScreens("reload and Forward select the right work and Back aborts delayed reads", async ({ page, control, shot }) => {
   const title = page.locator("#detail-title");
   const open = async text => {
     await page.locator(".anime-card").filter({ hasText: text }).getByRole("button", { name: /详情/ }).first().click();
@@ -915,7 +938,7 @@ async function seedGalleryPair(worker) {
   await bucket.put(key + ".wall-v1.webp", Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQ1UZ0t/+BiOh/AAA=", "base64"));
 }
 
-screens("restored shared photos download only wall previews and reuse the distinct refs", async ({ db, worker, page, control }) => {
+coreScreens("restored shared photos download only wall previews and reuse the distinct refs", async ({ db, worker, page, control }) => {
   await seedGalleryPair(worker);
   for (const id of [1, 2]) {
     const path = "/api/media-assets?v=000123&ref=" + (id - 1);
@@ -970,7 +993,7 @@ async function openGallerySequence({ db, worker, page, control }, onSecondDispla
   return displays;
 }
 
-screens("gallery viewer preloads one display and shares the request while showing the selected preview", async fixture => {
+coreScreens("gallery viewer preloads one display and shares the request while showing the selected preview", async fixture => {
   const { page } = fixture;
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -1181,7 +1204,7 @@ async function verifyBackup(page, password) {
   await action(dialog, "验证并继续").click();
 }
 
-screens("a ZIP download verifies the account before submitting the scoped grant", async ({ db, page, shot }) => {
+coreScreens("a ZIP download verifies the account before submitting the scoped grant", async ({ db, page, shot }) => {
   const password = await setBackupPassword(db);
   await openLibrary(page);
   await action(page, "打开偏好设置").click();
@@ -1191,7 +1214,10 @@ screens("a ZIP download verifies the account before submitting the scoped grant"
   await verifyBackup(page, password);
   const button = action(backups, "下载 ZIP");
   const prompt = page.locator(".sensitive-dialog");
-  await button.click();
+  // A pointer click need not focus a button in WebKit. Exercise keyboard
+  // focus restoration first, then use the pointer for the actual download.
+  await button.focus();
+  await button.press("Enter");
   await prompt.waitFor();
   await shot("backup-password");
   await page.keyboard.press("Escape");
@@ -1241,7 +1267,7 @@ screens("archive preview names conflicting backup IDs and blocks confirmation", 
   await shot("backup-duplicate");
 });
 
-screens("archive preview requires confirmation and cancellation keeps the library intact", async ({ db, page, control, shot }) => {
+coreScreens("archive preview requires confirmation and cancellation keeps the library intact", async ({ db, page, control, shot }) => {
   const password = await setBackupPassword(db);
   const actions = [];
   control.before = ({ path, method, req }) => {
@@ -1330,9 +1356,10 @@ async function recoveryBackups({ db, page, worker }, withImage = false) {
   return { backups, prompt, preview, bucket, prefix, create, download, select, activate, verify, remaining, title, codes, hashes, password };
 }
 
-screens("one recovery code covers ZIP upload, preview and confirmed restore with a live remaining count", async fixture => {
-  const { page, control, shot } = fixture;
-  const { backups, prompt, preview, create, download, select, activate, verify, title, hashes, remaining } = await recoveryBackups(fixture, true);
+coreScreens("one recovery code covers ZIP upload, preview and confirmed restore with a live remaining count", async fixture => {
+  const { page, control, shot, requests } = fixture;
+  const { backups, prompt, preview, bucket, prefix, create, download, select, activate, verify, title, hashes, remaining } =
+    await recoveryBackups(fixture, true);
   await create();
   const buffer = await download();
   await activate();
@@ -1344,11 +1371,19 @@ screens("one recovery code covers ZIP upload, preview and confirmed restore with
   };
   const damaged = Buffer.from(buffer);
   const image = (await inspectBackupZip(new Blob([buffer]))).find(entry => entry.name.startsWith("assets/"));
+  // Without a missing image this round trip reuses the export's own local
+  // blob and never exercises a browser's binary upload. Keep the ZIP intact.
+  const hash = image.name.slice("assets/".length);
+  const key = prefix + "blobs/" + hash;
+  assert.equal((await bucket.head(key)).size, image.size);
+  await bucket.delete(key);
+  const imagePuts = () => requests.filter(r => r.method === "PUT" && r.path === "/api/backup/archive").length;
   damaged[image.dataOffset + image.size - 1] ^= 1;
   await select(damaged);
   await backups.getByText(/备份文件校验失败/).first().waitFor();
   assert.equal(await prompt.count(), 0);
   assert.deepEqual(actions, []);
+  assert.equal(imagePuts(), 0);
   assert.deepEqual(await remaining(), hashes);
   await select(buffer);
   await prompt.getByText("剩余 10 枚。", { exact: true }).waitFor();
@@ -1357,6 +1392,9 @@ screens("one recovery code covers ZIP upload, preview and confirmed restore with
   await shot("recovery-code-count");
   await verify(0);
   await backups.getByText(/备份文件已上传并校验/).waitFor();
+  assert.equal(imagePuts(), 1);
+  const uploaded = await bucket.get(key);
+  assert.equal(createHash("sha256").update(Buffer.from(await uploaded.arrayBuffer())).digest("hex"), hash);
   await action(backups, "创建完整备份").click();
   await prompt.getByText("剩余 9 枚。", { exact: true }).waitFor();
   await action(prompt, "取消").click();
@@ -1520,7 +1558,7 @@ screens("another session spending recovery codes refreshes the dialog and its la
   await action(prompt, "取消").click();
 });
 
-screens("on-demand gallery upload persists a prepared cover with its preview", async ({ page, db, worker, writes, requests, shot }) => {
+coreScreens("on-demand gallery upload persists a prepared cover with its preview", async ({ page, db, worker, writes, requests, shot }) => {
   await openLibrary(page);
   await addButton(page).click();
   await page.locator(".media-type-picker button").filter({ hasText: "画廊" }).click();
@@ -1667,7 +1705,7 @@ screens("integration credentials stay in their own form and account requests", a
   assert.equal(writes.length, 0);
 });
 
-screens("calendar and collection dialogs trap Tab, handle Escape and return focus", async ({ page, shot, writes }) => {
+coreScreens("calendar and collection dialogs trap Tab, handle Escape and return focus", async ({ page, shot, writes }) => {
   await openLibrary(page);
   const mobile = page.viewportSize().width <= 680;
   for (const [trigger, selector] of [

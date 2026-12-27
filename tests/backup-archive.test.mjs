@@ -8,7 +8,7 @@ import { backupCrc32, inspectBackupZip, readBackupZipEntry } from "../app/lib/ba
 import { finishArchiveUpload, startArchiveUpload } from "../app/lib/backup/archive-assets.ts";
 import { MAX_ASSETS } from "../app/lib/backup/archive-store.ts";
 import { uploadBackupParts } from "../app/lib/client/backup-upload.ts";
-import { siteBackupFingerprint } from "../app/lib/site-backup-data.ts";
+import { restoredSequences, siteBackupFingerprint } from "../app/lib/site-backup-data.ts";
 import { runBackupRestoreDrill } from "../scripts/backup-restore-drill.mjs";
 
 const { unstable_dev, unstable_splitSqlQuery: splitSqlQuery } = wrangler;
@@ -507,12 +507,14 @@ test("cron exposes an original snapshot-read failure before any record exists an
   assert.deepEqual((await download(backup.id)).manifest.data.tables, (await data()).data.tables);
 });
 
+function numberedImage(index) {
+  const bytes = png(index % 256, Math.floor(index / 256), 160);
+  return [sha256(bytes), [...bytes]];
+}
+
 async function galleryArchiveInput(count, repeatFirst = false) {
   const snapshot = (await data()).data;
-  const blobs = Array.from({ length: count }, (_, index) => {
-    const bytes = png(index % 256, Math.floor(index / 256), 160);
-    return [sha256(bytes), [...bytes]];
-  });
+  const blobs = Array.from({ length: count }, (_, index) => numberedImage(index));
   const assets = (repeatFirst ? [...blobs, blobs[0]] : blobs).map(([hash, bytes], index) => ({
     kind: "media", urls: [`/api/media-assets?v=${1700100000000 + index}`],
     sha256: hash, size: bytes.length, contentType: "image/png", crc32: backupCrc32(Uint8Array.from(bytes)),
@@ -622,6 +624,77 @@ async function importGalleryParts(files, expectedPuts, uniqueCount) {
   assert.equal(completed.previewGrant.id, completed.id);
   return completed;
 }
+
+// Match the six table sizes from the December drill, using only rows generated
+// by this local fixture. Two independent gallery URLs share one image file.
+async function fullScaleArchiveInput(seed) {
+  const input = await galleryArchiveInput(1068, true);
+  const { tables } = input.data;
+  const addImage = (kind, path, purpose) => {
+    const [hash, bytes] = numberedImage(input.blobs.length);
+    const url = path + (1700200000000 + input.blobs.length);
+    input.blobs.push([hash, bytes]);
+    input.assets.push({
+      kind, ...(purpose ? { purpose } : {}), urls: [url], sha256: hash, size: bytes.length,
+      contentType: "image/png", crc32: backupCrc32(Uint8Array.from(bytes)),
+    });
+    return url;
+  };
+  const subjects = 1301 - tables.user_subjects.length;
+  for (let i = 0; i < subjects; i++) {
+    tables.user_subjects.push({
+      ...seed.user_subjects[0], id: 100 + i, title: "测试作品 " + i, subject_id: 5000 + i,
+      metadata: "{}", image: i < 160 ? addImage("media", "/api/media-assets?v=") : null,
+    });
+  }
+  tables.media_storage_links = Array.from({ length: 582 }, (_, i) => ({
+    ...seed.media_storage_links[0], id: i + 1, media_id: tables.user_subjects[i].id, path: "/samples/" + i,
+  }));
+  tables.user_devices = Array.from({ length: 32 }, (_, i) => ({
+    ...seed.user_devices[0], id: i + 1, name: "测试藏品 " + i,
+    cover_image: i < 25 ? addImage("device", "/api/device-assets?purpose=cover&v=", "cover") : null,
+    receipt_image: i < 24 ? addImage("device", "/api/device-assets?purpose=receipt&v=", "receipt") : null,
+  }));
+  const background = addImage("background", "/api/background?v=");
+  tables.user_state = [{ ...seed.user_state[0], avatar_image: "", background_version: Number(background.split("=")[1]) }];
+  tables.anime_airing_schedule = Array.from({ length: 491 }, (_, i) => ({
+    id: i + 1, subject_id: 5000 + i, title: "测试作品 " + i, jp_title: "", weekday: 2, air_time: "22:00",
+    timezone: "Asia/Tokyo", next_episode: null, next_air_at: null, season: "autumn", year: 2026, source: "custom",
+    metadata: "{}", last_checked: 1700000000000, created_at: 1700000000000, updated_at: 1700000000000,
+  }));
+  input.data.counts = { subjects: 1301, images: 1069, storageLinks: 582, devices: 32, settings: 1, schedules: 491 };
+  input.data.sequences = restoredSequences(input.data);
+  return input;
+}
+
+test("four-part ZIP restores all 3476 rows and 1279 image references into a blank isolated Worker", async () => {
+  const before = await data();
+  const input = await fullScaleArchiveInput(before.data.tables);
+  assert.equal(Object.values(input.data.tables).reduce((sum, rows) => sum + rows.length, 0), 3476);
+  assert.equal(input.assets.length, 1279);
+  assert.equal(new Set(input.assets.map(asset => asset.sha256)).size, 1278);
+  const files = [];
+  for (const part of [4, 2, 3, 1]) {
+    const response = await galleryZipPart(input, part);
+    assert.equal(response.headers.get("x-test-download-parts"), "4");
+    const imageCount = part === 4 ? 78 : 400;
+    assert.equal(Number(response.headers.get("x-test-asset-reads")), imageCount);
+    assert.equal(Number(response.headers.get("x-test-total-reads")), imageCount + 1);
+    files.push(await response.blob());
+  }
+  // The importer checks identical manifests across parts. Independently compare
+  // the exported manifest to the source before relying on restore readback.
+  const entry = (await inspectBackupZip(files[0])).find(item => item.name === "backup.json");
+  const manifest = JSON.parse(await (await readBackupZipEntry(files[0], entry)).text());
+  assert.equal(await siteBackupFingerprint(manifest.data), await siteBackupFingerprint(input.data));
+  assert.deepEqual(manifest.assets, input.assets);
+  await assert.rejects(runBackupRestoreDrill(files.slice(1)), /缺少数据清单或图片文件/);
+  await assert.rejects(runBackupRestoreDrill([...files, files[0]]), /重复图片文件/);
+  const result = await runBackupRestoreDrill(files);
+  assert.deepEqual(result.counts, input.data.counts);
+  assert.equal(result.verifiedImageReferences, 1279);
+  assert.equal((await data()).fingerprint, before.fingerprint);
+});
 
 test("offline import reuses 1278 existing blobs across four ZIP parts without any image PUT", async () => {
   const before = await data();
