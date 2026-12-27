@@ -50,9 +50,9 @@ jobs:
         run: python3 -B tests/openlist_backup_test.py
       - name: Build and run all tests
         run: npm test
-      - name: Install locked Chromium and browser dependencies
-        run: npx playwright install --with-deps --only-shell chromium
-      - name: Run desktop and mobile browser regressions on the tested build
+      - name: Install locked Chromium headless shell, WebKit and browser dependencies
+        run: npx playwright install --with-deps --only-shell chromium webkit
+      - name: Run Chromium and WebKit desktop and mobile regressions on the tested build
         run: npm run test:browser
       - name: Compare master to the last confirmed production deployment
         id: changes

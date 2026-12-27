@@ -1,11 +1,12 @@
 # 月下集代码与 Hermes 接入说明
 
-代码地图于 2026-12-24 更新。本文涵盖月下集网站及其 Hermes 接口、Skill、下载和归档链路。外部主机的独立环境由主机侧维护。后文按日期保留历史联调记录。
+代码地图于 2026-12-27 更新。本文涵盖月下集网站及其 Hermes 接口、Skill、下载和归档链路。外部主机的独立环境由主机侧维护。后文按日期保留历史联调记录。
 
 ## 1. 仓库与上线
 
 - 应用位于 [KONEWS/yuxiaji](https://github.com/KONEWS/yuxiaji) 仓库根目录。生产分支是 `master`。检查 `git status` 和差异后再开始编辑，避免覆盖其他会话的修改。
 - 生产部署按 [GitHub 与 Cloudflare](GITHUB_CLOUDFLARE.md) 执行。用同一轮 Actions 的测试、发布记录和在线回读核对生产版本。`dist/`、`node_modules/`、`.wrangler/`、`.sites-runtime/` 均为本地运行或构建目录。
+- [维护清单](BACKLOG.md)记录恢复与安全维护的完成情况、测试边界，以及下一次需要评估的事项。
 - 现行外部环境名为 Hermes。接口返回的 `source` 和 `managedBy` 保留 `"openclaw"`，旧字段名和脚本路径保持兼容。调用者身份由服务端认证决定。
 
 ## 2. 应用架构
@@ -68,7 +69,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 ## 4. 数据模型
 
-数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0034`。
+数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0035`。
 
 | 表 | 用途 |
 | --- | --- |
@@ -196,21 +197,23 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 在应用根目录使用 `.nvmrc` 指定的 Node 22.24.0（随附 npm 10.9.9）。`audit:deps` 检查 npm 依赖，与需要远端数据库权限的 `audit:production-data` 相互独立。
 
+下面的 PowerShell 命令只做本地检查。`npm run dev` 单独启动开发服务。Linux 使用 `python3`，安装浏览器时可加 `--with-deps`。
+
 ```powershell
 npm run audit:deps
 npm ci
-npm run dev
-npx tsc --noEmit
-npm run lint
-npm run test:storage
+npm run check
 python -B tests/openlist_backup_test.py
 npm test
+npx playwright install --only-shell chromium webkit
 npm run test:browser
 ```
 
-`npm test` 自带构建，依次运行 `package.json` 列出的所有测试。默认构建超时 180 秒，产物位于 `dist/client` 与 `dist/server`，成功后生成 `dist/verified-release.json`。
+`npm test` 先构建，再运行 `package.json` 的 `test` 脚本列出的常规测试，包括[四分包隔离恢复](BACKUPS.md#隔离恢复演练)。构建阶段默认超时 180 秒，产物位于 `dist/client` 和 `dist/server`。测试通过且输入与产物摘要一致时，才会生成 `dist/verified-release.json`。OpenList Python 测试及浏览器回归单独运行。
 
-`npm run test:browser` 已进入 PR 与 master 验证，使用锁定的 Playwright 和 Chromium。本地执行 `npx playwright install --only-shell chromium` 安装对应浏览器。可用 `REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 选择已安装的 Edge 或 Chrome。测试使用独立会话和模拟 D1、R2。浏览器回归通过 Chromium 的 `:autofill` 伪类复现搜索框的自动填充底色，不保存登录凭据。另检查缓存预取说明与统计卡片间距、首页统计卡片内边距、选中合集后的画廊分页间距与翻页操作，以及 320 至 1440 像素下的收藏筛选按钮。首页概览使用 `.collection-summary`，选中合集的统计使用 `.collection-stats`，保持两者布局独立。
+`npm run test:browser` 在同一份构建上运行 Chromium 全套与 WebKit 核心回归。`npm run test:webkit` 只运行后者。两种引擎共用 1440 和 390 像素宽度下的核心断言，覆盖登录恢复码输入、收藏批量编辑、存储冲突、历史导航、画廊预览与上传、ZIP 下载与隔离恢复、弹窗键盘操作。Chromium 还检查 `:autofill` 和 320 至 1440 像素间的布局。`REVIEW_BROWSER=msedge` 或 `REVIEW_BROWSER=chrome` 只替换 Chromium 通道。
+
+`tests/browser-review.mjs` 为每例创建独立会话、本地 D1、R2 和浏览器上下文。WebKit 使用每例新建的临时配置目录，使 IndexedDB 能读写图片 Blob。`tests/fixtures/browser-files.mjs` 只在回环地址接收该例的图片上传、ZIP 表单下载及归档图片上传，交给同一个本地 Worker。其余外部请求被拦截，无需生产凭据。
 
 `npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 
@@ -218,7 +221,7 @@ npm run test:browser
 
 更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0035 的迁移记录、列定义与索引须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
 
-用户在本轮指定的网站更新顺序（先完成构建/检查）：
+下列命令用于核对已授权发布的底层步骤。实际使用上面的发布入口，保留表名查询后的结构核验和发布后的只读验证。
 
 ```powershell
 npx wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc
@@ -226,7 +229,7 @@ npx wrangler d1 execute yuexiaji-db --remote --command "SELECT name FROM sqlite_
 npx wrangler deploy --config wrangler.jsonc
 ```
 
-表名检查用于核对数据库对象，涉及 schema 修改时还需核对具体列，并通过生产 Agent API 回读验证。
+表名查询无法验证字段和约束。涉及 schema 变化时，需核对列定义、索引和触发器，并按本次变更回读对应的只读 API。已走 Actions 时不要再手动执行发布。
 
 ## 10. 2026-10-02 连接故障排查、修复与上线
 
@@ -254,7 +257,7 @@ npx wrangler deploy --config wrangler.jsonc
 - 用户要求将完整项目推送至 GitHub，方便后续 ChatGPT 修改后直接部署 Cloudflare。沿用现有仓库 `https://github.com/KONEWS/yuxiaji` 与生产分支 `master`，不另建仓库。
 - 核对开始时，GitHub 与本地 HEAD 同为 `fa49930`；第 10 节修复、迁移、测试及协作资料尚未提交。本次将这些现有改动连同部署配置一并纳入 Git。
 - 已通过 Cloudflare API 只读确认账户 `aefc1cf6e93860c276bae6bbc27888b6` 包含指定 D1 数据库与 `tsuki-anime-rebuild` Worker，线上 D1/R2/Images 绑定与根配置一致。根 `wrangler.jsonc` 固定该账户；GitHub Actions 配置同名账户 Variable。
-- 新增 `.github/workflows/cloudflare.yml`：所有推送/PR 执行类型、lint、构建及 32 项测试；`master` 通过后按指定三步部署同次运行已验证的产物。独立部署 Token 存于 GitHub Secret，详情见 [GITHUB_CLOUDFLARE.md](GITHUB_CLOUDFLARE.md)。
+- 这一阶段首次接入 `.github/workflows/cloudflare.yml`，当时有 32 项常规测试。当前触发条件为 Pull Request、`master` 推送和手动运行，检查与部署规则见[部署说明](GITHUB_CLOUDFLARE.md#日常修改与自动部署)。
 - 新增 `npm run check`、远端迁移/表名检查脚本、`deploy:built` 与 `deploy`。后续部署统一使用这些入口，避免遗漏迁移。GitHub 自动部署时不再另外重复本地生产发布。
 - `.gitignore` 扩展忽略所有 `.dev.vars*`，仅允许无密钥的 `.dev.vars.example`；编译后 Worker 测试使用独立空环境文件和非持久本地运行时。
 - 本地 `npm run check`、`npm test`（32/32）及 Wrangler 部署 dry run 已通过。源码与现有四个历史提交检查未发现实际凭据、私人数据备份或运行产物；生产数据库、R2 图片与密钥继续留在 Cloudflare。
@@ -318,7 +321,7 @@ npx wrangler deploy --config wrangler.jsonc
 
 ### 百度网盘备份接入 OpenList
 
-`worker/index.ts` 单独转发 `/api/backup/openlist` 至专用 Token 鉴权。OpenList 同机上的 `scripts/openlist-backup.py` 分段拉取完整定时 ZIP 并上传到网盘，再回传完成状态。账户安全页仍走管理员 Session 和 CSRF，配置与验收见 `docs/BACKUPS.md`。
+`worker/index.ts` 将 `/api/backup/openlist` 交给专用 Token 鉴权。OpenList 同机的 `scripts/openlist-backup.py` 分段拉取定时快照并上传到网盘，再回传完成状态。「设置 → 数据备份 → 网盘连接」使用管理员 Session 和 CSRF。配置、错峰重试和下载后恢复验收见[备份与恢复](BACKUPS.md)。
 
 ## 2026-12-12 收藏列表与本地回归测试
 
