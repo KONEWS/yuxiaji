@@ -11,11 +11,42 @@ function hasCatalogSource({ subjectId, metadata }: Anime) {
     metadata?.identifiers?.isbn10?.trim() || metadata?.identifiers?.isbn13?.trim());
 }
 
+function audioHash(value?: string) {
+  return typeof value === "string" && /^[a-f\d]{64}$/i.test(value) ? value.toLowerCase() : undefined;
+}
+
+function hasLocalAudioSource(item: Anime) {
+  return item.mediaType === "music" && item.source === "local" && audioHash(item.metadata?.identifiers?.audioFileSha256) &&
+    item.storageLinks?.some(link => link.provider === "local" && link.state === "verified" && link.path?.trim());
+}
+
+function positiveInteger(value?: string) {
+  return typeof value === "string" && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
+function musicLabel(value = "") {
+  return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// A release can share a page and cover across tracks. Only compare actual audio.
+function musicKeys(item: Anime) {
+  const { audioFileSha256, audioPcmSha256, audioSampleRate, audioChannels } = item.metadata?.identifiers ?? {};
+  const file = audioHash(audioFileSha256);
+  const pcm = audioHash(audioPcmSha256);
+  const keys = file ? ["file:" + file] : [];
+  // Raw s32le PCM omits rate and channel count. Keep the full edition labels
+  // when comparing different encodings, including TV edits and reissues.
+  if (pcm && positiveInteger(audioSampleRate) && positiveInteger(audioChannels)) {
+    keys.push("pcm:" + JSON.stringify([pcm, audioSampleRate, audioChannels, musicLabel(item.title), musicLabel(item.musicAlbum)]));
+  }
+  return keys;
+}
+
 export function archiveReview(items: Anime[], now: number) {
   const bySource = new Map<string, Set<number>>();
   const groups = new Map<number, Set<number>>();
   for (const item of items) {
-    const keys = [
+    const keys = item.mediaType === "music" ? musicKeys(item) : [
       item.pixivPid?.trim() && "pid:" + item.pixivPid.trim(),
       ...[item.sourceUrl, item.twitterSource, ...(item.images ?? []).map(image => image.sourceUrl)].flatMap(value => value?.split(/\r?\n/).map(url => url.trim()).filter(Boolean).map(url => "url:" + url) ?? []),
       ...(item.images ?? []).map(image => image.imageHash && "hash:" + image.imageHash.toLowerCase()),
@@ -43,7 +74,7 @@ export function archiveReview(items: Anime[], now: number) {
     if (links.some(link => link.state === "uncertain" || link.state === "failed")) flags.push("存疑或失败");
     if (latest && now - latest > 90 * 86400000) flags.push("验证超过 90 天");
     if (count !== null && links.some(link => link.objectCount != null && link.objectCount !== count)) flags.push("图数不符");
-    if (!item.sourceUrl?.trim() && !item.twitterSource?.trim() && !item.pixivPid?.trim() && !hasCatalogSource(item) &&
+    if (!item.sourceUrl?.trim() && !item.twitterSource?.trim() && !item.pixivPid?.trim() && !hasCatalogSource(item) && !hasLocalAudioSource(item) &&
         !item.images?.some(image => image.sourceUrl?.trim())) flags.push("缺来源");
     const related = [...(groups.get(item.id) ?? [])];
     if (related.length) flags.push("疑似重复");

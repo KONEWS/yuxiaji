@@ -53,6 +53,8 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 首页编号由 `app/lib/collection-number.ts` 统一格式化和解析。九类媒体的 `#123` 对应 `user_subjects.id`，藏品的 `#D123` 对应 `user_devices.id`。音乐使用固定编号，画廊按作品编号，图片组内位置单独显示。日历新追更的本地临时 ID 为负数，服务端确认后才显示编号。无需迁移、补写记录或修改缓存结构。
 
+归档核对使用 `app/lib/archive-review.ts`。音乐独立于其他媒体的来源、PID 和图片匹配。导入时在 `metadata.identifiers` 中写入字符串字段 `audioFileSha256`（文件原始字节）、`audioPcmSha256`（按原采样率和声道解码为交错的有符号 32 位小端 PCM）、`audioSampleRate`（Hz）和 `audioChannels`。完整文件散列相同即可提示。按 PCM 比对还要求采样率、声道数、完整曲名与专辑相同，保留版本后缀。仅使用 64 位十六进制 SHA-256，归档清单摘要不能替代音频摘要。来源为 `local`、具备文件 SHA-256 和已验证本地路径的音乐无需另填外链。导出核对结果时不含指纹和文件路径。
+
 完整编号在已加载的相应库中精确查找，临时越过分类、状态、合集、标签、评分等筛选。纯数字在当前库优先匹配完整 ID，保留原有范围内的标题、标签、Pixiv PID 等文字匹配，去重后再分页。清除搜索恢复原先的库与筛选。添加弹窗的外部目录搜索独立处理。
 
 画廊与视频共用 `SubtypeModal`。`app/lib/constants.ts` 统一校验子分类 ID 和名称，分别保留两种保存规则。画廊在内置分类上覆盖名称，视频使用已保存的顺序和删除结果，空配置恢复默认值。
