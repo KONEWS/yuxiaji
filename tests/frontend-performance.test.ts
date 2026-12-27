@@ -8,7 +8,7 @@ import { collectionNumber, collectionQuery, collectionResults } from "../app/lib
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
 import { checkGalleryEdit } from "../app/lib/gallery-edit.ts";
 import { GalleryPreviewPool } from "../app/lib/gallery-preview-pool.ts";
-import { prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
+import { canPrefetchGallery, prefetchGallery, prepareWall, previewUrl, wallSnapshot } from "../app/lib/gallery-previews.ts";
 import { LibraryCache, clearLibrarySnapshots, measureLibraryCache } from "../app/lib/library-cache.ts";
 import { normalizeMediaImages, type Anime } from "../app/lib/tracker-types.ts";
 import { compareMedia, countTags, libraryControls, mediaInScope, mediaSearchGroups, mediaSearchIndex } from "../app/lib/library-filters.ts";
@@ -483,7 +483,7 @@ test("gallery probes legacy dimensions, defers second-page decoding and pauses o
   const starts = galleryPageStarts(wall);
   const requests: string[] = [];
   const decoded: string[] = [];
-  const connection = { saveData: false, effectiveType: "4g" };
+  const connection = { saveData: false, effectiveType: "4g", type: "wifi" };
   const visibility = { hidden: true };
   const controller = new AbortController();
   class FakeImage {
@@ -505,16 +505,23 @@ test("gallery probes legacy dimensions, defers second-page decoding and pauses o
   try {
     for (const [key, value] of Object.entries(mocks)) Object.defineProperty(globalThis, key, { configurable: true, value });
     const run = () => prefetchGallery(wall, starts, 0, controller.signal);
+    assert.equal(canPrefetchGallery("display"), false);
     await run();
     visibility.hidden = false;
     connection.saveData = true;
+    assert.equal(canPrefetchGallery("display"), false);
     await run();
     assert.equal(requests.length, 0);
     connection.saveData = false;
     connection.effectiveType = "3g";
+    assert.equal(canPrefetchGallery("display"), false);
     await run();
     assert.equal(requests.length, 120);
     connection.effectiveType = "4g";
+    connection.type = "cellular";
+    assert.equal(canPrefetchGallery("display"), false);
+    connection.type = "wifi";
+    assert.equal(canPrefetchGallery("display"), true);
     await run();
     assert.equal(requests.length, 120);
     prefetchAll = true;

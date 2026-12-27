@@ -111,25 +111,27 @@ function readImage(db: IDBDatabase, key: ImageStore, src: string) {
   return Promise.all([batch.stats, read<Entry>(batch.store, src)]);
 }
 
-async function loadBlob(key: ImageStore, src: string, scope: string, background: boolean) {
+async function loadBlob(key: ImageStore, src: string, scope: string, background: boolean, signal?: AbortSignal) {
   const db = await openDatabase();
   const [stats = empty, cached] = await readImage(db, key, src);
-  if (scope !== galleryScope() || (background && paused)) return;
+  if (signal?.aborted || scope !== galleryScope() || (background && paused)) return;
   if (stats.scope === scope && cached?.blob instanceof Blob) return cached.blob;
+  const timeout = AbortSignal.timeout(12000);
   const response = await fetch(src, {
     cache: "no-store", mode: "same-origin", redirect: "error", referrerPolicy: "no-referrer",
-    priority: background ? "low" : "auto", signal: AbortSignal.timeout(12000),
+    priority: background ? "low" : key === "displays" ? "high" : "auto",
+    signal: signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) return;
   const blob = await response.blob();
-  if (scope !== galleryScope()) return;
+  if (signal?.aborted || scope !== galleryScope()) return;
   if (reusableImage(response, blob)) await storeBlob(key, src, blob, scope, stats.epoch).catch(() => {});
   return blob;
 }
 
 // The decoder and mounted wall share one object URL. Revoke it as soon as
 // the final consumer leaves, including when an in-flight viewer is closed.
-type Resource = { users: number; url: Promise<string> };
+type Resource = { users: number; url: Promise<string>; controller?: AbortController };
 const resources = new Map<string, Resource>();
 let paused = false;
 if (typeof window !== "undefined") window.addEventListener(galleryCleared, event => {
@@ -142,16 +144,19 @@ if (typeof window !== "undefined") window.addEventListener(galleryCleared, event
 
 export function previewPrefetchPaused() { return paused; }
 
-export function acquireGalleryImage(src: string, background = false) {
+export function acquireGalleryImage(src: string, mode: "visible" | "background" | "existing" = "visible") {
   const key = galleryStore(src);
   const scope = galleryScope();
   if (!key || !scope) return;
   const id = key + ":" + scope + ":" + src;
   let resource = resources.get(id);
   if (!resource) {
-    const url = loadBlob(key, src, scope, background)
+    // A temporary viewer placeholder must not start another download.
+    if (mode === "existing") return;
+    const controller = key === "displays" ? new AbortController() : undefined;
+    const url = loadBlob(key, src, scope, mode === "background", controller?.signal)
       .then(blob => blob ? URL.createObjectURL(blob) : src).catch(() => src);
-    resource = { users: 0, url };
+    resource = { users: 0, url, controller };
     resources.set(id, resource);
   }
   resource.users++;
@@ -162,8 +167,14 @@ export function acquireGalleryImage(src: string, background = false) {
       if (released) return;
       released = true;
       if (--resource.users) return;
-      if (resources.get(id) === resource) resources.delete(id);
-      void resource.url.then(url => { if (url !== src) URL.revokeObjectURL(url); });
+      // React cleans up the prefetch effect before mounting the selected
+      // image. Let it take over the same download in this commit.
+      queueMicrotask(() => {
+        if (resource.users || resource.controller?.signal.aborted) return;
+        if (resources.get(id) === resource) resources.delete(id);
+        resource.controller?.abort();
+        void resource.url.then(url => { if (url !== src) URL.revokeObjectURL(url); });
+      });
     },
   };
 }

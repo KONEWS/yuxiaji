@@ -28,10 +28,11 @@ function observeThumbnail(element: HTMLImageElement, load: () => void) {
 type Props = Omit<ComponentPropsWithoutRef<"img">, "src"> & {
   src: string;
   fallback?: string;
+  reuseOnly?: boolean;
   imageRef?: RefObject<HTMLImageElement | null>;
 };
 
-export function GalleryImage({ src, alt, imageRef, fallback, loading, onError, ...props }: Props) {
+export function GalleryImage({ src, alt, imageRef, fallback, loading, onError, reuseOnly, ...props }: Props) {
   const localRef = useRef<HTMLImageElement>(null);
   const ref = imageRef ?? localRef;
   const [failed, setFailed] = useState("");
@@ -44,9 +45,14 @@ export function GalleryImage({ src, alt, imageRef, fallback, loading, onError, .
     let resource: ReturnType<typeof acquireGalleryImage>;
     function load(image: HTMLImageElement) {
       if (!active) return;
-      resource = acquireGalleryImage(url);
-      if (!resource) image.src = url;
-      else void resource.url.then(value => { if (active) image.src = value; });
+      resource = acquireGalleryImage(url, reuseOnly ? "existing" : "visible");
+      if (!resource) {
+        if (!reuseOnly) image.src = url;
+        return;
+      }
+      void resource.url.then(value => {
+        if (active && (!reuseOnly || value !== url)) image.src = value;
+      });
     }
     let stopObserving: (() => void) | undefined;
     if (loading === "lazy" && typeof IntersectionObserver !== "undefined") {
@@ -57,8 +63,8 @@ export function GalleryImage({ src, alt, imageRef, fallback, loading, onError, .
       stopObserving?.();
       resource?.release();
     };
-  }, [url, ref, managed, loading]);
-  return <img {...props} alt={alt ?? ""} key={url} ref={ref} src={managed ? undefined : url} loading={loading}
+  }, [url, ref, managed, loading, reuseOnly]);
+  return <img {...props} alt={alt ?? ""} key={url} ref={ref} src={managed || reuseOnly ? undefined : url} loading={loading}
     onError={event => {
       if (managed && event.currentTarget.src.startsWith("blob:")) void discardBrokenImage(url);
       if (fallback && fallback !== url) setFailed(src);

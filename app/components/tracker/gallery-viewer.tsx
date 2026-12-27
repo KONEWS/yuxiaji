@@ -1,6 +1,6 @@
 "use client";
 
-import { type ComponentProps, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CollectionNumber } from "./common";
 import { DetailDrawer } from "./lazy-dialogs";
 import { LazyPanel } from "./lazy-panel";
@@ -9,7 +9,7 @@ import { ClientApiError } from "../../lib/client/http";
 import { refreshGalleryGroup, type GalleryPhoto } from "../../lib/gallery-layout";
 import { checkGalleryEdit, type GalleryCheck, type GalleryLoader } from "../../lib/gallery-edit";
 import { GalleryImage } from "./gallery-image";
-import { previewUrl } from "../../lib/gallery-previews";
+import { prefetchGalleryDisplay, previewUrl } from "../../lib/gallery-previews";
 import type { SubtypeLabels } from "../../lib/constants";
 import { StorageSummary, webLink } from "./storage-summary";
 
@@ -82,11 +82,19 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   const viewerGuard = useRef<(() => boolean) | null>(null);
   const [photos, setPhotos] = useState(initialPhotos);
   const [index, setIndex] = useState(initialIndex);
+  const [direction, setDirection] = useState(initialIndex === initialPhotos.length - 1 ? -1 : 1);
   const [zoomed, setZoomed] = useState(false);
   const [failed, setFailed] = useState("");
   const photo = photos[index];
   const { title, src, item, count, position } = photo;
   const broken = failed === src;
+  const loaded = size?.src === src && !broken;
+  const preview = previewUrl(src);
+  const ahead = photos[index + direction]?.src;
+  useEffect(() => {
+    if (loaded && ahead && ahead !== src && !editing) return prefetchGalleryDisplay(ahead);
+  }, [loaded, ahead, src, editing]);
+
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -121,7 +129,11 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
       if (!next) return close();
       setPhotos(next.photos);
       setIndex(next.index);
-      if (next.photos[next.index].src !== src) setZoomed(false);
+      if (next.photos[next.index].src !== src) {
+        setZoomed(false);
+        setSize(null);
+        setFailed("");
+      }
     }
     requestAnimationFrame(() => dialog.current?.querySelector<HTMLButtonElement>(".photo-heading button")?.focus({ preventScroll: true }));
   }
@@ -145,6 +157,9 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
   function show(next: number) {
     if (next < 0 || next >= photos.length || next === index) return;
     setZoomed(false);
+    setDirection(next > index ? 1 : -1);
+    if (photos[next].src !== src) setSize(null);
+    setFailed("");
     setIndex(next);
     stage.current?.scrollTo(0, 0);
   }
@@ -223,8 +238,11 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
           onLostPointerCapture={() => { drag.current = null; }}
           onClick={(event) => { if (!dragged.current || event.detail === 0) setZoomed(!zoomed); }}>
           <GalleryImage imageRef={image} key={src} src={src} alt={title} draggable={false} referrerPolicy="no-referrer"
+            fetchPriority="high" aria-busy={!loaded}
             onLoad={({ currentTarget }) => setSize({ src, value: `${currentTarget.naturalWidth} × ${currentTarget.naturalHeight}` })}
             onError={() => setFailed(src)} />
+          {!loaded && preview !== src && <GalleryImage className="viewer-preview" key={preview} src={preview} reuseOnly
+            alt="" draggable={false} referrerPolicy="no-referrer" />}
         </button>}
     </div>
     <nav inert={!!editing} className="viewer-tools" aria-label="图片导航">
@@ -242,7 +260,7 @@ export function GalleryViewer({ photos: initialPhotos, initialIndex, initialDeta
     {details && <div className="photo-stack">
       <div className="photo-info" inert={!!editing}>
         <PhotoDetails key={item.id} photo={photo} labels={labels} edit={edit} pending={editor.pending(item.id)}
-          resolution={!broken && size?.src === src ? size.value : ""} />
+          resolution={loaded ? size.value : ""} />
       </div>
       {editing && <div className="photo-editor">
         <LazyPanel close={cancel} fallback={<div className="photo-heading"><button type="button" onClick={cancel}>取消编辑</button></div>}>
