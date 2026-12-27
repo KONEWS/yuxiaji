@@ -922,6 +922,47 @@ test("scheduled cleanup failure is observable without suppressing a successful b
   assert.ok((await bucket.list()).objects.some(item => item.key.includes("daily-")));
 });
 
+function ageBrowserSession(db) {
+  return db.prepare("UPDATE admin_sessions SET last_used_at=?").bind(Date.now() - 120_000).run();
+}
+
+test("session refresh preserves the current device and account at the compiled Worker boundary", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const { db } = fixture;
+  // The account and session have distinct ids and creation dates.
+  await db.prepare("UPDATE admin_sessions SET id=17").run();
+  const before = await api("/api/auth/security");
+  assert.equal(before.status, 200);
+  await ageBrowserSession(db);
+  assert.equal((await api("/api/backup/archives")).status, 200);
+  await ageBrowserSession(db);
+  const refreshed = await api("/api/auth/security");
+  assert.equal(refreshed.status, 200);
+  assert.deepEqual(refreshed.body.account, before.body.account);
+  assert.equal(refreshed.body.sessions.find(s => s.current)?.id, 17);
+  assert.equal(refreshed.body.sessions[0].expiresAt, before.body.sessions[0].expiresAt);
+});
+
+test("session refresh honors an account restriction or revocation during the activity write", async t => {
+  const fixture = await isolatedWorker(t);
+  const api = await browserApi(fixture);
+  const { db } = fixture;
+  const path = "/api/backup/archives";
+  await ageBrowserSession(db);
+  await db.prepare(`CREATE TRIGGER require_change AFTER UPDATE OF last_used_at ON admin_sessions
+    BEGIN UPDATE admin_account SET must_change_password=1; END`).run();
+  const blocked = await api(path);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.code, "PASSWORD_CHANGE_REQUIRED");
+  await db.prepare("DROP TRIGGER require_change").run();
+  await db.prepare("UPDATE admin_account SET must_change_password=0").run();
+  await ageBrowserSession(db);
+  await db.prepare(`CREATE TRIGGER revoke_session AFTER UPDATE OF last_used_at ON admin_sessions
+    BEGIN DELETE FROM admin_sessions WHERE id=NEW.id; END`).run();
+  assert.equal((await api(path)).status, 401);
+});
+
 test("session listing omits idle, expired and pending sessions and reports the effective deadline", async t => {
   const fixture = await isolatedWorker(t);
   const api = await browserApi(fixture);

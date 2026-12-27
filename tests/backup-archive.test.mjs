@@ -1037,7 +1037,16 @@ test("invalid restore inputs preserve the code and a full multi-batch preview an
   await remaining(9);
 });
 
-test("an offline ZIP can be uploaded, previewed and restored with one code and separate scoped grants", async t => {
+// Exercise the activity write on the next request without sleeping or expiring the grant.
+async function ageSession() {
+  const [update] = await sql([{
+    sql: "UPDATE admin_sessions SET last_used_at=? WHERE session_token_hash=?",
+    params: [Date.now() - 120_000, sha256(cookie.split("=")[1])],
+  }]);
+  assert.equal(update.meta.changes, 1);
+}
+
+test("an offline ZIP keeps its upload and preview grants across session refreshes with one code", async t => {
   const original = await createComplete();
   const { manifest, parts } = await download(original.id);
   await request("/__test/objects?prefix=" + encodeURIComponent(backupPrefix + "blobs/"), { method: "DELETE" });
@@ -1052,6 +1061,7 @@ test("an offline ZIP can be uploaded, previewed and restored with one code and s
   await remaining(9);
   assert.equal((await api(path, { action: "upload-finish", id, grant })).status, 400);
   for (const hash of missingAssets) {
+    await ageSession();
     const image = await request(path + "?id=" + id + "&sha256=" + hash, {
       method: "PUT", headers: { "content-type": "application/octet-stream", "x-backup-grant": grant },
       body: await parts.get("assets/" + hash).arrayBuffer(),
@@ -1059,6 +1069,7 @@ test("an offline ZIP can be uploaded, previewed and restored with one code and s
     assert.equal(image.status, 200);
     grant = (await image.json()).grant;
   }
+  await ageSession();
   const finished = await api(path, { action: "upload-finish", id, grant });
   assert.equal(finished.status, 200);
   const { previewGrant } = finished.body;
@@ -1068,8 +1079,27 @@ test("an offline ZIP can be uploaded, previewed and restored with one code and s
   assert.equal((await api(path, { action: "preview", id: original.id, grant: previewGrant.grant })).status, 401);
   const direct = { action: "restore", id, confirmed: true, expectedFingerprint: (await data()).fingerprint };
   assert.equal((await api(path, { ...direct, grant: previewGrant.grant })).status, 401);
+  await ageSession();
   await restore(id, { grant: previewGrant.grant });
   await remaining(9);
+});
+
+test("a restore grant survives session refresh between image batches without reauthentication", async () => {
+  const { id, counts } = await createComplete();
+  const path = "/api/backup/archive";
+  const { grant, expectedFingerprint } = (await api(path, { action: "preview", id, currentPassword })).body;
+  const restore = { action: "restore", id, expectedFingerprint, confirmed: true };
+  const start = await api(path, { ...restore, grant });
+  assert.equal(start.status, 202);
+  const { preRestoreBackupId } = start.body;
+  await complete(preRestoreBackupId, start.body.grant, { restoreId: id, expectedFingerprint });
+  const first = await api(path, { ...restore, preRestoreBackupId, grant: start.body.grant });
+  assert.equal(first.status, 202);
+  assert.equal(first.body.needsMore, true);
+  await ageSession();
+  const last = await api(path, { ...restore, preRestoreBackupId, grant: first.body.grant });
+  assert.equal(last.status, 200);
+  assert.deepEqual(last.body.restored, counts);
 });
 
 test("one preview creates just one safety snapshot even if its first response is lost", async t => {

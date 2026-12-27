@@ -305,26 +305,30 @@ export async function getAdminSession(request: Request) {
   const raw = cookieValue(request, SESSION_COOKIE);
   if (!raw) return null;
   const db = getDb();
-  const lookup = db.select({ session: adminSessions, account: adminAccount })
-    .from(adminSessions).innerJoin(adminAccount, eq(adminAccount.id, 1))
-    .where(and(eq(adminSessions.sessionTokenHash, await sha256(raw)), eq(adminSessions.pending, false))).limit(1);
-  const [current] = await lookup;
+  const activeToken = and(eq(adminSessions.sessionTokenHash, await sha256(raw)), eq(adminSessions.pending, false));
+  const admin = eq(adminAccount.id, 1);
+  const [current] = await db.select({ session: adminSessions, account: adminAccount })
+    .from(adminSessions).innerJoin(adminAccount, admin).where(activeToken).limit(1);
   if (!current) return null;
   const { session } = current;
   const now = new Date();
   if (sessionDeadline(session) <= now.getTime()) return removeExpiredSession(session);
   if (now.getTime() - session.lastUsedAt.getTime() < 60_000) return current;
 
-  // Concurrent requests may have already touched this session. Recheck the
-  // account and session in the same batch as the conditional activity write.
-  const [, [fresh]] = await db.batch([
+  // D1 batch rows are keyed by column name. A join would collapse the two
+  // id and created_at columns and shift Drizzle's positional result mapping.
+  // Read both rows separately in the same batch as the conditional touch.
+  const sameSession = and(eq(adminSessions.id, session.id), activeToken);
+  const [, [fresh], [account]] = await db.batch([
     db.update(adminSessions).set({ lastUsedAt: now }).where(and(
-      eq(adminSessions.id, session.id), eq(adminSessions.lastUsedAt, session.lastUsedAt), eq(adminSessions.pending, false),
+      sameSession, eq(adminSessions.lastUsedAt, session.lastUsedAt),
     )),
-    lookup,
+    db.select().from(adminSessions).where(sameSession).limit(1),
+    db.select().from(adminAccount).where(admin).limit(1),
   ]);
-  if (!fresh) return null;
-  return sessionDeadline(fresh.session) <= Date.now() ? removeExpiredSession(fresh.session) : fresh;
+  if (!fresh || !account) return null;
+  if (sessionDeadline(fresh) <= Date.now()) return removeExpiredSession(fresh);
+  return { session: fresh, account };
 }
 
 export async function getPendingChallenge(request: Request) {
