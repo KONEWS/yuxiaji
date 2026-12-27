@@ -1,6 +1,6 @@
 # 月下集维护清单
 
-2026-12-27 以 [P1 合并版本](https://github.com/KONEWS/yuxiaji/commit/954c82d56ac972a2c8acc0209f6219b679fb11fe) 为基线。P0、P1 已上线。P2 本轮只做本地验证。
+截至 2026-12-27，P0、P1、P2 均已上线。P2 通过 [#144](https://github.com/KONEWS/yuxiaji/pull/144) 合并到 `master`（[`78646b2`](https://github.com/KONEWS/yuxiaji/commit/78646b287c3d3aa57c9d03c59f8da7321e752ee3)）。[发布流程](https://github.com/KONEWS/yuxiaji/actions/runs/52117152921)中的 609 项测试全部通过，自动部署后又通过了 22 项线上只读检查。
 
 ## 已完成
 
@@ -16,7 +16,6 @@
 
 | 事项 | 何时做、如何验收 |
 | --- | --- |
-| 旧工作区整理 | 主目录仍有其他会话的主题、备份和测试改动。等相关会话收尾后，按文件对照最新 `master`，先保留独有改动，再逐组核对已入库内容。不要批量重置、清理附件或覆盖旧备份。 |
 | 后续网盘副本 | 更改备份格式、传输脚本、会话或恢复逻辑后，选一份新副本重新下载，核对完整 SHA-256、业务数据及所有图片。保留上一次可恢复副本。 |
 | Safari 私密浏览 | Windows 上 Playwright 的 WebKit 私密上下文拒绝向 IndexedDB 写入 Blob。常规回归使用隔离的临时配置目录。有实机时核对私密浏览下打开画廊、切换大图、关闭后重进。若复现，检查缓存写入失败时能否退回网络图片。 |
 
@@ -32,5 +31,6 @@
 
 ## 销项
 
+- P2 发布后已逐项对照旧工作区与 `78646b2`。OpenList 相关文件沿用主线版本，外观修复、回归测试和说明单独保留在本地分支。
 - 旧依赖 PR [#125](https://github.com/KONEWS/yuxiaji/pull/125) 和 [#126](https://github.com/KONEWS/yuxiaji/pull/126) 均已关闭，不重开。后续更新从当前锁文件出发。
 - [#136](https://github.com/KONEWS/yuxiaji/pull/136) 的工具版本文档同步、三批复审已交付项不再重复实施。尚有条件的工作保留在上表。

@@ -394,6 +394,56 @@ screens("Agent upload usage loads on demand, warns per identity and retries unav
   if (page.viewportSize().width === 320) await page.locator('[data-route="uploads"]:focus').waitFor();
 });
 
+test("appearance highlights align after resizing and the check follows the selected theme", { timeout: 60000 }, async t => {
+  const { page, shot } = await fixture(t, 1440, 4);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => localStorage.setItem("yuexiaji:theme", "ziye"));
+  await openLibrary(page);
+  await action(page, "打开偏好设置").click();
+  await action(page, "书卷宋体").click();
+  await page.getByRole("button", { name: /日文优先/ }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".theme-options").waitFor();
+  await page.setViewportSize({ width: 1440, height: 980 });
+  await page.locator(".landscape-options").waitFor();
+
+  // The desktop entrance scales the entire panel. Check the painted highlights after it settles.
+  const positions = await page.locator(".preferences").evaluate(async panel => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await Promise.allSettled(panel.getAnimations({ subtree: true }).map(animation => animation.finished));
+    return Array.from(panel.querySelectorAll(".font-options, .title-options"), group => {
+      const button = group.querySelector('button[aria-pressed="true"]');
+      const rect = button.getBoundingClientRect();
+      const bounds = group.getBoundingClientRect();
+      const highlight = getComputedStyle(group, "::before");
+      const translation = new DOMMatrixReadOnly(highlight.transform);
+      return {
+        label: button.querySelector("b").textContent,
+        opacity: highlight.opacity,
+        errors: [
+          bounds.left + group.clientLeft + translation.m41 - rect.left,
+          bounds.top + group.clientTop + translation.m42 - rect.top,
+          parseFloat(highlight.width) - rect.width, parseFloat(highlight.height) - rect.height,
+        ],
+      };
+    });
+  });
+  assert.deepEqual(positions.map(item => item.label), ["书卷宋体", "日文优先"]);
+  for (const { label, opacity, errors } of positions) {
+    assert.equal(opacity, "1");
+    assert.ok(errors.every(error => Math.abs(error) <= 1), label + " highlight offsets: " + errors.join(", "));
+  }
+  await shot("appearance-restored");
+
+  const themeChecks = () => page.locator('.landscape-options .theme-check[aria-hidden="true"]').evaluateAll(marks =>
+    marks.filter(mark => getComputedStyle(mark).stroke !== "none").map(mark => mark.closest("button").getAttribute("aria-pressed")));
+  assert.deepEqual(await themeChecks(), ["true"]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator(".landscape-options button").filter({ hasText: "月华" }).press("Enter");
+  await page.locator('html[data-theme="yuehua"]').waitFor();
+  assert.deepEqual(await themeChecks(), ["true"]);
+});
+
 test("summary and library tabs fit narrow screens and the calendar breakpoint", { timeout: 60000 }, async t => {
   const { page, shot } = await fixture(t, 1440, 4);
   await openLibrary(page);

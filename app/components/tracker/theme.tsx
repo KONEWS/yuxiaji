@@ -92,7 +92,12 @@ export function ThemeSelector({ desktop }: { desktop: boolean }) {
     {(["yuehua", "ziye"] as const).map(value =>
       <button key={value} type="button" aria-pressed={theme === value} onClick={() => selectTheme(value)}>
         <MoonLandscape night={value === "ziye"} />
-        <span>{value === "ziye" ? "紫夜" : "月华"}<small>{value === "ziye" ? "深色" : "浅色"}</small></span>
+        <span>
+          {value === "ziye" ? "紫夜" : "月华"}<small>{value === "ziye" ? "深色" : "浅色"}</small>
+          <svg className="theme-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d="M5 10l3.4 3.4L15 6.8" />
+          </svg>
+        </span>
       </button>)}
   </div>;
   return <SegmentedControl className="theme-options" label="界面主题" value={theme} onChange={selectTheme} options={[

@@ -215,6 +215,8 @@ npm run test:browser
 
 `tests/browser-review.mjs` 为每例创建独立会话、本地 D1、R2 和浏览器上下文。WebKit 使用每例新建的临时配置目录，使 IndexedDB 能读写图片 Blob。`tests/fixtures/browser-files.mjs` 只在回环地址接收该例的图片上传、ZIP 表单下载及归档图片上传，交给同一个本地 Worker。其余外部请求被拦截，无需生产凭据。
 
+外观设置的浏览器回归会开启动画，选中「书卷宋体」和「日文优先」，将窗口从 1440 像素缩到 390 像素再恢复，核对两个滑块与选中按钮的实际位置和尺寸。`yuehua-motion.tsx` 使用按钮相对控件的布局坐标，避免把弹窗入场时的缩放计入滑块。桌面主题卡片的勾选标记由 `theme.tsx` 和 `preferences.css` 绘制，不依赖当前字体。
+
 `npm run check` 检查当前工作区的 TypeScript 和 ESLint 规则。已有的 `work/` 子工作区、本机工具目录、缓存及构建产物均在扫描范围之外。`.codex/config.toml` 仅保存在本机。
 
 本地 Worker 配置放在忽略的 `.dev.vars`，不得提交。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、三个独立 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
