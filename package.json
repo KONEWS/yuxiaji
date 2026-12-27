@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=22.19.0 <23"
+    "node": ">=22.24.0 <23"
   },
   "scripts": {
     "install:ci": "bash scripts/install-ci.sh",
+    "audit:deps": "node scripts/audit-dependencies.mjs",
     "dev": "vite",
     "build": "node scripts/build-verified.mjs",
     "start": "vinext start",
@@ -26,7 +27,7 @@
     "verify:content-connector": "node scripts/verify-content-connector.mjs",
     "verify:release": "node scripts/check-release-source.mjs && node scripts/verified-output.mjs verify && node scripts/operation-schema.mjs",
     "deploy:built": "npm run verify:release && node scripts/record-deployment.mjs && npm run db:migrate:remote && npm run db:tables:remote && npm run verify:production-schema && node scripts/deploy-cloudflare-worker.mjs && npm run verify:content-connector",
-    "deploy": "npm run check && npm test && npm run deploy:built"
+    "deploy": "npm run audit:deps && npm run check && npm test && npm run deploy:built"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",
@@ -36,7 +37,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.72.3",
+    "@cloudflare/vite-plugin": "1.72.4",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "22.20.8",
     "@types/react": "19.3.4",
@@ -47,14 +48,14 @@
     "eslint": "9.39.4",
     "eslint-config-next": "16.5.3",
     "js-yaml": "4.3.3",
-    "miniflare": "5.20261217.0",
+    "miniflare": "5.20261217.1",
     "playwright": "1.66.1",
     "react-server-dom-webpack": "19.3.1",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
     "vinext": "1.4.9",
-    "vite": "8.4.5",
-    "wrangler": "4.176.1"
+    "vite": "8.4.6",
+    "wrangler": "4.177.0"
   },
   "type": "module",
   "displayName": "月下集",

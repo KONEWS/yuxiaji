@@ -4,6 +4,6 @@
 
 ## 验证
 
-- [ ] Node 22.22.2 执行 npm run check 和 npm test（含构建），附结果及未测项
+- [ ] 使用 `.nvmrc` 指定的 Node，执行 `npm run audit:deps`、`npm run check` 和 `npm test`（含构建），附结果及未测项
 - [ ] 界面改动附桌面、手机截图，使用模拟数据
 - [ ] 涉及迁移或发布时说明旧版兼容性、发布前版本记录和人工回滚条件

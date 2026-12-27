@@ -14,7 +14,7 @@
 
 Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证与权限检查 → 幂等审计 → 媒体、设备和图片存储。
 
-- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.5、Drizzle ORM 0.45.4 和 Wrangler 4.176.1。Node 限定为 `>=22.19.0 <23`，`.nvmrc` 与 CI 使用 22.22.2。
+- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.6、Drizzle ORM 0.45.4、Wrangler 4.177.0 和 Miniflare 5.20261217.1。Node 限定为 `>=22.24.0 <23`，CI 验证和部署都读根目录的 `.nvmrc`。
 - 开发和构建均通过 Vite 加载 Vinext 与 Cloudflare 插件。`scripts/build-verified.mjs` 使用当前 Node 运行本地 Vite，保持临时文件和工具缓存位于项目内。
 - `vite.config.ts` 将 Vinext 与 Cloudflare Vite plugin 组合，并把开发 Worker 入口指定为 `worker/index.ts`。
 - `worker/index.ts` 保留登录、强制改密、CSRF 和 Agent 路径隔离。`worker/gallery-request.ts` 对声明长度和实收字节执行相同的 21 MiB 限制。`worker/response-headers.ts` 负责安全响应头及 MCP 的专用响应头边界。
@@ -194,9 +194,10 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 [分模块重构的本机回归记录](qa/2026-12-24/refactor/README.md)含桌面与手机截图、界面对比结果和检查范围。
 
-所有命令在应用根目录运行。当前本地 Node `v22.22.2`，npm `10.9.7`，已有依赖。
+在应用根目录使用 `.nvmrc` 指定的 Node 22.24.0（随附 npm 10.9.9）。`audit:deps` 检查 npm 依赖，与需要远端数据库权限的 `audit:production-data` 相互独立。
 
 ```powershell
+npm run audit:deps
 npm ci
 npm run dev
 npx tsc --noEmit

@@ -158,16 +158,19 @@ Hermes 完成原图归档和完整校验后，按 [storage.v1](SELF_HOSTING.md#�
 
 ## 运行环境
 
-- Node.js `>=22.19.0 <23`，`.nvmrc` 与 GitHub Actions 均使用 `22.22.2`
+- Node.js `>=22.24.0 <23`，本地开发和 GitHub Actions 统一使用 [`.nvmrc`](.nvmrc) 中的版本
 - Cloudflare Workers、D1、R2 和 Images
 - Linux CI 安装脚本额外需要 `flock`、`curl` 和 GNU `timeout`
 
 ## 本地开发
 
 ```bash
+npm run audit:deps
 npm ci
 npm run dev
 ```
+
+`npm run audit:deps` 在安装前就能运行。它使用 npm 查询锁文件中运行、开发、可选和对等依赖的安全公告。每次审计使用独立临时缓存，锁文件保持不变，普通安装继续使用项目缓存。发现高危或严重漏洞，或无法完成审计时，CI 会在安装前停止。较低级别的问题仍会列在报告中。
 
 本地 Worker 密钥放在忽略提交的 `.dev.vars` 中。按实际使用的集成配置环境变量：
 
@@ -214,6 +217,7 @@ npm run db:generate
 ## 检查与部署
 
 ```bash
+npm run audit:deps
 npm run check
 npm test
 npm run deploy:built

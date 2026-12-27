@@ -7,7 +7,7 @@ import ts from "typescript";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const inputs = [
   "app", "db", "drizzle", "worker", "public", "scripts", "tests",
-  "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "next.config.ts",
+  ".nvmrc", ".npmrc", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "next.config.ts",
   "postcss.config.mjs", "drizzle.config.ts", "eslint.config.mjs", "wrangler.jsonc",
 ];
 
