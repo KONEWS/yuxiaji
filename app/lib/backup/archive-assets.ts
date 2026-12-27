@@ -1,9 +1,14 @@
-import { assetVersion } from "../asset-version.mjs";
-import { parseCoverHashes } from "../backup-cover-hashes";
+import { Buffer } from "node:buffer";
 import { crc32 as nativeCrc32 } from "node:zlib";
-import { detectImage } from "./asset-integrity";
-import { parseSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "../site-backup-data";
-import { type BackupAsset, type ArchiveManifest, type AssetSource, type ArchiveRecord, type BackupEnv, MAX_MANIFEST_BYTES, MAX_ASSET_BYTES, MAX_ASSETS, encoder, HASH, IMAGE_TYPES, backupSha256, recordKey, blobKey, readJson, summary, saveRecord, readRecord } from "./archive-store";
+import { assetVersion } from "../asset-version.mjs";
+import { parseCoverHashes } from "../backup-cover-hashes.ts";
+import { parseSiteBackup, siteBackupFingerprint, SiteBackupError, type SiteBackup } from "../site-backup-data.ts";
+import { detectImage } from "./asset-integrity.ts";
+import {
+  type BackupAsset, type ArchiveManifest, type AssetSource, type ArchiveRecord, type BackupEnv,
+  MAX_MANIFEST_BYTES, MAX_ASSET_BYTES, MAX_ASSETS, encoder, HASH, IMAGE_TYPES, backupSha256,
+  root, recordKey, blobKey, readJson, summary, saveRecord, readRecord,
+} from "./archive-store.ts";
 
 /** Resolve private image sources and verify an archive before accepting its uploaded assets. */
 function resolveSource(value: string, user: string, hash: string): AssetSource | null {
@@ -114,7 +119,13 @@ export async function parseArchiveManifest(value: unknown, user: string, warning
   const assets: BackupAsset[] = raw.assets.map((item: unknown) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new SiteBackupError("备份图片条目无效");
     const asset = item as BackupAsset;
-    if (Object.keys(asset).some((key) => !["kind", "purpose", "urls", "sha256", "size", "contentType", "crc32"].includes(key)) || !HASH.test(asset.sha256) || !Number.isSafeInteger(asset.size) || asset.size < 1 || asset.size > MAX_ASSET_BYTES || !Number.isInteger(asset.crc32) || asset.crc32 < 0 || asset.crc32 > 0xffffffff || !IMAGE_TYPES.has(asset.contentType) || !Array.isArray(asset.urls) || !asset.urls.length) throw new SiteBackupError("备份图片属性无效");
+    if (Object.keys(asset).some((key) => !["kind", "purpose", "urls", "sha256", "size", "contentType", "crc32"].includes(key)) ||
+        typeof asset.sha256 !== "string" || !HASH.test(asset.sha256) ||
+        !Number.isSafeInteger(asset.size) || asset.size < 1 || asset.size > MAX_ASSET_BYTES ||
+        !Number.isInteger(asset.crc32) || asset.crc32 < 0 || asset.crc32 > 0xffffffff ||
+        !IMAGE_TYPES.has(asset.contentType) || !Array.isArray(asset.urls) || !asset.urls.length) {
+      throw new SiteBackupError("备份图片属性无效");
+    }
     for (const url of asset.urls) {
       const source = expectedUrls.get(url);
       if (typeof url !== "string" || !source || seen.has(url) || source.kind !== asset.kind || source.purpose !== asset.purpose) throw new SiteBackupError("备份图片与收藏中的引用不一致");
@@ -136,22 +147,65 @@ export async function parseArchiveManifest(value: unknown, user: string, warning
   return manifest;
 }
 type UploadRecord = ArchiveRecord & { uploadedHashes?: string[] };
+
+function matchesBlob(asset: BackupAsset, object: R2ObjectMetadata | null) {
+  if (object?.size !== asset.size || object.httpMetadata?.contentType !== asset.contentType ||
+      object.customMetadata?.crc32 !== String(asset.crc32)) return false;
+  const digest = object.checksums?.sha256;
+  return !digest || Buffer.from(digest).toString("hex") === asset.sha256;
+}
+
+async function reusableUploadHashes(env: BackupEnv, user: string, assets: ReadonlyMap<string, BackupAsset>) {
+  const found = new Set<string>();
+  // A tiny import need not enumerate the user's entire backup history.
+  if (assets.size <= 8) {
+    for (const asset of assets.values()) {
+      if (matchesBlob(asset, await env.BUCKET.head(await blobKey(user, asset.sha256)))) found.add(asset.sha256);
+    }
+    return found;
+  }
+
+  // Larger archives can contain 25,000 distinct blobs. Read metadata by page,
+  // not one subrequest per hash. R2 may truncate a page before its limit.
+  const prefix = await root(user) + "blobs/";
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    await env.assertBackupLease?.();
+    const page = await env.BUCKET.list({ prefix, cursor, limit: 1000, include: ["httpMetadata", "customMetadata"] });
+    for (const object of page.objects) {
+      if (!object.key.startsWith(prefix)) continue;
+      const asset = assets.get(object.key.slice(prefix.length));
+      if (asset && matchesBlob(asset, object)) found.add(asset.sha256);
+    }
+    if (!page.truncated || found.size === assets.size) return found;
+    if (!page.cursor || cursors.has(page.cursor)) {
+      throw new SiteBackupError("无法完整核对备份图片，请稍后重新选择备份包", "backup_unavailable", 503);
+    }
+    cursor = page.cursor;
+    cursors.add(cursor);
+  }
+}
+
 export async function startArchiveUpload(env: BackupEnv, user: string, manifest: ArchiveManifest) {
   const id = "upload-" + await backupSha256(JSON.stringify(manifest));
   let record = await readJson<UploadRecord>(env.BUCKET, await recordKey(user, id));
-  const assets = [...new Map(manifest.assets.map((asset) => [asset.sha256, asset])).values()];
+  if (record && record.kind !== "uploaded") throw new SiteBackupError("该备份不接受图片上传");
+  if (record?.status === "complete") return { id, backup: summary(record), missingAssets: [] };
+  const assets = new Map(manifest.assets.map((asset) => [asset.sha256, asset]));
   if (!record) {
     record = { id, createdAt: new Date().toISOString(), kind: "uploaded", status: "pending", counts: manifest.data.counts,
-      manifest, sources: [], downloadParts: 1, assetCount: assets.length, assetBytes: assets.reduce((sum, asset) => sum + asset.size, 0), processedAssets: 0, totalAssets: assets.length, uploadedHashes: [] };
-    for (const asset of assets.slice(0, 300)) {
-      await env.assertBackupLease?.();
-      const head = await env.BUCKET.head(await blobKey(user, asset.sha256));
-      if (head?.size === asset.size && head.httpMetadata?.contentType === asset.contentType && head.customMetadata?.crc32 === String(asset.crc32)) record.uploadedHashes!.push(asset.sha256);
-    }
+      manifest, sources: [], downloadParts: 1, assetCount: assets.size, assetBytes: [...assets.values()].reduce((sum, asset) => sum + asset.size, 0), processedAssets: 0, totalAssets: assets.size };
   }
-  record.processedAssets = record.uploadedHashes?.length ?? 0;
-  if (record.status !== "complete") await saveRecord(env.BUCKET, user, record);
-  return { id, backup: summary(record), missingAssets: assets.filter((asset) => !record!.uploadedHashes?.includes(asset.sha256)).map((asset) => asset.sha256) };
+  // A previous run may only have checked the first 300 hashes, or stored
+  // a blob before its progress write failed. Reconcile pending records too.
+  const found = await reusableUploadHashes(env, user, assets);
+  const hashes = [...assets.keys()];
+  record.uploadedHashes = hashes.filter(hash => found.has(hash));
+  record.processedAssets = record.uploadedHashes.length;
+  await env.assertBackupLease?.();
+  await saveRecord(env.BUCKET, user, record);
+  return { id, backup: summary(record), missingAssets: hashes.filter(hash => !found.has(hash)) };
 }
 export async function readLimitedBody(request: Request, maximum: number): Promise<Uint8Array> {
   if (Number(request.headers.get("content-length") || 0) > maximum) throw new SiteBackupError("上传文件超过大小限制", "backup_too_large", 413);
@@ -175,5 +229,6 @@ export async function finishArchiveUpload(env: BackupEnv, user: string, id: stri
   const record = await readRecord(env.BUCKET, user, id) as UploadRecord;
   if (record.kind !== "uploaded") throw new SiteBackupError("不是离线导入的备份");
   if (record.processedAssets !== record.totalAssets) throw new SiteBackupError("还有图片尚未上传完成");
+  if (record.status === "complete") return summary(record);
   record.status = "complete"; await saveRecord(env.BUCKET, user, record); return summary(record);
 }

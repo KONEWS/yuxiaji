@@ -31,6 +31,7 @@ interface R2Object {
   key: string;
   size: number;
   uploaded: Date;
+  readonly checksums?: { readonly sha256?: ArrayBuffer };
   httpMetadata?: { contentType?: string };
   customMetadata?: Record<string, string>;
   arrayBuffer(): Promise<ArrayBuffer>;
@@ -39,8 +40,10 @@ interface R2Object {
   writeHttpMetadata(headers: Headers): void;
 }
 
+type R2ObjectMetadata = Omit<R2Object, "body" | "arrayBuffer" | "text" | "json">;
+
 interface R2Bucket {
-  head(key: string): Promise<Omit<R2Object, "body" | "arrayBuffer" | "text" | "json"> | null>;
+  head(key: string): Promise<R2ObjectMetadata | null>;
   get(key: string, options?: { range?: { offset: number; length: number }; onlyIf?: { etagMatches?: string } }): Promise<R2Object | null>;
   put(key: string, value: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob, options?: {
     httpMetadata?: { contentType?: string };
@@ -50,7 +53,7 @@ interface R2Bucket {
   }): Promise<R2Object | null>;
   delete(key: string | string[]): Promise<void>;
   list(options?: { prefix?: string; cursor?: string; limit?: number; include?: ("customMetadata" | "httpMetadata")[] }): Promise<{
-    objects: Array<Omit<R2Object, "body" | "arrayBuffer" | "text" | "json">>;
+    objects: R2ObjectMetadata[];
     truncated: boolean;
     cursor?: string;
   }>;

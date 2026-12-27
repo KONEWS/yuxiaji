@@ -1,6 +1,6 @@
 import type { CoverHash } from "../backup-cover-hashes";
-import { SiteBackupError, type SiteBackup } from "../site-backup-data";
-import { backupSha256 } from "./asset-integrity";
+import { SiteBackupError, type SiteBackup } from "../site-backup-data.ts";
+import { backupSha256 } from "./asset-integrity.ts";
 export { backupSha256 };
 
 /** R2 keys, records, leases and retention settings shared by backup operations. */
