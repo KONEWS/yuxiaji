@@ -1,4 +1,4 @@
-import { SiteBackupError, type SiteBackup } from "./site-backup-data";
+import { SiteBackupError, type SiteBackup } from "./site-backup-data.ts";
 
 export type CoverHash = { image: string; sourceHash: string };
 

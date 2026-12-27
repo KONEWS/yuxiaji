@@ -45,8 +45,9 @@ FROM admin_account WHERE two_factor_enabled=1;
 
 建议在功能分支修改，通过 Pull Request 审阅后合并到 `master`。在具备仓库写入权限的 ChatGPT/Codex 环境中，后续 Agent 可按照同样的流程提交修改。
 
-- 向 `master` 推送、Pull Request 和手动运行都会执行 `npm ci`、`npm run check`、`npm test`。`npm test` 已包含构建和常规回归测试，随后使用锁定的 Playwright 安装 Chromium 和系统依赖，运行 `npm run test:browser`。桌面、手机及快速跨断点回归复用同一份构建。失败时不会上传发布产物。采用 Node.js `22.22.2` 与锁文件。
-- Wrangler `4.176.1` 和 Miniflare 5 要求 Node.js `>=22.19.0`。独立部署任务使用根 `wrangler.jsonc` 发布分块模块。Vite 插件只负责构建，会提示忽略 Wrangler 的 `rules`、`no_bundle`，部署任务仍需这两项。
+- 向 `master` 推送、Pull Request 和手动运行都会先执行 `npm run audit:deps`。该步骤显式开启锁文件审计，覆盖运行、开发、可选和对等依赖。遇到高危、严重漏洞或审计服务不可用时停止。普通安装保留 `.npmrc` 中的 `audit=false`，避免重复查询。
+- 审计通过后执行 `npm ci`、`npm run check`、`python3 -B tests/openlist_backup_test.py` 和 `npm test`。Python 测试离线模拟 OpenList 连接。`npm test` 包含构建和常规回归测试，随后使用锁定的 Playwright 安装 Chromium 和系统依赖，运行 `npm run test:browser`。桌面、手机及快速跨断点回归复用同一份构建。失败时不会上传发布产物。
+- 验证和部署任务均从根目录 `.nvmrc` 读取 Node.js 版本，项目要求 `>=22.24.0 <23`。独立部署任务使用 Wrangler `4.177.0` 和根 `wrangler.jsonc` 发布分块模块。Vite 插件只负责构建，会提示忽略 Wrangler 的 `rules`、`no_bundle`，部署任务仍需这两项。
 - `master` 推送（包括合并 Pull Request）通过检查后进入生产流程。验证任务用 `deployments: read` 按时间倒序查询 GitHub 的 [production 部署记录](https://docs.github.com/en/graphql/reference/deployments)。仅当最新记录明确属于 `master`、状态成功、提交是当前提交的祖先，且两次提交之间只有根目录 Markdown 或 `docs/` 内容变化时才跳过发布。前一笔代码尚未发布时，后续文档提交仍会带上全部代码差异。
 - 历史查询失败、记录缺失或有歧义、最新部署未成功或提交无法核实时，保留全部生产检查和审批。手动运行在 `master` 上始终进入生产流程，其他分支只执行检查。手动回滚、外部发布或环境记录失真后须核对实际 Worker 版本，按授权手动运行最新 `master` 流程。
 - 部署 job 下载同一次运行已测试的 `dist/client`、`dist/server` 和 `dist/verified-release.json`，包含构建所需隐藏文件，随后调用 `npm run deploy:built`。Cloudflare 凭据仅提供给凭据检查与部署步骤，Pull Request 检查不接收部署 Token。
@@ -57,7 +58,7 @@ GitHub 工作流位于 [`.github/workflows/cloudflare.yml`](../.github/workflows
 
 ## 部署顺序与数据库
 
-本地发布前执行 `npm run check` 和 `npm test`。测试开始时记录源码、配置、依赖锁文件、迁移与测试的摘要，构建结束后记录产物摘要。整套测试通过且两个摘要均未改变时才生成 `dist/verified-release.json`。单独运行构建不能生成完整测试记录。
+本地发布前执行 `npm run audit:deps`、`npm run check` 和 `npm test`。测试开始时记录源码、配置（含 `.nvmrc` 和 `.npmrc`）、依赖锁文件、迁移与测试的摘要，构建结束后记录产物摘要。整套测试通过且两个摘要均未改变时才生成 `dist/verified-release.json`。单独运行构建不能生成完整测试记录。
 
 `npm run verify:release` 只读核对线上分支、测试记录、Wrangler 发布位置和 D1 迁移状态。本地 Git 提交必须包含远端当前 `master`，Actions 则校验部署 job 从 GitHub 查询的最新提交。无法访问远端或分支落后时停止。请保留未提交改动，在基于最新 `master` 的工作区中完成变更和验证。避免从旧目录直接运行 Wrangler 发布。
 
@@ -101,7 +102,7 @@ GitHub 保存源码、迁移、测试和配置。生产 D1 数据、R2 图片、
 
 1. 读取项目协作说明并核对 `git status`，保留其他会话尚未提交的工作。
 2. 基于最新 `master` 修改源码；有 Schema 修改时生成、审阅并提交迁移。
-3. 执行 `npm run check` 和 `npm test`，修复失败后再提交。
+3. 执行 `npm run audit:deps`、`npm run check` 和 `npm test`，修复失败后再提交。
 4. 推送功能分支并创建 Pull Request；在获得合并授权后合并到 `master`，或按用户已授权的方式直接推送 `master`。
 5. 等待对应 Actions 检查和生产部署完成，记录实际 Worker 版本，并检查本次修改的线上行为。工作流失败时读取具体失败步骤，不把源码推送成功视为部署完成。
 

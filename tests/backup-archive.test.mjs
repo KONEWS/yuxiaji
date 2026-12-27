@@ -5,6 +5,9 @@ import { after, before, beforeEach, test } from "node:test";
 import { deflateSync } from "node:zlib";
 import wrangler from "wrangler";
 import { backupCrc32, inspectBackupZip, readBackupZipEntry } from "../app/lib/backup-zip.ts";
+import { finishArchiveUpload, startArchiveUpload } from "../app/lib/backup/archive-assets.ts";
+import { MAX_ASSETS } from "../app/lib/backup/archive-store.ts";
+import { uploadBackupParts } from "../app/lib/client/backup-upload.ts";
 import { siteBackupFingerprint } from "../app/lib/site-backup-data.ts";
 import { runBackupRestoreDrill } from "../scripts/backup-restore-drill.mjs";
 
@@ -369,6 +372,11 @@ test("offline upload rejects changed data hashes and corrupt PNGs, then accepts 
   const rejected = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: invalid });
   assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
   assert.match(rejected.body.error, /校验失败/);
+  const malformed = structuredClone(zip.manifest);
+  malformed.assets[0].sha256 = [malformed.assets[0].sha256];
+  const invalidHash = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: malformed });
+  assert.equal(invalidHash.status, 400);
+  assert.match(invalidHash.body.error, /图片属性无效/);
   assert.equal((await data()).fingerprint, current.fingerprint);
 
   const started = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest: zip.manifest });
@@ -499,21 +507,22 @@ test("cron exposes an original snapshot-read failure before any record exists an
   assert.deepEqual((await download(backup.id)).manifest.data.tables, (await data()).data.tables);
 });
 
-test("401 unique images download as two complete-manifest ZIP parts with bounded R2 reads", async () => {
+async function galleryArchiveInput(count, repeatFirst = false) {
   const snapshot = (await data()).data;
-  const blobs = Array.from({ length: 401 }, (_, index) => {
+  const blobs = Array.from({ length: count }, (_, index) => {
     const bytes = png(index % 256, Math.floor(index / 256), 160);
     return [sha256(bytes), [...bytes]];
   });
-  const assets = blobs.map(([hash, bytes], index) => ({
+  const assets = (repeatFirst ? [...blobs, blobs[0]] : blobs).map(([hash, bytes], index) => ({
     kind: "media", urls: [`/api/media-assets?v=${1700100000000 + index}`],
     sha256: hash, size: bytes.length, contentType: "image/png", crc32: backupCrc32(Uint8Array.from(bytes)),
   }));
-  assert.equal(new Set(assets.map((asset) => asset.sha256)).size, 401);
+  assert.equal(new Set(assets.map((asset) => asset.sha256)).size, count);
+  const subjects = Math.ceil(assets.length / 60);
   const image = snapshot.tables.user_subject_images[0];
   const gallery = snapshot.tables.user_subjects.find((row) => row.id === 20);
   snapshot.tables = {
-    user_subjects: Array.from({ length: 7 }, (_, index) => ({
+    user_subjects: Array.from({ length: subjects }, (_, index) => ({
       ...gallery, id: 20 + index, title: `分包画廊 ${index + 1}`, thumbnail: assets[index * 60].urls[0],
     })),
     user_subject_images: assets.map((asset, index) => ({
@@ -522,15 +531,32 @@ test("401 unique images download as two complete-manifest ZIP parts with bounded
     })),
     media_storage_links: [], user_devices: [], user_state: [], anime_airing_schedule: [],
   };
-  snapshot.counts = { subjects: 7, images: 401, storageLinks: 0, devices: 0, settings: 0, schedules: 0 };
-  const input = { data: snapshot, assets, blobs };
+  snapshot.counts = { subjects, images: assets.length, storageLinks: 0, devices: 0, settings: 0, schedules: 0 };
+  return { data: snapshot, assets, blobs };
+}
+
+async function galleryZipPart(input, part) {
+  const response = await request("/__test/split-download", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, part }),
+  });
+  assert.equal(response.status, 200, response.status === 200 ? undefined : await response.text());
+  return response;
+}
+
+async function seedBackupBlobs(blobs) {
+  for (let i = 0; i < blobs.length; i += 200) {
+    const result = await api("/__test/backup-blobs", blobs.slice(i, i + 200));
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+  }
+}
+
+test("401 unique images download as two complete-manifest ZIP parts with bounded R2 reads", async () => {
+  const input = await galleryArchiveInput(401);
+  const { data: snapshot, assets } = input;
   const hashes = new Set();
   let firstManifest;
   for (const part of [1, 2]) {
-    const response = await request("/__test/split-download", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, part }),
-    });
-    assert.equal(response.status, 200, response.status === 200 ? undefined : await response.text());
+    const response = await galleryZipPart(input, part);
     const expectedImages = part === 1 ? 400 : 1;
     assert.equal(Number(response.headers.get("x-test-download-parts")), 2);
     assert.equal(Number(response.headers.get("x-test-asset-reads")), expectedImages);
@@ -559,6 +585,178 @@ test("401 unique images download as two complete-manifest ZIP parts with bounded
   assert.match(invalid.body.error, /分包编号无效/);
 });
 
+async function importGalleryParts(files, expectedPuts, uniqueCount) {
+  let checked = 0;
+  let prompts = 0;
+  const puts = [];
+  const progress = [];
+  const completed = await uploadBackupParts(files, {
+    signal: new AbortController().signal,
+    requestProof: async () => { prompts++; return { currentPassword }; },
+    onArchive: () => {},
+    onCheck: index => { checked = index; },
+    onProgress: (index, total) => progress.push([index, total]),
+  }, async (path, init) => {
+    if (init.method === "PUT") {
+      const hash = new URL(path, "https://local.invalid").searchParams.get("sha256");
+      assert.equal(hash, expectedPuts[puts.length], "unexpected image upload");
+      puts.push(hash);
+    }
+    const response = await request(path, init);
+    const payload = await response.json();
+    assert.equal(response.status, 200, payload.error);
+    if (payload.missingAssets) {
+      assert.equal(payload.missingAssets.length, expectedPuts.length, "only missing objects should be uploaded");
+      assert.deepEqual(payload.missingAssets, expectedPuts);
+      assert.equal(payload.backup.processedAssets, uniqueCount - expectedPuts.length);
+    }
+    return payload;
+  });
+  assert.equal(prompts, 1);
+  assert.equal(checked, uniqueCount);
+  assert.deepEqual(puts, expectedPuts);
+  assert.deepEqual(progress, expectedPuts.map((_, index) => [index + 1, expectedPuts.length]));
+  assert.equal(completed.status, "complete");
+  assert.equal(completed.processedAssets, uniqueCount);
+  assert.equal(completed.totalAssets, uniqueCount);
+  assert.equal(completed.previewGrant.id, completed.id);
+  return completed;
+}
+
+test("offline import reuses 1278 existing blobs across four ZIP parts without any image PUT", async () => {
+  const before = await data();
+  const input = await galleryArchiveInput(1278, true);
+  assert.equal(input.assets.length, 1279);
+  await seedBackupBlobs(input.blobs);
+  const parts = [];
+  for (const part of [4, 2, 3, 1]) parts.push(await (await galleryZipPart(input, part)).blob());
+  const imported = await importGalleryParts(parts, [], input.blobs.length);
+  assert.equal(imported.downloadParts, 4);
+  assert.equal(imported.assetBytes, input.blobs.reduce((sum, [, bytes]) => sum + bytes.length, 0));
+  assert.equal((await data()).fingerprint, before.fingerprint);
+});
+
+test("offline import rechecks pending progress at image 301 and uploads only absent or mismatched blobs", async () => {
+  const before = await data();
+  const input = await galleryArchiveInput(301);
+  const file = await (await galleryZipPart(input, 1)).blob();
+  const [entry] = await inspectBackupZip(file);
+  const manifest = JSON.parse(await (await readBackupZipEntry(file, entry)).text());
+  const { blobs, assets } = input;
+  await seedBackupBlobs(blobs.slice(0, 300));
+  const start = await api("/api/backup/archive", { action: "upload-start", currentPassword, manifest });
+  assert.equal(start.status, 200, start.body.error);
+  assert.deepEqual(start.body.missingAssets, [blobs[300][0]]);
+  assert.equal(start.body.backup.processedAssets, 300);
+  const incomplete = await api("/api/backup/archive", { action: "upload-finish", id: start.body.id, grant: start.body.grant });
+  assert.equal(incomplete.status, 400);
+
+  // Simulate a blob stored before an interrupted progress write, plus stale
+  // positives in the old 300-hash record. The manifest has not changed.
+  await deleteObject(backupPrefix + "blobs/" + assets[0].sha256);
+  const wrongBytes = [...blobs[4][1]];
+  wrongBytes[wrongBytes.length - 1] ^= 1;
+  await seedBackupBlobs([
+    blobs[300],
+    [assets[1].sha256, blobs[1][1].slice(1), { crc32: assets[1].crc32 }],
+    [...blobs[2], { contentType: "image/gif" }],
+    [...blobs[3], { crc32: assets[3].crc32 + 1 }],
+    [assets[4].sha256, wrongBytes, { crc32: assets[4].crc32 }],
+  ]);
+  const imported = await importGalleryParts([file], assets.slice(0, 5).map(a => a.sha256), 301);
+  assert.equal(imported.id, start.body.id);
+  // Re-export from the real local bucket and verify the bytes of all 301 blobs.
+  assert.deepEqual((await download(imported.id)).manifest, manifest);
+  assert.equal((await data()).fingerprint, before.fingerprint);
+});
+
+// The Worker tests above cover real ZIP parsing and R2. Count storage calls
+// separately at the manifest limit without writing 25,000 test objects.
+function inventoryManifest(count) {
+  const assets = Array.from({ length: count }, (_, index) => ({
+    kind: "media", urls: [`/api/media-assets?v=${1700100000000 + index}`],
+    sha256: sha256("blob-" + index), size: 70, contentType: "image/png", crc32: index,
+  }));
+  return { assets, data: { counts: { images: count } } };
+}
+
+function inventoryObject(asset) {
+  return {
+    key: backupPrefix + "blobs/" + asset.sha256, size: asset.size,
+    httpMetadata: { contentType: asset.contentType }, customMetadata: { crc32: String(asset.crc32) },
+  };
+}
+
+test("offline import pages through the full asset limit and reuses a completed record without rewriting it", async () => {
+  const manifest = inventoryManifest(MAX_ASSETS);
+  const pageSize = 500;
+  let pages = 0, writes = 0, leases = 0;
+  let saved;
+  const env = {
+    assertBackupLease: async () => { leases++; },
+    BUCKET: {
+      get: async () => saved && { etag: String(writes), json: async () => JSON.parse(saved) },
+      head: async () => assert.fail("large imports must not issue one HEAD per image"),
+      list: async ({ prefix, cursor, limit, include }) => {
+        assert.equal(prefix, backupPrefix + "blobs/");
+        assert.equal(limit, 1000);
+        assert.deepEqual(include, ["httpMetadata", "customMetadata"]);
+        assert.equal(cursor, pages ? "next-" + pages : undefined);
+        const offset = pages++ * pageSize;
+        const objects = manifest.assets.slice(offset, offset + pageSize).map(inventoryObject);
+        assert.ok(objects.length, "stop when all hashes are found, even with more history");
+        return { objects, truncated: true, cursor: "next-" + pages };
+      },
+      put: async (key, value, { onlyIf }) => {
+        assert.ok(key.startsWith(backupPrefix + "records/upload-"));
+        assert.deepEqual(onlyIf, writes ? { etagMatches: String(writes) } : { etagDoesNotMatch: "*" });
+        saved = value;
+        return { etag: String(++writes) };
+      },
+    },
+  };
+  const first = await startArchiveUpload(env, owner, manifest);
+  assert.deepEqual(first.missingAssets, []);
+  assert.equal(first.backup.processedAssets, MAX_ASSETS);
+  assert.equal(pages, Math.ceil(MAX_ASSETS / pageSize));
+  assert.equal(leases, pages + 1);
+  const completed = await finishArchiveUpload(env, owner, first.id);
+  assert.equal(completed.status, "complete");
+  assert.deepEqual(await startArchiveUpload(env, owner, manifest), { id: first.id, backup: completed, missingAssets: [] });
+  assert.deepEqual(await finishArchiveUpload(env, owner, first.id), completed);
+  assert.equal(writes, 2);
+});
+
+test("offline import rejects incomplete inventories and lost leases without saving partial progress", async () => {
+  const manifest = inventoryManifest(301);
+  const present = manifest.assets.slice(1).map(inventoryObject);
+  const absent = inventoryObject(manifest.assets[0]);
+  const objects = [
+    ...present, present[0],
+    { ...absent, key: "backups-v2/" + sha256("other") + "/blobs/" + manifest.assets[0].sha256 },
+    { ...absent, key: backupPrefix + "blobs/nested/" + manifest.assets[0].sha256 },
+  ];
+  for (const failure of ["missing cursor", "repeated cursor", "lost lease"]) {
+    let pages = 0, writes = 0;
+    const env = {
+      assertBackupLease: async () => {
+        if (pages && failure === "lost lease") throw new Error("lost lease");
+      },
+      BUCKET: {
+        get: async () => null,
+        list: async () => {
+          assert.ok(++pages <= 2, "a stalled cursor must not loop");
+          return { objects, truncated: failure !== "lost lease", cursor: failure === "missing cursor" ? undefined : "same" };
+        },
+        put: async () => { writes++; return { etag: "unexpected" }; },
+      },
+    };
+    await assert.rejects(startArchiveUpload(env, owner, manifest),
+      failure === "lost lease" ? /lost lease/ : { code: "backup_unavailable", status: 503 });
+    assert.equal(writes, 0);
+  }
+});
+
 test("OpenList backup access is scoped and resumable, and its confirmed ZIP restores in isolation", async () => {
   const aliases = JSON.stringify([["百合", "分类"], ["__proto__", "特殊标签"], ["token", "/api/media-assets?v=978654"]]);
   await sql([{ sql: "UPDATE user_state SET tag_aliases_json=? WHERE user_key=?", params: [aliases, owner] }]);
@@ -575,6 +773,18 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   assert.equal((await request(path, { headers: { authorization: "Bearer fixture-agent" } })).status, 401);
   assert.equal((await request("/api/backup/providers", { headers: { cookie: "", authorization: "Bearer " + token } })).status, 401);
   const status = () => api("/api/backup/providers");
+  assert.equal((await status()).body.providers[0].ready, false);
+
+  // The server retries only an explicitly busy lease, not every HTTP 409.
+  const lease = backupPrefix + "lock.json";
+  await putObject(lease, JSON.stringify({ expiresAt: Date.now() + 120000 }), "application/json");
+  try {
+    const blocked = await runner("action=poll");
+    assert.equal(blocked.status, 409);
+    assert.deepEqual(await blocked.json(), { error: "backup_busy" });
+  } finally {
+    await deleteObject(lease);
+  }
   assert.equal((await status()).body.providers[0].ready, false);
 
   await putObject(sources[0].key, Buffer.concat([images[0], Buffer.alloc(4 * 1024 * 1024, 0x3a)]));
@@ -594,7 +804,9 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   assert.equal(view.configured, true);
   assert.equal(view.ready, true);
   assert.equal(view.lastBackup, null);
-  assert.equal((await runner("id=another&offset=0")).status, 409);
+  const wrongArchive = await runner("id=another&offset=0");
+  assert.equal(wrongArchive.status, 409);
+  assert.deepEqual(await wrongArchive.json(), { error: "no_pending_backup" });
   assert.equal((await runner("id=" + job.id + "&offset=-1")).status, 400);
   assert.equal((await runner("action=fail", { id: job.id, stage: "upload" })).status, 200);
   assert.match((await status()).body.providers[0].backupStatus, /未确认/);

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { exec, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { ESLint } from "eslint";
 import { load as parseYaml } from "js-yaml";
 import ts from "typescript";
@@ -65,10 +68,10 @@ test("a detached checkout behind master is blocked even when its own build passe
   assert.equal(checkReleaseSource(directory, {}), next);
 });
 
-test("a verified build is invalidated by a changed upload route, bundle or Wrangler redirect", t => {
+test("a verified build is invalidated by changed toolchain inputs, upload route, bundle or Wrangler redirect", t => {
   const { directory, put } = sandbox(t);
   for (const path of ["app/route.ts", "db/schema.ts", "worker/index.ts", "drizzle/one.sql", "tests/test.mjs",
-    "public/file", "scripts/build.mjs", "package.json", "package-lock.json", "wrangler.jsonc", "tsconfig.json",
+    "public/file", "scripts/build.mjs", ".nvmrc", ".npmrc", "package.json", "package-lock.json", "wrangler.jsonc", "tsconfig.json",
     "eslint.config.mjs", "postcss.config.mjs", "next.config.ts", "vite.config.ts", "drizzle.config.ts",
     "dist/server/index.js", "dist/client/asset.js"]) put(path);
   const target = {
@@ -98,6 +101,11 @@ test("a verified build is invalidated by a changed upload route, bundle or Wrang
   put("app/route.ts", "edited");
   assert.throws(() => run("verify"), /源码/);
   put("app/route.ts");
+  for (const path of [".nvmrc", ".npmrc"]) {
+    put(path, "edited");
+    assert.throws(() => run("verify"), /源码/);
+    put(path);
+  }
   put("dist/server/index.js", "stale");
   assert.throws(() => run("verify"), /产物/);
   put("dist/server/index.js");
@@ -343,6 +351,105 @@ test("TOTP release preflight rejects an unavailable key, unknown formats, and in
   const workflow = readFileSync(".github/workflows/cloudflare.yml", "utf8");
   assert.doesNotMatch(workflow.slice(0, workflow.indexOf("  deploy:")), /YUEXIAJI_TOTP/);
   assert.match(workflow, /environment: production[\s\S]+secrets\.YUEXIAJI_TOTP_KEY_A/);
+});
+
+test("verification and deployment share the patched Node 22 pin and lockfile engine floor", () => {
+  const version = readFileSync(".nvmrc", "utf8").trim();
+  assert.match(version, /^22\.\d+\.\d+$/);
+  assert.ok(Number(version.split(".")[1]) >= 24, "Node 22.24.0 security update required");
+  const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+  const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  assert.equal(manifest.engines.node, ">=" + version + " <23");
+  assert.deepEqual(lock.packages[""].engines, manifest.engines);
+  const { verify, deploy } = parseYaml(readFileSync(".github/workflows/cloudflare.yml", "utf8")).jobs;
+  for (const job of [verify, deploy]) {
+    const setup = job.steps.find(step => step.uses?.startsWith("actions/setup-node@"));
+    assert.equal(setup.with["node-version-file"], ".nvmrc");
+    assert.equal(setup.with["node-version"], undefined, "an inline pin would override .nvmrc");
+  }
+});
+
+test("the dependency audit gates installation in CI and the local deploy entry point", () => {
+  const { verify } = parseYaml(readFileSync(".github/workflows/cloudflare.yml", "utf8")).jobs;
+  const setup = verify.steps.findIndex(step => step.uses?.startsWith("actions/setup-node@"));
+  const audit = verify.steps.findIndex(step => step.run === "npm run audit:deps");
+  const install = verify.steps.findIndex(step => step.run === "npm ci");
+  assert.ok(setup >= 0 && setup < audit && audit < install);
+  assert.equal(verify.steps[audit].if, undefined);
+  assert.ok(!verify.steps[audit]["continue-on-error"] && !verify["continue-on-error"]);
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+  assert.equal(scripts.deploy.split(" && ")[0], "npm run audit:deps");
+});
+
+test("npm audits the complete lock before install and rejects raised severities and registry errors", async t => {
+  const { directory, put } = sandbox(t);
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+  assert.ok(scripts["audit:deps"]);
+  const root = {
+    name: "fixture", version: "1.0.0", dependencies: { runtime: "1.0.0" },
+    devDependencies: { tooling: "1.0.0" }, optionalDependencies: { native: "1.0.0" },
+  };
+  put("package.json", JSON.stringify({ ...root, scripts: { "audit:deps": scripts["audit:deps"] } }));
+  const lock = JSON.stringify({ lockfileVersion: 3, packages: {
+    "": root,
+    "node_modules/runtime": { version: "1.0.0", peerDependencies: { adapter: "1.0.0" } },
+    "node_modules/adapter": { version: "1.0.0", peer: true },
+    "node_modules/tooling": { version: "1.0.0", dev: true },
+    "node_modules/native": { version: "1.0.0", optional: true, os: ["darwin"] },
+  } });
+  put("package-lock.json", lock);
+  put(".npmrc", readFileSync(".npmrc", "utf8") + "\nomit[]=dev\nomit[]=optional\nomit[]=peer\n");
+  put("scripts/audit-dependencies.mjs", readFileSync("scripts/audit-dependencies.mjs", "utf8"));
+  let severity;
+  let submitted;
+  const registry = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const send = (status, data) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
+    if (severity === "unavailable") return send(503, { error: "mock registry unavailable" });
+    if (req.url === "/tooling") return send(200, { name: "tooling", versions: { "1.0.0": { name: "tooling", version: "1.0.0" } } });
+    if (req.url !== "/-/npm/v1/security/advisories/bulk") return send(404, {});
+    const body = Buffer.concat(chunks);
+    submitted = JSON.parse(req.headers["content-encoding"] === "gzip" ? gunzipSync(body) : body);
+    send(200, severity ? { tooling: [{
+      id: 123, title: "fixture advisory", url: "https://example.invalid/123", severity, vulnerable_versions: "<2.0.0",
+    }] } : {});
+  });
+  await new Promise((resolve, reject) => registry.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(() => registry.close());
+  const run = () => promisify(exec)("npm run --silent audit:deps -- --json", {
+    cwd: directory, windowsHide: true, timeout: 20000,
+    env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: directory, USERPROFILE: directory,
+      TMPDIR: directory, TMP: directory, TEMP: directory,
+      NODE_ENV: "production", npm_config_fetch_retries: "0", npm_config_registry: "http://127.0.0.1:" + registry.address().port,
+    },
+  });
+  assert.equal(JSON.parse((await run()).stdout).metadata.vulnerabilities.total, 0);
+  assert.deepEqual(submitted, { runtime: ["1.0.0"], tooling: ["1.0.0"], native: ["1.0.0"], adapter: ["1.0.0"] });
+  severity = "moderate";
+  assert.equal(JSON.parse((await run()).stdout).vulnerabilities.tooling.severity, severity);
+  // Same ID and affected versions, but the registry raised the severity.
+  for (severity of ["high", "critical"]) {
+    await assert.rejects(run(), error => error.code === 1 && JSON.parse(error.stdout).vulnerabilities.tooling.severity === severity);
+  }
+  severity = "unavailable";
+  await assert.rejects(run(), { code: 1 });
+  assert.equal(readFileSync(join(directory, "package-lock.json"), "utf8"), lock);
+  assert.ok(!readdirSync(directory).some(name => name.startsWith("yuexiaji-audit-")));
+});
+
+test("OpenList checks run in CI and polling is two minutes after the backup cron", () => {
+  const { verify } = parseYaml(readFileSync(".github/workflows/cloudflare.yml", "utf8")).jobs;
+  const check = verify.steps.find(step => step.run === "python3 -B tests/openlist_backup_test.py");
+  assert.ok(check && !check.if && !check["continue-on-error"]);
+  const { config } = ts.parseConfigFileTextToJson("wrangler.jsonc", readFileSync("wrangler.jsonc", "utf8"));
+  assert.deepEqual(config.triggers.crons, ["*/5 * * * *"]);
+  const timer = readFileSync("scripts/systemd/yuexiaji-openlist-backup.timer", "utf8");
+  // Any additional trigger (including OnBootSec) could reintroduce a collision.
+  assert.deepEqual(timer.match(/^On\w+=.*$/gm), ["OnCalendar=*:2/5"]);
+  assert.match(timer, /^AccuracySec=1s$/m);
+  assert.match(timer, /^Persistent=true$/m);
 });
 
 test("release actions are pinned and the same commit's complete artifact moves from verify to deploy", () => {

@@ -14,7 +14,7 @@
 
 Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认证与权限检查 → 幂等审计 → 媒体、设备和图片存储。
 
-- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.5、Drizzle ORM 0.45.4 和 Wrangler 4.176.1。Node 限定为 `>=22.19.0 <23`，`.nvmrc` 与 CI 使用 22.22.2。
+- `package.json` 锁定 React 19.3.1、Next 16.5.3、Vinext 1.4.9、Vite 8.4.6、Drizzle ORM 0.45.4、Wrangler 4.177.0 和 Miniflare 5.20261217.1。Node 限定为 `>=22.24.0 <23`，CI 验证和部署都读根目录的 `.nvmrc`。
 - 开发和构建均通过 Vite 加载 Vinext 与 Cloudflare 插件。`scripts/build-verified.mjs` 使用当前 Node 运行本地 Vite，保持临时文件和工具缓存位于项目内。
 - `vite.config.ts` 将 Vinext 与 Cloudflare Vite plugin 组合，并把开发 Worker 入口指定为 `worker/index.ts`。
 - `worker/index.ts` 保留登录、强制改密、CSRF 和 Agent 路径隔离。`worker/gallery-request.ts` 对声明长度和实收字节执行相同的 21 MiB 限制。`worker/response-headers.ts` 负责安全响应头及 MCP 的专用响应头边界。
@@ -194,14 +194,16 @@ Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX
 
 [分模块重构的本机回归记录](qa/2026-12-24/refactor/README.md)含桌面与手机截图、界面对比结果和检查范围。
 
-所有命令在应用根目录运行。当前本地 Node `v22.22.2`，npm `10.9.7`，已有依赖。
+在应用根目录使用 `.nvmrc` 指定的 Node 22.24.0（随附 npm 10.9.9）。`audit:deps` 检查 npm 依赖，与需要远端数据库权限的 `audit:production-data` 相互独立。
 
 ```powershell
+npm run audit:deps
 npm ci
 npm run dev
 npx tsc --noEmit
 npm run lint
 npm run test:storage
+python -B tests/openlist_backup_test.py
 npm test
 npm run test:browser
 ```
@@ -311,6 +313,8 @@ npx wrangler deploy --config wrangler.jsonc
 当前备份代码地图与使用边界见 [BACKUPS.md](BACKUPS.md)。新增 `site-backup-data.ts` 的白名单数据快照、事务恢复与并发检查；`backup-archive.ts` 的私有 R2 历史、图片校验、有限重试与保留策略；`backup-zip.ts` 的流式 ZIP 和浏览器离线验包。`worker/index.ts` 增加 scheduled，根配置每五分钟唤醒，业务规则每天北京时间 04:00 生成一份。未迁移表结构。头像/背景改为不可变版本对象并保留旧路径兼容。备份接口保持浏览器 Session/CSRF，不授予内容插件或 Agent 额外备份权限。
 
 恢复后的封面查重使用迁移 `0028_restored_cover_hashes.sql`。完整备份携带当前封面对应的原上传哈希，旧清单可利用留存的同用户回执。百度单 ZIP 支持 ZIP64，秒传缺少元数据时按完整路径和大小回查。恢复面板在同一标签页按备份和预览指纹续跑。兼容旧标签与大文件的验收见 `tests/site-backup-data.test.mjs`、`tests/backup-zip.test.ts` 和 `tests/backup-archive.test.mjs`。
+
+离线导入在 `app/lib/backup/archive-assets.ts` 核对当前用户备份区的图片。小包按键读取元数据，大包按 R2 游标分页，已取消 300 张的核对上限。对象键、大小、图片类型和 CRC32 必须匹配，有 R2 原生 SHA-256 时也要一致。中断后重新选择同一组分包会重新核对存储，分页出错或备份锁失效时不保存部分结果。已完成的导入重复确认不会重写记录。
 
 ### 百度网盘备份接入 OpenList
 

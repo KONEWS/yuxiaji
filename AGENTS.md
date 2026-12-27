@@ -6,7 +6,7 @@
 - 本项目只处理月下集网站及其 Hermes 接口、Skill、下载和归档链路。Hermes 的独立运行环境、记忆、语音和模型计费问题不属于本项目范围。
 - 先读 `docs/PROJECT_CONTEXT.md`、`README.md`；涉及 Hermes、网盘归档或迁移时再读 `SELF_HOSTING.md` 和相关代码。
 - `docs/PROJECT_CONTEXT.md` 已记录代码地图、Agent 接口契约、已发现的文档与实现差异及检查基线。以当前源代码为准，修复后更新相关说明。
-- GitHub 仓库为 `KONEWS/yuxiaji`，生产分支为 `master`；部署和后续更新读取 `docs/GITHUB_CLOUDFLARE.md`。GitHub Actions 会验证所有推送/PR，并在 `master` 检查通过后自动部署；提交前核对本次是否已获生产更新授权。
+- GitHub 仓库为 `KONEWS/yuxiaji`，生产分支为 `master`。部署和后续更新读取 `docs/GITHUB_CLOUDFLARE.md`。GitHub Actions 对 PR、`master` 推送和手动运行执行检查。合并到 `master` 可能触发生产部署，提交前核对本次是否已获生产更新授权。
 - 用户会在同一项目开另一个会话修复网站和 Hermes 连接问题。编辑前核对 `git status`/差异，保留其他会话和用户的改动；遇到同一文件的并发修改先协调，不覆盖、不重置。
 
 ## 实现边界
@@ -22,8 +22,8 @@
 
 ## 验证
 
-- 使用现有 npm 锁文件和脚本。Wrangler 和 Miniflare 要求 Node `>=22.19.0`。
-- GitHub Actions 使用 Node `22.22.2`，运行 `npm ci`、`npm run check`、`npm test`；`npm test` 包含构建，不必重复构建。部署使用同次运行已测试的产物。
+- 使用现有 npm 锁文件和脚本。项目要求 Node `>=22.24.0 <23`，本地与 GitHub Actions 均按 `.nvmrc` 选择版本。
+- GitHub Actions 依次运行 `npm run audit:deps`、`npm ci`、`npm run check`、`python3 -B tests/openlist_backup_test.py`、`npm test` 和浏览器回归。`npm test` 包含构建，不必重复构建。部署使用同次运行已测试的产物。
 - 常规检查：`npx tsc --noEmit`、`npm run lint`。
 - 存储关联/画廊分批查询检查：`npm run test:storage`。
 - Agent 番剧排期代理检查：`node --test tests/airing-api.test.mjs`。

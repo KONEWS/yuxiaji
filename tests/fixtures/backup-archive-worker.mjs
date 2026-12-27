@@ -12,6 +12,7 @@ import * as background from "../../app/api/background/route.ts";
 import { createSession, hashPassword } from "../../app/lib/admin-auth.ts";
 import { backupSha256, downloadBackupArchive, listBackupArchives, parseArchiveManifest, rewriteRestoredBackupUrls, runScheduledBackup } from "../../app/lib/backup-archive.ts";
 import { exportSiteBackup, parseSiteBackup, siteBackupFingerprint } from "../../app/lib/site-backup-data.ts";
+import { backupCrc32 } from "../../app/lib/backup-zip.ts";
 
 // This fixture only runs against ephemeral local D1/R2 bindings.
 const testWorker = {
@@ -45,6 +46,18 @@ const testWorker = {
         if (!object) return new Response("Not found", { status: 404 });
         return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType || "application/octet-stream" } });
       }
+      if (url.pathname === "/__test/backup-blobs") {
+        const prefix = `backups-v2/${await backupSha256(env.DEFAULT_USER_ID)}/blobs/`;
+        for (const [hash, data, metadata = {}] of await request.json()) {
+          const bytes = Uint8Array.from(data);
+          await env.BUCKET.put(prefix + hash, bytes, {
+            sha256: await backupSha256(bytes),
+            httpMetadata: { contentType: metadata.contentType ?? "image/png" },
+            customMetadata: { crc32: String(metadata.crc32 ?? backupCrc32(bytes)) },
+          });
+        }
+        return Response.json({ ok: true });
+      }
       if (url.pathname === "/__test/objects") {
         const prefix = url.searchParams.get("prefix") || "";
         let cursor;
@@ -54,7 +67,9 @@ const testWorker = {
           keys.push(...result.objects.map((object) => object.key));
           cursor = result.truncated ? result.cursor : undefined;
         } while (cursor);
-        if (request.method === "DELETE" && keys.length) await env.BUCKET.delete(keys);
+        if (request.method === "DELETE") {
+          for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
+        }
         return Response.json({ keys });
       }
       if (url.pathname === "/__test/data") {
