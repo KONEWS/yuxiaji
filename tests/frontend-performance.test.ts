@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CacheWriteQueue, discardClientCache, flushClientCache, queueClientCache } from "../app/lib/client-cache.ts";
 import { changeTagAliases } from "../app/lib/tag-aliases.ts";
-import { normalizeTagPreferences, tagDisplayName } from "../app/lib/constants.ts";
+import { normalizeMediaMetadata, normalizeTagPreferences, tagDisplayName } from "../app/lib/constants.ts";
 import { collectionPage, pageNumbers } from "../app/lib/collection-page.ts";
 import { collectionNumber, collectionQuery, collectionResults } from "../app/lib/collection-number.ts";
 import { galleryCollection, galleryPageStarts, gallerySizes, refreshGalleryGroup } from "../app/lib/gallery-layout.ts";
@@ -829,6 +829,76 @@ test("archive review groups per-image sources with work sources, without exposin
   ], 0);
   assert.deepEqual(rows.map(row => row.related), [[2, 3], [1, 3], [1, 2], []]);
   assert.doesNotMatch(JSON.stringify(rows), /example|other/);
+});
+
+test("archive review never counts shared music pages, images or storage manifests as audio duplicates", () => {
+  const shared = {
+    title: "Track", musicArtist: "Band", musicAlbum: "Album", sourceUrl: "album", twitterSource: "post", pixivPid: "123",
+    images: [{ sourceUrl: "sleeve", imageHash: "a".repeat(64) }],
+    storageLinks: [{ provider: "local", state: "verified", objectCount: 1, manifestSha256: "b".repeat(64) }],
+  } satisfies Partial<Anime>;
+  const rows = archiveReview([
+    entry(1, { ...shared, mediaType: "music" }),
+    entry(2, { ...shared, mediaType: "music" }),
+    entry(3, { ...shared, mediaType: "music", title: "Other" }),
+    entry(4, { ...shared, mediaType: "visual" }),
+    entry(5, { ...shared, mediaType: "video" }),
+  ], 0);
+  assert.deepEqual(rows.map(row => row.related), [[], [], [], [5], [4]]);
+});
+
+test("archive review matches files despite renaming and compares decoded music only within the same edition and format", () => {
+  const file = "a1".repeat(32);
+  const pcm = "b2".repeat(32);
+  function song(id: number, identifiers: Record<string, string>, fields: Partial<Anime> = {}) {
+    return entry(id, { mediaType: "music", title: "New Track", musicAlbum: "EP", ...fields,
+      metadata: normalizeMediaMetadata({ identifiers: { audioPcmSha256: pcm, audioSampleRate: "44100", audioChannels: "2", ...identifiers } }) });
+  }
+  const rows = archiveReview([
+    song(1, { audioFileSha256: file }),
+    song(2, { audioFileSha256: file.toUpperCase() }, { title: "Renamed" }),
+    song(3, { audioFileSha256: "c".repeat(64), audioPcmSha256: pcm.toUpperCase() }, { title: "new   track", musicAlbum: "ＥＰ" }),
+    song(4, {}, { title: "New Track (TV Size)" }),
+    song(5, {}, { musicAlbum: "Album" }),
+    song(6, { audioChannels: "1" }),
+    song(7, { audioSampleRate: "48000" }),
+    song(8, { audioPcmSha256: "d".repeat(64) }),
+    song(9, { audioFileSha256: file }),
+  ], 0);
+  assert.deepEqual(rows.map(row => row.related), [[2, 9, 3], [1, 9], [1, 9], [], [], [], [], [], [1, 2, 3]]);
+  assert.deepEqual(rows.filter(row => row.flags.includes("疑似重复")).map(row => row.id), [1, 2, 3, 9]);
+  assert.doesNotMatch(JSON.stringify(rows), /(?:a1|b2){32}/i);
+});
+
+test("archive review rejects malformed or incomplete music evidence", () => {
+  const pcm = "a".repeat(64);
+  for (const [audioPcmSha256, audioSampleRate, audioChannels] of [
+    ["z".repeat(64), "44100", "2"], [pcm, "", "2"], [pcm, "48000", "0"], [pcm, "44.1", "2"], [pcm, "44100", "-2"],
+  ]) {
+    const metadata = normalizeMediaMetadata({ identifiers: { audioFileSha256: "short", audioPcmSha256, audioSampleRate, audioChannels } });
+    const rows = archiveReview([1, 2].map(id => entry(id, { mediaType: "music", title: "Song", metadata })), 0);
+    assert.deepEqual(rows.map(row => row.related), [[], []]);
+  }
+});
+
+test("archive review accepts local music sources only with a file digest and a verified local path", () => {
+  const link = { provider: "local", state: "verified", verifiedAt: 1, path: "private.flac" } as const;
+  const local = { mediaType: "music", source: "local", storageLinks: [link] } satisfies Partial<Anime>;
+  function source(id: number, fields: Partial<Anime> = {}) {
+    return entry(id, { ...local, metadata: normalizeMediaMetadata({ identifiers: { audioFileSha256: String(id).repeat(64) } }), ...fields });
+  }
+  const rows = archiveReview([
+    source(1),
+    source(2, { metadata: normalizeMediaMetadata({ identifiers: { audioFileSha256: "invalid" } }) }),
+    source(3, { source: "manual" }),
+    source(4, { storageLinks: [{ ...link, provider: "cloud" }] }),
+    source(5, { storageLinks: [{ ...link, state: "linked" }] }),
+    source(6, { storageLinks: [{ ...link, path: " " }] }),
+    source(7, { mediaType: "video" }),
+  ], 91 * 86400000);
+  assert.deepEqual(rows[0].flags, ["验证超过 90 天"]);
+  assert.deepEqual(rows.filter(row => row.flags.includes("缺来源")).map(row => row.id), [2, 3, 4, 5, 6, 7]);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
 });
 
 test("pagination restores only within the matching library and validates detail markers", () => {

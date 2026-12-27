@@ -16,7 +16,8 @@ function ReviewList({ items, open }: { items: Anime[]; open: (id: number) => voi
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   return <>
-    <p>范围为全部媒体，按已保存的归档记录统计，未连接网盘实测。各项可重叠，疑似重复仅供核对。</p>
+    <p>按全部媒体已保存的归档记录统计，未连接网盘实测。各项可重叠，疑似重复仅供核对。</p>
+    {issue === "疑似重复" && <p>音乐只提示文件校验值相同，或曲名、专辑相同且音轨一致的条目。共用来源页或封面不会触发提示。缺少音频校验值时跳过比对。</p>}
     <div className="review-filters">{issues.map(name => <button key={name} aria-pressed={issue === name}
       onClick={() => { setIssue(issue === name ? null : name); setLimit(40); }}>
       {name} · {rows.filter(row => row.flags.includes(name)).length}
