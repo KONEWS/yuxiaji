@@ -86,7 +86,15 @@ systemctl --user start yuexiaji-openlist-backup.service
 journalctl --user -u yuexiaji-openlist-backup.service -n 20 --no-pager
 ```
 
-计时器每五分钟检查，失败后从本地暂存续跑。验收时确认「网盘连接」出现新文件名，并通过 OpenList 回查文件名与大小。下载真实文件后可运行下文的隔离恢复演练。OpenList 账户和口令只保存在服务器上，`external_service_credentials` 中历史百度 OAuth 记录可留待单独清理。本次升级无需 D1 迁移。
+服务器从每小时第 02 分钟开始，每五分钟检查一次，避开 Worker 的整五分钟定时任务。两者使用同一把备份锁。已有计时器升级时，确认当前服务执行结束，再运行 `systemctl --user daemon-reload` 和 `systemctl --user restart yuexiaji-openlist-backup.timer`。用 `systemctl --user list-timers yuexiaji-openlist-backup.timer` 核对下次触发时间。
+
+拉取任务、读取分块和报告结果时，临时网络错误、部分 5xx、408 和明确标记为 `backup_busy` 的 409 最多额外重试两次，分别等待 4–6 秒和 12–14 秒。401 和其他冲突留给后续定时检查。OpenList 上传中断先核对远端文件，防止重复写入。校验成功的暂存 ZIP 在收到完成回执后清理。
+
+错误日志记录阶段、耗时、异常类型、HTTP 状态、允许的错误码和格式有效的 Cloudflare 请求编号，不记录请求头或响应正文。遇到 401 时，`code=unauthorized` 表示响应明确报告了认证失败，`code=unknown` 表示未识别出具体原因。
+
+CI 在 Linux 上运行 `python3 -B tests/openlist_backup_test.py`。Windows 可用 `python -B tests/openlist_backup_test.py`。这 8 项测试使用临时目录和模拟连接，无需凭据或网盘。实际服务仍须在 Linux 上运行并取得文件锁。
+
+验收时确认「网盘连接」出现新文件名，并通过 OpenList 回查文件名与大小。下载真实文件后可运行下文的隔离恢复演练。OpenList 账户和口令只保存在服务器上，`external_service_credentials` 中历史百度 OAuth 记录可留待单独清理。本次升级无需 D1 迁移。
 
 ## 完整性和失败处理
 

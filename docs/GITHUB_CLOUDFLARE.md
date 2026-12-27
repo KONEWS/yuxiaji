@@ -46,7 +46,7 @@ FROM admin_account WHERE two_factor_enabled=1;
 建议在功能分支修改，通过 Pull Request 审阅后合并到 `master`。在具备仓库写入权限的 ChatGPT/Codex 环境中，后续 Agent 可按照同样的流程提交修改。
 
 - 向 `master` 推送、Pull Request 和手动运行都会先执行 `npm run audit:deps`。该步骤显式开启锁文件审计，覆盖运行、开发、可选和对等依赖。遇到高危、严重漏洞或审计服务不可用时停止。普通安装保留 `.npmrc` 中的 `audit=false`，避免重复查询。
-- 审计通过后执行 `npm ci`、`npm run check` 和 `npm test`。`npm test` 包含构建和常规回归测试，随后使用锁定的 Playwright 安装 Chromium 和系统依赖，运行 `npm run test:browser`。桌面、手机及快速跨断点回归复用同一份构建。失败时不会上传发布产物。
+- 审计通过后执行 `npm ci`、`npm run check`、`python3 -B tests/openlist_backup_test.py` 和 `npm test`。Python 测试离线模拟 OpenList 连接。`npm test` 包含构建和常规回归测试，随后使用锁定的 Playwright 安装 Chromium 和系统依赖，运行 `npm run test:browser`。桌面、手机及快速跨断点回归复用同一份构建。失败时不会上传发布产物。
 - 验证和部署任务均从根目录 `.nvmrc` 读取 Node.js 版本，项目要求 `>=22.24.0 <23`。独立部署任务使用 Wrangler `4.177.0` 和根 `wrangler.jsonc` 发布分块模块。Vite 插件只负责构建，会提示忽略 Wrangler 的 `rules`、`no_bundle`，部署任务仍需这两项。
 - `master` 推送（包括合并 Pull Request）通过检查后进入生产流程。验证任务用 `deployments: read` 按时间倒序查询 GitHub 的 [production 部署记录](https://docs.github.com/en/graphql/reference/deployments)。仅当最新记录明确属于 `master`、状态成功、提交是当前提交的祖先，且两次提交之间只有根目录 Markdown 或 `docs/` 内容变化时才跳过发布。前一笔代码尚未发布时，后续文档提交仍会带上全部代码差异。
 - 历史查询失败、记录缺失或有歧义、最新部署未成功或提交无法核实时，保留全部生产检查和审批。手动运行在 `master` 上始终进入生产流程，其他分支只执行检查。手动回滚、外部发布或环境记录失真后须核对实际 Worker 版本，按授权手动运行最新 `master` 流程。

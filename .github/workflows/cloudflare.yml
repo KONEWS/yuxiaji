@@ -46,6 +46,8 @@ jobs:
         run: npm ci
       - name: Check types and lint
         run: npm run check
+      - name: Test OpenList retries with simulated connections
+        run: python3 -B tests/openlist_backup_test.py
       - name: Build and run all tests
         run: npm test
       - name: Install locked Chromium and browser dependencies

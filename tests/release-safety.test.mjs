@@ -439,6 +439,19 @@ test("npm audits the complete lock before install and rejects raised severities 
   assert.ok(!readdirSync(directory).some(name => name.startsWith("yuexiaji-audit-")));
 });
 
+test("OpenList checks run in CI and polling is two minutes after the backup cron", () => {
+  const { verify } = parseYaml(readFileSync(".github/workflows/cloudflare.yml", "utf8")).jobs;
+  const check = verify.steps.find(step => step.run === "python3 -B tests/openlist_backup_test.py");
+  assert.ok(check && !check.if && !check["continue-on-error"]);
+  const { config } = ts.parseConfigFileTextToJson("wrangler.jsonc", readFileSync("wrangler.jsonc", "utf8"));
+  assert.deepEqual(config.triggers.crons, ["*/5 * * * *"]);
+  const timer = readFileSync("scripts/systemd/yuexiaji-openlist-backup.timer", "utf8");
+  // Any additional trigger (including OnBootSec) could reintroduce a collision.
+  assert.deepEqual(timer.match(/^On\w+=.*$/gm), ["OnCalendar=*:2/5"]);
+  assert.match(timer, /^AccuracySec=1s$/m);
+  assert.match(timer, /^Persistent=true$/m);
+});
+
 test("release actions are pinned and the same commit's complete artifact moves from verify to deploy", () => {
   const workflow = file => parseYaml(readFileSync(".github/workflows/" + file, "utf8"));
   const { verify, deploy } = workflow("cloudflare.yml").jobs;

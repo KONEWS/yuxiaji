@@ -577,6 +577,18 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   const status = () => api("/api/backup/providers");
   assert.equal((await status()).body.providers[0].ready, false);
 
+  // The server retries only an explicitly busy lease, not every HTTP 409.
+  const lease = backupPrefix + "lock.json";
+  await putObject(lease, JSON.stringify({ expiresAt: Date.now() + 120000 }), "application/json");
+  try {
+    const blocked = await runner("action=poll");
+    assert.equal(blocked.status, 409);
+    assert.deepEqual(await blocked.json(), { error: "backup_busy" });
+  } finally {
+    await deleteObject(lease);
+  }
+  assert.equal((await status()).body.providers[0].ready, false);
+
   await putObject(sources[0].key, Buffer.concat([images[0], Buffer.alloc(4 * 1024 * 1024, 0x3a)]));
   assert.equal((await api("/__test/cron", { now: clock })).status, 200);
   const poll = async (now) => {
@@ -594,7 +606,9 @@ test("OpenList backup access is scoped and resumable, and its confirmed ZIP rest
   assert.equal(view.configured, true);
   assert.equal(view.ready, true);
   assert.equal(view.lastBackup, null);
-  assert.equal((await runner("id=another&offset=0")).status, 409);
+  const wrongArchive = await runner("id=another&offset=0");
+  assert.equal(wrongArchive.status, 409);
+  assert.deepEqual(await wrongArchive.json(), { error: "no_pending_backup" });
   assert.equal((await runner("id=" + job.id + "&offset=-1")).status, 400);
   assert.equal((await runner("action=fail", { id: job.id, stage: "upload" })).status, 200);
   assert.match((await status()).body.providers[0].backupStatus, /未确认/);

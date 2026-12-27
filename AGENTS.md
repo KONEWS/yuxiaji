@@ -23,7 +23,7 @@
 ## 验证
 
 - 使用现有 npm 锁文件和脚本。项目要求 Node `>=22.24.0 <23`，本地与 GitHub Actions 均按 `.nvmrc` 选择版本。
-- GitHub Actions 依次运行 `npm run audit:deps`、`npm ci`、`npm run check`、`npm test` 和浏览器回归。`npm test` 包含构建，不必重复构建。部署使用同次运行已测试的产物。
+- GitHub Actions 依次运行 `npm run audit:deps`、`npm ci`、`npm run check`、`python3 -B tests/openlist_backup_test.py`、`npm test` 和浏览器回归。`npm test` 包含构建，不必重复构建。部署使用同次运行已测试的产物。
 - 常规检查：`npx tsc --noEmit`、`npm run lint`。
 - 存储关联/画廊分批查询检查：`npm run test:storage`。
 - Agent 番剧排期代理检查：`node --test tests/airing-api.test.mjs`。
