@@ -179,11 +179,14 @@
 .moon-landscape { display: block; width: 100%; aspect-ratio: 300/114; }
 .landscape-options span { display: flex; align-items: center; padding: 0 15px; height: 46px; gap: 9px; font-weight: 650; }
 .landscape-options small { font-size: 12px; font-weight: 400; color: var(--muted); }
-.landscape-options span::after {
-  content: ""; margin-left: auto; display: grid; place-items: center; width: 18px; height: 18px;
+.landscape-options .theme-check {
+  margin-left: auto; flex: none; width: 20px; height: 20px;
   border-radius: 50%; border: 1px solid var(--control-border);
+  fill: none; stroke: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round;
 }
-.landscape-options button[aria-pressed=true] span::after { content: "✓"; background: var(--control-focus); color: var(--paper); border-color: transparent; }
+.landscape-options button[aria-pressed=true] .theme-check {
+  background: var(--control-focus); border-color: transparent; stroke: var(--paper);
+}
 .preferences-sidebar ~ .preferences-content .preferences-group h3 { margin: 0; font-size: 14px; color: var(--ink); letter-spacing: 0; font-weight: 550; }
 .preferences-sidebar ~ .preferences-content .preferences-details { padding: 14px 0; display: flex; align-items: center; gap: 14px; }
 .preferences-sidebar ~ .preferences-content .color-options { flex: 1; margin: 0; gap: 10px; }

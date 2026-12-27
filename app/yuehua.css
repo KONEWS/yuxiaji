@@ -85,7 +85,7 @@
 .theme-yuehua .yuehua-sliding > button { position: relative; z-index: 1; transition: color .2s ease; }
 .theme-yuehua .yuehua-sliding > button.active { background: transparent; box-shadow: none; border-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
-  .theme-yuehua .yuehua-slide-ready::before { transition: none; }
+  .theme-yuehua .yuehua-sliding::before { transition: none; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .theme-yuehua .yuehua-sliding::before { background: #f3f0f8; }
