@@ -942,6 +942,85 @@ screens("restored shared photos download only wall previews and reuse the distin
   assert.equal(downloads.length, 2);
 }, 2);
 
+const waitForDisplay = (page, width) => page.waitForFunction(
+  expected => document.querySelector(".viewer-image img:not(.viewer-preview)")?.naturalWidth === expected, width,
+);
+
+async function openGallerySequence({ db, worker, page, control }, onSecondDisplay) {
+  await seedGalleryPair(worker);
+  await db.prepare("UPDATE user_subjects SET type='visual',thumbnail='/api/media-assets?v=000123&ref=' || id").run();
+  const displays = [];
+  control.before = async ({ path, url, route }) => {
+    if (path !== "/api/media-assets") return;
+    const ref = url.searchParams.get("ref");
+    const preview = url.searchParams.has("preview");
+    if (!preview) displays.push(ref);
+    // Use distinct sizes to detect a stale first photo or the wrong resolution.
+    if (ref !== "2") return;
+    if (!preview) await onSecondDisplay?.();
+    await route.fulfill({ path: preview ? "public/favicon-32.png" : "public/favicon-192.png", contentType: "image/png" });
+    return true;
+  };
+  await page.goto("/?media=visual&status=all&sort=oldest");
+  const first = page.locator(".gallery-picture").first();
+  await first.waitFor();
+  assert.deepEqual(displays, []);
+  await first.click();
+  await waitForDisplay(page, 8);
+  return displays;
+}
+
+screens("gallery viewer preloads one display and shares the request while showing the selected preview", async fixture => {
+  const { page } = fixture;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    const displays = await openGallerySequence(fixture, () => {
+      started.resolve();
+      return release.promise;
+    });
+    await started.promise;
+    assert.deepEqual(displays, ["1", "2"]);
+    await action(page, "下一张").click();
+    await page.waitForFunction(() => document.querySelector(".viewer-image img.viewer-preview")?.naturalWidth === 32);
+    assert.ok(await page.locator(".viewer-image img.viewer-preview").isVisible());
+    release.resolve();
+    await waitForDisplay(page, 192);
+    await page.locator(".viewer-image img.viewer-preview").waitFor({ state: "hidden" });
+    assert.equal(displays.filter(ref => ref === "2").length, 1);
+  } finally { release.resolve(); }
+}, 3);
+
+test("gallery viewer respects data saver while allowing explicit navigation", { timeout: 60000 }, async t => {
+  const current = await fixture(t, 390, 3);
+  const { page } = current;
+  await page.addInitScript(() => Object.defineProperty(navigator, "connection", { value: { saveData: true } }));
+  const displays = await openGallerySequence(current);
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(displays, ["1"]);
+  await page.keyboard.press("ArrowRight");
+  await waitForDisplay(page, 192);
+  assert.deepEqual(displays, ["1", "2"]);
+});
+
+test("gallery viewer can turn back while the next display is still downloading", { timeout: 60000 }, async t => {
+  const current = await fixture(t, 1440, 3);
+  const { page } = current;
+  const release = Promise.withResolvers();
+  try {
+    const displays = await openGallerySequence(current, () => release.promise);
+    await page.keyboard.press("ArrowRight");
+    await page.locator(".viewer-preview").waitFor();
+    await page.keyboard.press("ArrowLeft");
+    await waitForDisplay(page, 8);
+    release.resolve();
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.locator(".viewer-image img").evaluate(img => img.naturalWidth), 8);
+    assert.equal(await action(page, "上一张").isDisabled(), true);
+    assert.equal(displays.includes("3"), false);
+  } finally { release.resolve(); }
+});
+
 screens("correcting a rejected gallery create replaces the invalid payload but keeps the key", async ({ page, db, writes, shot }) => {
   await openLibrary(page);
   await addButton(page).click();

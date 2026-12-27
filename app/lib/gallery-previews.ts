@@ -32,12 +32,34 @@ export function distantPrefetchEnabled() {
   catch { return false; }
 }
 
-export function canPrefetchGallery(distant = false) {
+export function canPrefetchGallery(mode: "near" | "distant" | "display" = "near") {
   const connection = (navigator as Navigator & {
     connection?: { saveData?: boolean; type?: string; effectiveType?: string };
   }).connection;
   if (previewPrefetchPaused() || connection?.saveData || document.hidden) return false;
-  return !distant || (distantPrefetchEnabled() && connection?.type !== "cellular" && !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? ""));
+  if (mode === "near") return true;
+  if (connection?.type === "cellular" || ["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")) return false;
+  return mode === "display" || distantPrefetchEnabled();
+}
+
+// Hold only the compressed file for the next step. Long illustrations can
+// cost over 90 MiB apiece when decoded, even for a small WebP download.
+export function prefetchGalleryDisplay(src: string) {
+  if (galleryStore(src) !== "displays") return;
+  let resource: ReturnType<typeof acquireGalleryImage>;
+  function update() {
+    resource?.release();
+    resource = canPrefetchGallery("display") ? acquireGalleryImage(src, "background") : undefined;
+  }
+  function stop() {
+    resource?.release();
+    document.removeEventListener("visibilitychange", update);
+    window.removeEventListener(galleryCleared, stop);
+  }
+  update();
+  document.addEventListener("visibilitychange", update);
+  window.addEventListener(galleryCleared, stop);
+  return stop;
 }
 
 export function wallSnapshot(items: GalleryPhoto[], finished = false) {
@@ -59,7 +81,7 @@ function downloadPreview(src: string) {
   if (downloaded.has(src) || downloading.has(src) || ready.has(src) || pending.has(src)) return;
   downloading.add(src);
   const current = generation;
-  const resource = acquireGalleryImage(previewUrl(src), true);
+  const resource = acquireGalleryImage(previewUrl(src), "background");
   if (resource) return resource.url.then(url => {
     if (current === generation && url.startsWith("blob:")) rememberDownload(src);
   }).finally(() => { resource.release(); downloading.delete(src); });
@@ -92,7 +114,7 @@ function loadPreview(src: string, background: boolean, fallback = false) {
   image.fetchPriority = background ? "low" : "auto";
   const current = generation;
   const url = fallback ? src : previewUrl(src);
-  const resource = acquireGalleryImage(url, background);
+  const resource = acquireGalleryImage(url, background ? "background" : "visible");
   let handedOff = false;
   let timeout: number | undefined;
   const request = (async () => {
@@ -121,7 +143,7 @@ export async function prepareWall(items: GalleryPhoto[], signal: AbortSignal, mo
   let next = 0;
   async function load() {
     while (!signal.aborted && next < items.length) {
-      if (background && !canPrefetchGallery(mode === "distant")) return;
+      if (mode !== "visible" && !canPrefetchGallery(mode)) return;
       const index = next++;
       const { src, image } = items[index];
       // Don't contact arbitrary third-party hosts before the user opens that page.
@@ -146,7 +168,7 @@ export async function prefetchGallery(entries: GalleryPhoto[], starts: number[],
   const end = starts[page + 1] ?? entries.length;
   const nearEnd = starts[page + 3] ?? entries.length;
   await prepareWall(entries.slice(end, nearEnd), signal, "near");
-  if (signal.aborted || !canPrefetchGallery(true)) return;
+  if (signal.aborted || !canPrefetchGallery("distant")) return;
   // Only continue beyond the next two pages if explicitly enabled.
   // If they jumped ahead, fill any skipped pages last.
   await prepareWall(entries.slice(nearEnd), signal, "distant");

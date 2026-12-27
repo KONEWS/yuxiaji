@@ -75,6 +75,7 @@ test("image cache shares requests, isolates sessions, clears selectively and rej
     try { return await image.url; } finally { image.release(); }
   }
   await start();
+  assert.equal(acquireGalleryImage(preview, "existing"), undefined);
   const urls = await Promise.all([load(preview), load(preview), load(display)]);
   assert.match(urls[0], /^blob:/);
   assert.equal(urls[0], urls[1]);
@@ -121,4 +122,23 @@ test("image cache shares requests, isolates sessions, clears selectively and rej
   await clearLibrarySnapshots("all");
   assert.equal(records.snapshots.size, 0);
   assert.ok((await measureGalleryCache()).every(row => !row.bytes && !row.count));
+
+  const started = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", (url, { signal, priority }) => {
+    started.resolve({ signal, priority });
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  const ahead = acquireGalleryImage(display, "background");
+  const { signal, priority } = await started.promise;
+  assert.equal(priority, "low");
+  ahead.release();
+  const selected = acquireGalleryImage(display);
+  assert.equal(selected.url, ahead.url, "viewer takes over the pending prefetch");
+  await Promise.resolve();
+  assert.equal(signal.aborted, false);
+  selected.release();
+  await Promise.resolve();
+  assert.equal(signal.aborted, true, "leaving the image cancels a download nobody needs");
+  assert.equal(await selected.url, display);
+  assert.equal(acquireGalleryImage(display, "existing"), undefined);
 });
