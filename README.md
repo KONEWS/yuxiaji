@@ -195,12 +195,12 @@ npm run dev
 - 标签别名需要 D1 迁移 `0033_tag_aliases.sql`。已保存的账号别名优先于浏览器旧记录，包括主动清空的结果。
 - Agent 上传统计需要 D1 迁移 `0034_agent_upload_usage.sql`。已有回执保留原样，统计从功能启用时开始。
 - 背景构图需要 D1 迁移 `0029_background_and_library.sql`，增加背景构图偏好列和按用户、更新时间排序的收藏索引。
-- `media_storage_links` 为所有媒体类型提供一对多的网盘/归档关联；只存储地址和元数据，不存原图或网盘登录凭据。
+- `media_storage_links` 为所有媒体类型提供一对多的网盘/归档关联，只存储地址和元数据，不存原图或网盘登录凭据。迁移 `0035_storage_archive_uniqueness.sql` 约束同一用户、媒体和网盘下的归档操作键和完整位置。升级前先[检查存量重复关联](docs/GITHUB_CLOUDFLARE.md#0035-归档唯一性检查)。
 - 浏览器通过同源 `/api` 调用服务；管理端点受管理员会话保护，Agent 端点按 Bearer Token 身份和权限隔离。
 
 ## 数据库迁移
 
-迁移文件位于 `drizzle/`。新环境或包含新迁移的版本，在部署前按目标环境执行；备份生产数据并确认目标数据库后再运行：
+迁移文件位于 `drizzle/`。常规发布由 Actions 应用目标库中尚未执行的迁移。以下命令会操作远端数据库，仅供已获授权、已核对目标和备份的手动流程使用。
 
 ```bash
 npx wrangler d1 migrations apply yuexiaji-db --remote --config wrangler.jsonc
@@ -216,14 +216,19 @@ npm run db:generate
 
 ## 检查与部署
 
+### 本地检查
+
 ```bash
 npm run audit:deps
+npm ci
 npm run check
+python3 -B tests/openlist_backup_test.py
 npm test
-npm run deploy:built
+npx playwright install --only-shell chromium webkit
+npm run test:browser
 ```
 
-`npm test` 构建 Worker 后运行本地测试，覆盖双 WebP 上传与去重、内容 MCP/OAuth、存储、放送、登录、偏好与媒体保存等。全部通过后生成发布校验记录。`npm run deploy:built` 先核对当前分支、测试产物及 D1 迁移历史，再应用远端迁移、查询表名、核对实际列定义、索引和触发器，全部通过后部署 Worker，最后只读验证 OAuth 表和线上协议。详见[部署说明](docs/GITHUB_CLOUDFLARE.md)。也可执行 `npm run deploy` 一次完成检查、构建、测试和生产部署。
+Windows 上可使用 `python -B tests/openlist_backup_test.py`。Python 测试模拟 OpenList 连接。`npm test` 构建 Worker 后运行常规回归，覆盖双 WebP 上传与去重、内容 MCP/OAuth、存储、放送、登录、偏好、媒体保存和[四分包隔离恢复](docs/BACKUPS.md#隔离恢复演练)。测试通过后生成构建校验记录。浏览器回归使用同一份构建。
 
 ### 源码入口
 
@@ -231,17 +236,21 @@ npm run deploy:built
 
 ### 本地浏览器回归
 
-`npm ci` 安装锁定版本的 Playwright。先执行 `npm test` 生成已测试的 Worker 与静态文件，用 `npx playwright install --only-shell chromium` 准备浏览器，再运行 `npm run test:browser`。Linux 可在安装浏览器时加 `--with-deps`。本机已安装 Chrome 或 Edge 时，可以将 `REVIEW_BROWSER` 设为 `chrome` 或 `msedge`。省略时使用 Playwright 默认 Chromium。`REVIEW_SHOTS` 可指定测试截图目录。此组独立测试以 1440×980 和 390×844 视口为主，另检查 320 至 1440 像素之间的布局断点。测试仅访问本地构建和模拟数据。每例重新创建会话、D1、R2 和浏览器上下文，拦截出站请求，不需要生产凭据。PR 和 master 检查都在同一份构建上运行浏览器回归，失败时阻止发布。
+`npm run test:browser` 运行 Chromium 全套回归和 WebKit 核心流程。两种引擎都覆盖 1440×980 和 390×844 视口。Chromium 另检查 320 至 1440 像素间的布局断点。单独排查 WebKit 时，运行 `npm run test:webkit`。Linux 如需同时安装系统依赖，使用 `npx playwright install --with-deps --only-shell chromium webkit`。
+
+每例重新创建会话、本地 D1、R2 和浏览器上下文，只访问本地构建与模拟数据。`REVIEW_BROWSER=chrome` 或 `REVIEW_BROWSER=msedge` 仅替换 Chromium 通道。`REVIEW_SHOTS` 指定截图目录，WebKit 结果单独放在其 `webkit/` 子目录。
 
 ### 部署配置
 
-生产密钥使用 `wrangler secret put` 配置，不要写入 `wrangler.jsonc`；`dist/server/wrangler.json` 是构建中间产物，生产命令使用根配置。根配置已固定当前生产账户，避免多个 Cloudflare 账户时部署到错误目标。
+生产密钥使用 `wrangler secret put` 配置，不要写入 `wrangler.jsonc`。`dist/server/wrangler.json` 是构建中间产物，生产命令使用根配置。根配置已固定当前生产账户，避免多个 Cloudflare 账户时部署到错误目标。
+
+本地生产发布需另获授权。`npm run deploy:built` 核对分支、测试产物和迁移历史，应用远端迁移，查询表名并核对字段、索引和触发器，然后切换 Worker 并只读验证 OAuth 表及线上协议。`npm run deploy` 会先运行依赖审计、`npm run check` 和 `npm test`。已走 Actions 时不要再执行本地发布。
 
 ## GitHub 与后续更新
 
-完整源码仓库：[KONEWS/yuxiaji](https://github.com/KONEWS/yuxiaji)，生产分支为 `master`。GitHub Actions 会检查每次推送和 Pull Request；`master` 检查通过后，使用同一次运行已测试的构建部署 Cloudflare。
+[KONEWS/yuxiaji](https://github.com/KONEWS/yuxiaji) 的生产分支是 `master`。GitHub Actions 在 Pull Request、推送到 `master` 或手动运行时检查。普通功能分支推送不单独触发。`master` 检查通过后复用本次构建。推送与上次确认成功的生产部署相比仅改动根目录 Markdown 或 `docs/` 时，可以跳过部署。
 
-首次自动部署需要在 GitHub Actions 配置 `CLOUDFLARE_API_TOKEN` Secret 与 `CLOUDFLARE_ACCOUNT_ID` Variable。配置方法、自动/手动部署和后续 Agent 操作步骤见 [GitHub 与 Cloudflare 部署说明](docs/GITHUB_CLOUDFLARE.md)。后续 ChatGPT/Codex 在具备仓库写入权限的环境中，可读取 `AGENTS.md` 后修改、测试并提交；合并或推送到 `master` 即可触发部署。
+首次自动部署需要在 GitHub Actions 配置 `CLOUDFLARE_API_TOKEN` Secret 与 `CLOUDFLARE_ACCOUNT_ID` Variable。配置与发布步骤见[GitHub 与 Cloudflare 部署说明](docs/GITHUB_CLOUDFLARE.md)。当前维护状态和后续工作的启动条件见[维护清单](docs/BACKLOG.md)。
 
 GitHub 保存源码、迁移和协作说明；D1 数据、R2 图片与生产密钥保留在 Cloudflare。`.dev.vars.example` 提供本地配置字段示例，真实 `.dev.vars`、构建产物和备份不提交。
 
@@ -259,7 +268,9 @@ GitHub 保存源码、迁移和协作说明；D1 数据、R2 图片与生产密�
 
 手动创建、继续、上传、下载、预览或恢复备份，更改自动备份设置，触发网盘备份，导入导出收藏 JSON，保存或移除 Bangumi、AnimeSchedule 凭据时，需要再次输入管理员密码。已开启双重验证时，可用新的 6 位动态口令或一枚未使用的恢复码。恢复码只能用一次。丢失验证器后，可用另一枚恢复码关闭两步验证或重新生成恢复码。
 
-账户安全页提供完整备份、历史 ZIP 下载、离线 ZIP 上传及精确恢复。包含收藏、藏品、偏好、放送计划和本站图片；默认每天北京时间 04:00 自动备份，保留 14 天。连接 OpenList 后可每五天复制一份完整 ZIP 到百度网盘。恢复前先保存当前完整备份，数据库写入全部成功才提交，预览后数据变化会拒绝覆盖。旧收藏 JSON 合并导入仍兼容。详见 [备份与恢复](docs/BACKUPS.md)。
+在「设置 → 数据备份」创建完整备份、下载历史 ZIP、上传离线 ZIP 或预览恢复。备份包含收藏、藏品、偏好、放送计划和本站图片。默认每天北京时间 04:00 自动备份，保留 14 天。连接 OpenList 后可每五天复制一份完整 ZIP 到百度网盘。
+
+恢复前会先保存当前完整备份。确认恢复后，备份里没有的现有业务记录会被删除。预览后数据变化会拒绝覆盖。只需合并收藏时，使用「仅收藏数据」中的 JSON 导入。详见[备份与恢复](docs/BACKUPS.md)。
 
 ### 可选接入变量
 
