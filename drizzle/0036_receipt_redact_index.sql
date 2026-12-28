@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS `agent_operations_redact_idx` ON `agent_operations` (`redact_after`,`status_code`,`action`,`retry_safe`) WHERE "agent_operations"."redact_after" IS NOT NULL;
