@@ -5,6 +5,7 @@ import { agentOperations, mediaStorageLinks, userDevices, userSubjectImages, use
 
 import { cleanupDeletedGalleryAssets } from "./gallery-images";
 import { deletedAssets } from "./deletion-assets";
+import { receiptExpirySql } from "./receipt-expiry";
 
 const retention = 30 * 86400000;
 
@@ -45,17 +46,11 @@ export function captureDeletion(db: ReturnType<typeof getDb>, operation: number 
 // Only new receipts with an explicit expiry are eligible. Preserve identity,
 // request digest, result status and every upload receipt used for deduplication.
 export async function expireReceipts(db: D1Database, now = Date.now()) {
-  const due = `SELECT id FROM agent_operations WHERE redact_after <= ? AND status_code BETWEEN 200 AND 499
-      AND action <> 'upload' AND retry_safe=0 ORDER BY redact_after, id LIMIT 100`;
   // Read the exact objects to collect and redact the receipts in the same
   // transaction. Concurrent restores either won before it or cannot start.
-  const [expired] = await db.batch<{ user_key: string; deletion_snapshot: string }>([
-    db.prepare(`SELECT user_key, deletion_snapshot FROM agent_operations
-      WHERE id IN (${due}) AND deletion_snapshot IS NOT NULL`).bind(now),
-    db.prepare(`UPDATE agent_operations
-      SET deletion_snapshot=NULL, response_json='{"code":"receipt_expired","retryable":false}', redact_after=NULL
-      WHERE id IN (${due})`).bind(now),
-  ]);
+  const [expired] = await db.batch<{ user_key: string; deletion_snapshot: string }>(
+    receiptExpirySql.map(query => db.prepare(query).bind(now)),
+  );
   const byUser = new Map<string, string[]>();
   for (const row of expired.results) {
     try {
