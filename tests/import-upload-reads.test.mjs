@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/d1";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import wrangler from "wrangler";
 import { galleryDuplicateQueries, uploadDuplicateQueries } from "../app/lib/duplicate-lookups.ts";
-import { exportCollectionSnapshot, siteBackupGuardStatements } from "../app/lib/site-backup-data.ts";
+import { exportCollectionSnapshot, exportSiteBackup, siteBackupGuardStatements } from "../app/lib/site-backup-data.ts";
 
 const upgrade = "0037_import_upload_lookups.sql";
 const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).sort();
@@ -120,6 +120,45 @@ test("upload hashes keep owner, status, resource, current cover and target bound
   assert.deepEqual(await look().standalone, []);
 });
 
+test("single-part import and restore guards compare nullable fields, ownership and all backup tables", async t => {
+  const db = await localDatabase(t);
+  await db.batch([
+    db.prepare(series + `INSERT INTO user_subjects (id,user_key,type,title,global_score,updated_at)
+      SELECT i,'one','visual','item-'||i,7.5,1 FROM s`).bind(390),
+    db.prepare("INSERT INTO user_subjects (id,user_key,type,title,updated_at) VALUES (400,'two','visual','other',1)"),
+    db.prepare("INSERT INTO user_subject_images (user_key,subject_id,thumbnail,created_at,updated_at) VALUES ('one',1,'/a',1,1)"),
+    db.prepare("INSERT INTO media_storage_links (user_key,media_id,provider,path,created_at,updated_at) VALUES ('one',1,'local','/a',1,1)"),
+    db.prepare("INSERT INTO user_devices (user_key,name,category,price,updated_at) VALUES ('one','test','audio',1.5,1)"),
+    db.prepare("INSERT INTO user_state (user_key,anime_json,updated_at) VALUES ('one','[]',1)"),
+    db.prepare(`INSERT INTO anime_airing_schedule (subject_id,title,weekday,season,year,source,last_checked,created_at,updated_at)
+      VALUES (1,'test',1,'autumn',2026,'custom',1,1,1)`),
+  ]);
+  const snapshot = await exportSiteBackup(db, "one");
+  const guards = () => siteBackupGuardStatements(db, "one", snapshot);
+  for (const analyzed of [false, true]) {
+    if (analyzed) await db.prepare("ANALYZE").run();
+    const rows = await db.batch(guards());
+    assert.equal(rows.length, 12);
+    assert.ok(rows.reduce((sum, r) => sum + r.meta.rows_read, 0) < 390 * 4);
+  }
+  for (const change of [
+    "UPDATE user_subjects SET user_key=CASE id WHEN 390 THEN 'two' ELSE 'one' END WHERE id IN (390,400)",
+    "UPDATE user_subjects SET global_score=NULL WHERE id=1",
+    "UPDATE user_subjects SET updated_at=2 WHERE id=390",
+    "UPDATE user_subject_images SET width=0",
+    "UPDATE media_storage_links SET note='changed'",
+    "UPDATE user_devices SET price=1.51",
+    "UPDATE user_state SET collections_json='[\"new\"]'",
+    "UPDATE anime_airing_schedule SET next_episode=1",
+  ]) {
+    await assert.rejects(db.batch([db.prepare(change), ...guards()]), /malformed JSON/i);
+    await db.batch(guards());
+  }
+  // Do not let SQLite coerce a numeric-looking string to the stored integer.
+  snapshot.tables.user_subjects[0].updated_at = "1";
+  await assert.rejects(db.batch(guards()), /malformed JSON/i);
+});
+
 test("multi-part import guards read each ID directly and detect equal-count changes in any part", async t => {
   const db = await localDatabase(t);
   await db.prepare(series + `INSERT INTO user_subjects (id,user_key,type,title,note,updated_at)
@@ -129,7 +168,7 @@ test("multi-part import guards read each ID directly and detect equal-count chan
   assert.ok(guards().length >= 6);
   await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (3,'two','music','other',1)").run();
   const check = await db.batch(guards());
-  assert.ok(check.reduce((sum, r) => sum + r.meta.rows_read, 0) < 250 * 8);
+  assert.ok(check.reduce((sum, r) => sum + r.meta.rows_read, 0) < 250 * 4);
   for (const change of [
     "UPDATE user_subjects SET title='changed' WHERE id=2",
     "UPDATE user_subjects SET note='changed' WHERE id=250",

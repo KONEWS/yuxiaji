@@ -428,17 +428,21 @@ export function siteBackupGuardStatements(db: D1Database, userKey: string, expec
     statements.push(owned(table) ? count.bind(userKey, expected.tables[table].length) : count.bind(expected.tables[table].length));
     const fields = columns(table);
     const projection = fields.map((field) => `json_extract(value, '$.${field}') AS ${quote(field)}`).join(",");
-    const parts = chunks(expected.tables[table]);
-    // Each multi-part comparison only needs the primary keys in this chunk.
-    // NOT INDEXED keeps SQLite on rowid lookups instead of scanning every
-    // row of the owner index again when planner statistics are absent.
-    const scope = parts.length > 1 && fields.includes("id")
-      ? ` NOT INDEXED${where}${where ? " AND" : " WHERE"} id IN (SELECT id FROM expected)`
-      : where;
-    for (const chunk of parts) {
-      // Equal row counts plus membership of every unique-ID expected row gives
-      // set equality, including removals and newly added rows.
-      const statement = db.prepare(`WITH expected AS (SELECT ${projection} FROM json_each(?)) SELECT CASE WHEN NOT EXISTS (SELECT * FROM expected EXCEPT SELECT ${fields.map(quote).join(",")} FROM ${quote(table)}${scope}) THEN 1 ELSE json('site_backup_conflict') END`);
+    // Drive the join from each chunk. The count above catches additions, and
+    // LEFT JOIN keeps missing or moved rows visible even when counts match.
+    const match = table === "user_state" ? "live.user_key = ?"
+      : "live.id = e.id" + (owned(table) ? " AND live.user_key = ?" : "");
+    // IS NOT compares nullable row values. Unary + removes column affinity so
+    // the comparison retains EXCEPT's distinction between text and numbers.
+    const actual = fields.map(field => `+live.${quote(field)}`).join(",");
+    const wanted = fields.map(field => `e.${quote(field)}`).join(",");
+    const compare = `WITH expected AS (SELECT ${projection} FROM json_each(?))
+      SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM expected e LEFT JOIN ${quote(table)} AS live ON ${match}
+        WHERE (${actual}) IS NOT (${wanted})
+      ) THEN 1 ELSE json('site_backup_conflict') END`;
+    for (const chunk of chunks(expected.tables[table])) {
+      const statement = db.prepare(compare);
       statements.push(owned(table) ? statement.bind(chunk, userKey) : statement.bind(chunk));
     }
   }

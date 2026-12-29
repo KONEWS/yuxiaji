@@ -70,7 +70,6 @@ export function galleryHashKey(metadata: SQLWrapper) {
  * 媒体记录以该表为规范化主数据；user_state.anime_json 仅作为旧 schema 的
  * 非管理兼容列保留，状态 API 不再读取或写入媒体快照。
  */
-
 export const userSubjects = sqliteTable(
   "user_subjects",
   {
