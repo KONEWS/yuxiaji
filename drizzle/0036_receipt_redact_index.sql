@@ -1,1 +1,1 @@
-CREATE INDEX IF NOT EXISTS `agent_operations_redact_idx` ON `agent_operations` (`redact_after`,`status_code`,`action`,`retry_safe`) WHERE "agent_operations"."redact_after" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS `agent_operations_redact_idx` ON `agent_operations` (`redact_after`,`id`,`status_code`,`action`,`retry_safe`) WHERE "agent_operations"."redact_after" IS NOT NULL AND "agent_operations"."status_code" BETWEEN 200 AND 499 AND "agent_operations"."action" <> 'upload' AND "agent_operations"."retry_safe" = 0;

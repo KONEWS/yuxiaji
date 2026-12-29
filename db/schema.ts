@@ -247,12 +247,11 @@ export const agentOperations = sqliteTable(
     index("agent_operations_user_created_idx").on(table.userKey, table.createdAt),
     index("agent_operations_user_upload_idx").on(table.userKey, table.uploadConfirmedAt)
       .where(sql`${table.uploadConfirmedAt} IS NOT NULL`),
-    // expireReceipts 每 5 分钟按 redact_after 找到期回执；四列部分覆盖索引
-    // 让 due 子查询只走索引（id 为 integer 主键，隐含在索引中），
-    // upload/已脱敏的 NULL 行不进索引，避免全表扫描烧 D1 rows read。
+    // Match the expiry batch's ORDER BY even when many deadlines coincide.
+    // Keep ineligible receipts out of the index and cover all remaining checks.
     index("agent_operations_redact_idx")
-      .on(table.redactAfter, table.statusCode, table.action, table.retrySafe)
-      .where(sql`${table.redactAfter} IS NOT NULL`),
+      .on(table.redactAfter, table.id, table.statusCode, table.action, table.retrySafe)
+      .where(sql`${table.redactAfter} IS NOT NULL AND ${table.statusCode} BETWEEN 200 AND 499 AND ${table.action} <> 'upload' AND ${table.retrySafe} = 0`),
   ],
 );
 

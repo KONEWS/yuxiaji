@@ -197,6 +197,7 @@ npm run dev
 - Agent 上传统计需要 D1 迁移 `0034_agent_upload_usage.sql`。已有回执保留原样，统计从功能启用时开始。
 - 背景构图需要 D1 迁移 `0029_background_and_library.sql`，增加背景构图偏好列和按用户、更新时间排序的收藏索引。
 - `media_storage_links` 为所有媒体类型提供一对多的网盘/归档关联，只存储地址和元数据，不存原图或网盘登录凭据。迁移 `0035_storage_archive_uniqueness.sql` 约束同一用户、媒体和网盘下的归档操作键和完整位置。升级前先[检查存量重复关联](docs/GITHUB_CLOUDFLARE.md#0035-归档唯一性检查)。
+- 迁移 `0036_receipt_redact_index.sql` 为定时清理过期回执增加[部分覆盖索引](docs/GITHUB_CLOUDFLARE.md#0036-回执清理索引)，保留原有清理周期和保留期限。
 - 浏览器通过同源 `/api` 调用服务；管理端点受管理员会话保护，Agent 端点按 Bearer Token 身份和权限隔离。
 
 ## 数据库迁移

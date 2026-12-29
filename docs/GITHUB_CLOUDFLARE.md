@@ -93,6 +93,14 @@ Schema 变更必须提交经过审阅的 `drizzle/*.sql` 和对应元数据。�
 2. 迁移 `0035_storage_archive_uniqueness.sql` 仅新增两个局部唯一索引。若遇到重复数据，先在获授权后核实并修正冲突，再复查两项计数。只有部分索引建成且尚未登记迁移时，可通过正常发布流程重跑。两条语句均使用 `IF NOT EXISTS`，无需手动补写迁移记录。已登记 0035 的库不需重放。
 3. 切换 Worker 前由 `verify:production-schema` 检查迁移记录、唯一性、列顺序和筛选条件。同名索引定义错误会阻止切换，需先核对并修复定义。发布后复查上述两项计数及关联总数。若需回退 Worker，保留索引并暂停导入含冲突的旧备份，旧版本可能误报主存储冲突或在执行恢复时才拒绝重复记录。
 
+### 0036 回执清理索引
+
+`0036_receipt_redact_index.sql` 依赖 0031 的 `redact_after` 列。迁移只创建非唯一索引 `agent_operations_redact_idx`，不改写回执。前两列 `redact_after, id` 对应清理顺序，后接 `status_code, action, retry_safe`。索引只收录有到期时间、状态码 200 至 499、操作非 `upload` 且 `retry_safe=0` 的行。待确认或失败的操作转为符合条件的状态后，SQLite 自动更新索引。
+
+切换前，`verify:production-schema` 核对 0036 迁移记录、索引所属表、唯一性、列顺序和过滤条件。`IF NOT EXISTS` 不会修正同名错误定义。遇到不匹配时停止发布，先核对实际结构与迁移历史。回退旧 Worker 可以保留此索引。
+
+本地运行 `node --test tests/receipt-redact-index.test.mjs` 检查实际两条语句的查询计划、分批顺序和模拟 D1 读行数。上线后在 D1 Insights 中分别查看快照读取和回执更新的每次读取行数，对比相似负载下的低峰小时。批量导入、上传查重和资产清理会影响全库总量，应单独核对。
+
 ### 发布后验证
 
 发布后，`verify:content-connector` 再次确认四个 OAuth 表的实际列，核对匿名版本请求返回 401。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `uploadModes: ["prepared-v1"]`。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。

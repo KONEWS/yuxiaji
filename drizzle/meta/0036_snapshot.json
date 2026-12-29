@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c7d6912c-1eb7-4ce6-8a6c-94439e61ae85",
+  "id": "d9e9ce1c-b946-47c2-8e5e-75d229bdd5a6",
   "prevId": "4f311da0-6fec-4331-a8c6-8ff57791cc85",
   "tables": {
     "admin_account": {
@@ -447,12 +447,13 @@
           "name": "agent_operations_redact_idx",
           "columns": [
             "redact_after",
+            "id",
             "status_code",
             "action",
             "retry_safe"
           ],
           "isUnique": false,
-          "where": "\"agent_operations\".\"redact_after\" IS NOT NULL"
+          "where": "\"agent_operations\".\"redact_after\" IS NOT NULL AND \"agent_operations\".\"status_code\" BETWEEN 200 AND 499 AND \"agent_operations\".\"action\" <> 'upload' AND \"agent_operations\".\"retry_safe\" = 0"
         }
       },
       "foreignKeys": {},

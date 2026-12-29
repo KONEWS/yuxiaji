@@ -505,7 +505,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0035 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0036 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -518,9 +518,12 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   const aliases = "0033_tag_aliases.sql";
   const usage = "0034_agent_upload_usage.sql";
   const storage = "0035_storage_archive_uniqueness.sql";
+  const redact = "0036_receipt_redact_index.sql";
+  // Exercise these migrations in stages. 0036 needs the column added by 0031.
+  const staged = [retention, security, aliases, usage, storage, redact];
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
-    if (![retention, security, aliases, usage, storage].includes(name)) db.exec(migration(name));
+    if (name < retention) db.exec(migration(name));
   }
   const read = sql => remoteSchema(sql, async () => ({
     stdout: JSON.stringify(sql.split(";").map(q => q.trim()).filter(Boolean)
@@ -586,9 +589,33 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
     }
     db.exec(definition);
   }
+  const redactSql = migration(redact);
+  await blocked(/agent_operations_redact_idx/);
+  for (const invalid of [
+    redactSql.replace("`redact_after`,`id`", "`id`,`redact_after`"),
+    redactSql.replace(",`id`", ""),
+    redactSql.replace(",`retry_safe`", ""),
+    redactSql.replace("IS NOT NULL", "IS NULL"),
+    redactSql.replace("BETWEEN 200 AND 499", "BETWEEN 200 AND 500"),
+    redactSql.replace("'upload'", "'UPLOAD'"),
+    redactSql.replace("'upload'", "'up load'"),
+    redactSql.replace(" = 0", " = 1"),
+    redactSql.replace(/ WHERE .+;/, ";"),
+    redactSql.replace("CREATE INDEX", "CREATE UNIQUE INDEX"),
+  ]) {
+    assert.notEqual(invalid, redactSql);
+    db.exec("SAVEPOINT wrong_redact_index");
+    db.exec(invalid);
+    db.exec(redactSql); // IF NOT EXISTS leaves the incorrect definition in place.
+    await blocked(/agent_operations_redact_idx/);
+    db.exec("ROLLBACK TO wrong_redact_index; RELEASE wrong_redact_index");
+  }
+  db.exec(redactSql);
+  db.exec(redactSql);
+  for (const name of files) if (name > redact) db.exec(migration(name));
   await simulate();
   assert.deepEqual(trace, steps);
-  for (const file of [retention, security, aliases, usage, storage]) {
+  for (const file of staged) {
     db.prepare("DELETE FROM d1_migrations WHERE name=?").run(file);
     await blocked(/migration not recorded/);
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(file);
