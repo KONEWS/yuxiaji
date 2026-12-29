@@ -413,3 +413,37 @@ test("restricted gallery writes keep existing images through both routes", async
   assert.equal(result.status, 200);
   assert.equal((await api("/api/agent/media?id=17")).body.subject.images.length, 2);
 });
+
+test("gallery duplicate lookups retain field priority and parse legacy JSON before declaring a match", async () => {
+  const shared = "https://example.org/shared";
+  const long = "a".repeat(128);
+  await sql([
+    `UPDATE user_subjects SET twitter_source='${shared}', metadata='{"imageHash":"  old-hash  "}' WHERE id=41`,
+    `UPDATE user_subjects SET source_url='${shared}', metadata='{"imageHash":"old-hash"}' WHERE id=42`,
+    `UPDATE user_subjects SET pixiv_pid='123456', metadata='{"imageHash":"first","imageHash":"last"}' WHERE id=43`,
+    `UPDATE user_subjects SET metadata='{"image\\u0048ash":"escaped"}' WHERE id=44`,
+    `UPDATE user_subjects SET metadata='{"imageHash":"${long}suffix"}' WHERE id=45`,
+    "UPDATE user_subjects SET metadata='not JSON' WHERE id=46",
+    "UPDATE user_subjects SET metadata='{\"imageHash\":\"ignored\"}',pixiv_pid='other' WHERE id IN (900,901)",
+  ]);
+  const cases = [
+    [{ pixivPid: "123456", sourceUrl: shared }, 43, "pixivPid"],
+    [{ sourceUrl: shared, metadata: { imageHash: "last" } }, 41, "sourceUrl"],
+    [{ twitterSource: shared }, 41, "twitterSource"],
+    [{ metadata: { imageHash: "old-hash" } }, 41, "imageHash"],
+    [{ metadata: { imageHash: "last" } }, 43, "imageHash"],
+    [{ metadata: { imageHash: "escaped" } }, 44, "imageHash"],
+    [{ metadata: { imageHash: long } }, 45, "imageHash"],
+  ];
+  for (const [index, [body, existingId, field]] of cases.entries()) {
+    const result = await api("/api/agent/gallery", "POST", { title: "duplicate", ...body }, undefined, "lookup-hit-" + index);
+    assert.equal(result.status, 409);
+    assert.deepEqual(result.body, { duplicate: true, existingId, reason: field + " already exists" });
+  }
+  for (const hash of ["first", "ignored", "old"]) {
+    const created = await api("/api/agent/gallery", "POST", {
+      title: "distinct-" + hash, pixivPid: hash === "ignored" ? "other" : "", metadata: { imageHash: hash },
+    }, undefined, "lookup-miss-" + hash);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+  }
+});

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
@@ -63,6 +64,34 @@ async function verifyStorageIndexes(read) {
   }
 }
 
+const lookupMigration = "0037_import_upload_lookups.sql";
+
+async function verifyLookupIndexes(read) {
+  // PRAGMA index_info cannot distinguish expression keys or partial predicates.
+  // SQLite stores these CREATE statements without IF NOT EXISTS or the final ';'.
+  // Compare the checked-in definitions, preserving the case of JSON keys and literals.
+  const migration = readFileSync(new URL("../drizzle/" + lookupMigration, import.meta.url), "utf8");
+  const definitions = migration.split("--> statement-breakpoint").map(part => {
+    const match = /^CREATE INDEX IF NOT EXISTS (`(\w+)` ON `\w+` [^;]+);$/.exec(part.trim());
+    assert.ok(match, "Unexpected index definition in " + lookupMigration);
+    return { name: match[2], sql: "CREATE INDEX " + match[1] };
+  });
+  assert.equal(definitions.length, 8, "Incomplete " + lookupMigration);
+  const expected = definitions.map(item => "'" + item.sql.replaceAll("'", "''") + "'").join(",");
+  const [indexes, restored, columns] = await read(
+    "SELECT name FROM sqlite_master WHERE type='index' AND sql IN (" + expected + "); " +
+    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='restored_cover_hashes' " +
+    "AND name='restored_cover_hash_lookup' AND lower(sql) NOT GLOB '*where*'; " +
+    "PRAGMA index_info('restored_cover_hash_lookup');",
+  );
+  for (const { name } of definitions) {
+    assert.ok(indexes.some(row => row.name === name), name + " missing or mismatched index definition");
+  }
+  // The restore lookup explicitly uses INDEXED BY on the existing 0028 index.
+  assert.equal(restored.length, 1, "restored_cover_hash_lookup missing or partial");
+  assert.deepEqual(columns.map(row => row.name), ["user_key", "source_hash"], "restored_cover_hash_lookup mismatch");
+}
+
 export async function verifyProductionSchema(read = remoteSchema) {
   await verifyOperationHistory(false, read);
   const tables = Object.keys(requiredColumns);
@@ -89,12 +118,13 @@ export async function verifyProductionSchema(read = remoteSchema) {
   assert.equal(uploadIndexes.length, 1, "agent_operations_user_upload_idx filter mismatch");
   for (const file of [
     "0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql",
-    "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql",
+    "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql", lookupMigration,
   ]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
   await verifyStorageIndexes(read);
   assert.equal(redactIndexes.length, 1, "agent_operations_redact_idx missing or mismatched partial index definition");
+  await verifyLookupIndexes(read);
   for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
     for (const op of ["insert", "update", "delete"]) {
       assert.ok(triggers.some(row => row.name === "library_version_" + table + "_" + op), table + " missing " + op + " cache trigger");
@@ -104,5 +134,5 @@ export async function verifyProductionSchema(read = remoteSchema) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await verifyProductionSchema();
-  console.log("Verified D1 recovery, receipt expiry index, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
+  console.log("Verified D1 recovery, receipt expiry, import and upload indexes, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
 }

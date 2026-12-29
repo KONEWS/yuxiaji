@@ -428,10 +428,17 @@ export function siteBackupGuardStatements(db: D1Database, userKey: string, expec
     statements.push(owned(table) ? count.bind(userKey, expected.tables[table].length) : count.bind(expected.tables[table].length));
     const fields = columns(table);
     const projection = fields.map((field) => `json_extract(value, '$.${field}') AS ${quote(field)}`).join(",");
-    for (const chunk of chunks(expected.tables[table])) {
+    const parts = chunks(expected.tables[table]);
+    // Each multi-part comparison only needs the primary keys in this chunk.
+    // NOT INDEXED keeps SQLite on rowid lookups instead of scanning every
+    // row of the owner index again when planner statistics are absent.
+    const scope = parts.length > 1 && fields.includes("id")
+      ? ` NOT INDEXED${where}${where ? " AND" : " WHERE"} id IN (SELECT id FROM expected)`
+      : where;
+    for (const chunk of parts) {
       // Equal row counts plus membership of every unique-ID expected row gives
       // set equality, including removals and newly added rows.
-      const statement = db.prepare(`WITH expected AS (SELECT ${projection} FROM json_each(?)) SELECT CASE WHEN NOT EXISTS (SELECT * FROM expected EXCEPT SELECT ${fields.map(quote).join(",")} FROM ${quote(table)}${where}) THEN 1 ELSE json('site_backup_conflict') END`);
+      const statement = db.prepare(`WITH expected AS (SELECT ${projection} FROM json_each(?)) SELECT CASE WHEN NOT EXISTS (SELECT * FROM expected EXCEPT SELECT ${fields.map(quote).join(",")} FROM ${quote(table)}${scope}) THEN 1 ELSE json('site_backup_conflict') END`);
       statements.push(owned(table) ? statement.bind(chunk, userKey) : statement.bind(chunk));
     }
   }

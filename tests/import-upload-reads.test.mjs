@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+import { drizzle } from "drizzle-orm/d1";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import wrangler from "wrangler";
+import { galleryDuplicateQueries, uploadDuplicateQueries } from "../app/lib/duplicate-lookups.ts";
+import { exportCollectionSnapshot, siteBackupGuardStatements } from "../app/lib/site-backup-data.ts";
+
+const upgrade = "0037_import_upload_lookups.sql";
+const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).sort();
+const migration = (db, name) => db.batch(wrangler.unstable_splitSqlQuery(
+  readFileSync("drizzle/" + name, "utf8"),
+).map(sql => db.prepare(sql)));
+
+async function localDatabase(t, through = migrations.at(-1)) {
+  const worker = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default {}", d1Databases: ["DB"] }));
+  t.after(() => worker.dispose());
+  const db = await worker.getD1Database("DB");
+  for (const name of migrations) if (name <= through) await migration(db, name);
+  return db;
+}
+
+const series = "WITH RECURSIVE s(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM s WHERE i<?) ";
+const hash = n => n.toString(16).padStart(64, "0");
+
+test("0037 bounds parent-only joins and the real upload and gallery lookups before and after ANALYZE", async t => {
+  const db = await localDatabase(t, "0036_receipt_redact_index.sql");
+  const orm = drizzle(db);
+  await db.batch([
+    db.prepare(series + `INSERT INTO user_subjects
+      (id,user_key,type,title,image,pixiv_pid,source_url,twitter_source,metadata,updated_at)
+      SELECT i,'one',CASE WHEN i<=390 THEN 'music' ELSE 'visual' END,'item-'||i,
+        CASE WHEN i<=390 THEN '/api/media-assets?v='||i END,'pix-'||i,'source-'||i,'tweet-'||i,
+        json_object('imageHash',printf('%064x',i)),i FROM s`).bind(1348),
+    db.prepare(series + `INSERT INTO media_storage_links (user_key,media_id,provider,path,created_at,updated_at)
+      SELECT 'one',i,'local','/file/'||i,1,1 FROM s`).bind(1110),
+    db.prepare(series + `INSERT INTO user_subject_images (user_key,subject_id,thumbnail,image_hash,created_at,updated_at)
+      SELECT 'one',391+(i%900),'/api/media-assets?v='||(10000+i),printf('%064x',10000+i),1,1 FROM s`).bind(1120),
+    db.prepare(series + `INSERT INTO agent_operations
+      (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+      SELECT 'one','nova','key-'||i,CASE WHEN i<=390 THEN 'music_cover' ELSE 'gallery_asset' END,
+        CASE WHEN i<=3800 THEN 'upload' ELSE 'update' END,201,
+        json_object('imageHash',printf('%064x',i),'image','/api/media-assets?v='||i),i FROM s`).bind(6200),
+    db.prepare(series + `INSERT INTO restored_cover_hashes (user_key,image,source_hash)
+      SELECT 'one','/api/media-assets?v='||i,printf('%064x',50000+i) FROM s`).bind(250),
+  ]);
+  // The legacy reconciliation query and foreign-key cascades have only a parent ID.
+  const join = db.prepare(`SELECT s.id,l.path FROM user_subjects s LEFT JOIN media_storage_links l ON l.media_id=s.id
+    WHERE s.type=? AND s.user_key=? ORDER BY s.id`).bind("music", "one");
+  const old = await join.all();
+  assert.equal(old.results.length, 390);
+  await migration(db, upgrade);
+  await migration(db, upgrade);
+  for (const analyzed of [false, true]) {
+    if (analyzed) await db.prepare("ANALYZE").run();
+    const joined = await join.all();
+    assert.deepEqual(joined.results, old.results);
+    assert.ok(joined.meta.rows_read < 390 * 5, "storage lookup must not rescan unrelated links per parent");
+
+    // Compile the same Drizzle queries used by the Worker and sum the local D1 counters.
+    const reads = async queries => {
+      const result = await db.batch(queries.map(query => {
+        const { sql, params } = query.toSQL();
+        return db.prepare(sql).bind(...params);
+      }));
+      return result.reduce((sum, r) => sum + r.meta.rows_read, 0);
+    };
+    for (const key of [99999, 10311, 298, 3000, 50248]) {
+      const queries = uploadDuplicateQueries(orm, "one", hash(key), null);
+      // Include the fallback even when the attached match would normally avoid it.
+      const total = await reads(Object.values(queries));
+      assert.ok(total < 100, `upload ${key} read ${total} rows, ANALYZE=${analyzed}`);
+    }
+    const gallery = galleryDuplicateQueries(orm, "one");
+    assert.ok(await reads([gallery.pixiv("missing"), gallery.url("new"), gallery.hash(hash(99999))]) < 100);
+    assert.deepEqual(await gallery.url("tweet-915"), [{ id: 915 }]);
+    assert.deepEqual(await gallery.pixiv("pix-1000"), [{ id: 1000 }]);
+    assert.deepEqual((await gallery.hash(hash(620))).map(row => row.id), [620]);
+  }
+});
+
+test("upload hashes keep owner, status, resource, current cover and target boundaries through migration", async t => {
+  const db = await localDatabase(t, "0036_receipt_redact_index.sql");
+  const orm = drizzle(db);
+  const cover = "/api/media-assets?v=88";
+  const digest = hash(77);
+  const receipt = JSON.stringify({ imageHash: digest, thumbnailUrl: cover });
+  await db.batch([
+    db.prepare(`INSERT INTO user_subjects (id,user_key,type,title,image,updated_at) VALUES
+      (1,'one','music','a',?,1),(2,'two','music','b',?,1),(3,'one','music','c',?,1),
+      (4,'one','visual','d',NULL,1),(5,'two','visual','e',NULL,1),(6,'one','visual','f',NULL,1)`).bind(cover, cover, cover),
+    db.prepare(`INSERT INTO user_subject_images (user_key,subject_id,thumbnail,image_hash,created_at,updated_at)
+      VALUES ('one',4,'/a',?,1,1),('two',5,'/b',?,1,1),('one',6,'/c',?,1,1)`).bind(digest,digest,digest),
+    db.prepare(`INSERT INTO agent_operations
+      (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at) VALUES
+      ('one','nova','malformed','music_cover','upload',200,'not JSON',1),
+      ('one','nova','pending','music_cover','upload',102,?,1),
+      ('two','nova','foreign','gallery_asset','upload',201,?,1),
+      ('one','nova','bad-type','media','upload',201,?,1),
+      ('one','nova','bad-action','gallery_asset','update',200,?,1),
+      ('one','nova','failed','gallery_asset','upload',500,?,1)`).bind(receipt, receipt, receipt, receipt, receipt),
+    db.prepare("INSERT INTO restored_cover_hashes VALUES ('two',?,?)").bind(cover,digest),
+  ]);
+  await migration(db, upgrade);
+  const look = (id = 3) => uploadDuplicateQueries(orm, "one", digest, id);
+  for (const q of [look().covers, look().restored, look().standalone]) assert.deepEqual(await q, []);
+  assert.deepEqual((await look(6).galleries).map(x => x.existingId), [6, 4]);
+  await db.prepare("UPDATE agent_operations SET status_code=299 WHERE idempotency_key='pending'").run();
+  assert.deepEqual((await look().covers).map(x => x.existingId), [3, 1]);
+  assert.deepEqual(await look().standalone, []);
+  await db.prepare("UPDATE agent_operations SET resource='gallery_asset',status_code=200 WHERE idempotency_key='pending'").run();
+  assert.deepEqual(await look().standalone, [{ image: cover }]);
+  await db.prepare("INSERT INTO restored_cover_hashes VALUES ('one',?,?)").bind(cover,digest).run();
+  assert.deepEqual((await look().restored).map(x => x.existingId), [1, 3]);
+  await db.prepare("UPDATE user_subjects SET image=NULL WHERE user_key='one'").run();
+  assert.deepEqual(await look().restored, []);
+  assert.deepEqual(await look().covers, []);
+  await db.prepare("UPDATE agent_operations SET status_code=300 WHERE idempotency_key='pending'").run();
+  assert.deepEqual(await look().standalone, []);
+});
+
+test("multi-part import guards read each ID directly and detect equal-count changes in any part", async t => {
+  const db = await localDatabase(t);
+  await db.prepare(series + `INSERT INTO user_subjects (id,user_key,type,title,note,updated_at)
+    SELECT i*2,'one','music','item-'||i,printf('%0*d',18000,i),1 FROM s`).bind(250).run();
+  const snapshot = await exportCollectionSnapshot(db, "one");
+  const guards = () => siteBackupGuardStatements(db, "one", snapshot, ["user_subjects"]);
+  assert.ok(guards().length >= 6);
+  await db.prepare("INSERT INTO user_subjects(id,user_key,type,title,updated_at) VALUES (3,'two','music','other',1)").run();
+  const check = await db.batch(guards());
+  assert.ok(check.reduce((sum, r) => sum + r.meta.rows_read, 0) < 250 * 8);
+  for (const change of [
+    "UPDATE user_subjects SET title='changed' WHERE id=2",
+    "UPDATE user_subjects SET note='changed' WHERE id=250",
+    "UPDATE user_subjects SET image='/changed' WHERE id=500",
+    "UPDATE user_subjects SET id=501 WHERE id=500",
+    "UPDATE user_subjects SET user_key='two' WHERE id=500",
+    "DELETE FROM user_subjects WHERE id=500",
+  ]) {
+    await assert.rejects(db.batch([db.prepare(change), ...guards()]), /malformed JSON/i);
+    // A rejected guard must also roll back the earlier statement.
+    await db.batch(guards());
+  }
+});

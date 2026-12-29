@@ -4,6 +4,7 @@ import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGall
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userSubjects } from "../../db/schema";
+import { galleryDuplicateQueries } from "./duplicate-lookups";
 import { agentSubjectInput, parseMetadata, parseMetadataPatch, presentSubject, sanitizeSubject } from "./media-subject";
 import { authenticateAgent, isAgentIdentity, requireAgentPermission, type AgentIdentity, type AgentPermission } from "./agent-auth";
 import { agentJson, finishAgentOperation, reserveAgentOperation } from "./agent-operations";
@@ -89,45 +90,30 @@ async function findGalleryDuplicate(
   userKey: string,
   body: Record<string, unknown>,
 ) : Promise<GalleryDuplicate | null> {
+  const queries = galleryDuplicateQueries(db, userKey);
   const pixivPid = trimmedSource(body.pixivPid, 80);
   if (pixivPid) {
-    const [row] = await db.select({ id: userSubjects.id }).from(userSubjects).where(and(
-      eq(userSubjects.userKey, userKey),
-      eq(userSubjects.type, "visual"),
-      eq(userSubjects.pixivPid, pixivPid),
-    )).limit(1);
+    const [row] = await queries.pixiv(pixivPid);
     if (row) return { existingId: row.id, reason: "pixivPid already exists" };
   }
 
   const sourceUrl = trimmedSource(body.sourceUrl, 1000);
   if (sourceUrl) {
-    const [row] = await db.select({ id: userSubjects.id }).from(userSubjects).where(and(
-      eq(userSubjects.userKey, userKey),
-      eq(userSubjects.type, "visual"),
-      or(eq(userSubjects.sourceUrl, sourceUrl), eq(userSubjects.twitterSource, sourceUrl))!,
-    )).limit(1);
+    const [row] = await queries.url(sourceUrl);
     if (row) return { existingId: row.id, reason: "sourceUrl already exists" };
   }
 
   const twitterSource = trimmedSource(body.twitterSource, 500);
   if (twitterSource) {
-    const [row] = await db.select({ id: userSubjects.id }).from(userSubjects).where(and(
-      eq(userSubjects.userKey, userKey),
-      eq(userSubjects.type, "visual"),
-      or(eq(userSubjects.sourceUrl, twitterSource), eq(userSubjects.twitterSource, twitterSource))!,
-    )).limit(1);
+    const [row] = await queries.url(twitterSource);
     if (row) return { existingId: row.id, reason: "twitterSource already exists" };
   }
 
   const imageHash = metadataImageHash(body.metadata);
   if (!imageHash) return null;
 
-  // D1 does not need a schema change for this metadata key. Read visual
-  // candidates and compare the parsed JSON exactly to avoid substring matches.
-  const candidates = await db.select({ id: userSubjects.id, metadata: userSubjects.metadata }).from(userSubjects).where(and(
-    eq(userSubjects.userKey, userKey),
-    eq(userSubjects.type, "visual"),
-  ));
+  // Include legacy candidates and keep the existing JS comparison authoritative.
+  const candidates = await queries.hash(imageHash);
   const match = candidates.find((row) => metadataImageHash(row.metadata) === imageHash);
   return match ? { existingId: match.id, reason: "imageHash already exists" } : null;
 }
