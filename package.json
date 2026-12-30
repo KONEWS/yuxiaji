@@ -61,6 +61,12 @@
   "type": "module",
   "displayName": "月下集",
   "overrides": {
+    "@cloudflare/vite-plugin": {
+      "ws": "8.23.4"
+    },
+    "miniflare": {
+      "ws": "8.23.4"
+    },
     "baseline-browser-mapping": "2.11.46",
     "cross-spawn": "7.1.2",
     "@babel/core": "7.29.21",
