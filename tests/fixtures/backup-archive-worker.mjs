@@ -13,6 +13,7 @@ import { createSession, hashPassword } from "../../app/lib/admin-auth.ts";
 import { backupSha256, downloadBackupArchive, listBackupArchives, parseArchiveManifest, rewriteRestoredBackupUrls, runScheduledBackup } from "../../app/lib/backup-archive.ts";
 import { exportSiteBackup, parseSiteBackup, siteBackupFingerprint } from "../../app/lib/site-backup-data.ts";
 import { backupCrc32 } from "../../app/lib/backup-zip.ts";
+import { meteredD1 } from "./d1-meter.mjs";
 
 // This fixture only runs against ephemeral local D1/R2 bindings.
 const testWorker = {
@@ -109,17 +110,18 @@ const testWorker = {
       if (url.pathname === "/__test/cron") {
         const body = await request.json();
         const injectedError = new Error("injected D1 snapshot batch failure");
+        const meter = meteredD1(env.DB);
         const database = body.failBatch ? {
           prepare: env.DB.prepare.bind(env.DB),
           async batch() { throw injectedError; },
-        } : env.DB;
+        } : meter.DB;
         try {
           await runScheduledBackup({ ...env, DB: database, ...(body.componentEnabled === undefined ? {} : { BACKUP_COMPONENT_ENABLED: body.componentEnabled }) }, new Date(body.now));
         } catch (error) {
           if (!body.failBatch) throw error;
           return Response.json({ error: error.message, sameError: error === injectedError }, { status: 500 });
         }
-        return Response.json({ ok: true });
+        return Response.json({ ok: true, cost: meter.cost });
       }
       if (url.pathname === "/__test/split-download") {
         const body = await request.json();

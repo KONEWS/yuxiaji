@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
+import { initializedVersionsSql, libraryTriggersSql, remoteSchema, verifyOperationHistory } from "./operation-schema.mjs";
+import { invalidSnapshotTrigger, versionFields } from "../app/lib/backup/snapshot-versions.ts";
 
 const requiredColumns = {
   agent_operations: ["deletion_snapshot", "redact_after", "upload_confirmed_at", "upload_display_bytes", "upload_preview_bytes"],
@@ -68,6 +69,19 @@ const lookupMigration = "0037_import_upload_lookups.sql";
 const slotMigration = "0038_agent_request_slots.sql";
 const snapshotMigration = "0039_deletion_snapshot_lookup.sql";
 const coverAliasMigration = "0040_backup_cover_aliases.sql";
+const tableVersionMigration = "0041_backup_table_versions.sql";
+
+async function verifyBackupVersions(read, columns, triggers) {
+  for (const column of versionFields.filter(name => name.startsWith("backup_"))) {
+    const field = columns.find(row => row.name === column);
+    assert.ok(field?.type?.toUpperCase() === "TEXT" && field.notnull === 1 && field.dflt_value === "''",
+      "library_versions." + column + " missing or mismatched definition");
+  }
+  const invalid = invalidSnapshotTrigger(triggers);
+  assert.ok(!invalid, invalid + " missing or mismatched backup cache trigger");
+  const [counts] = await read(initializedVersionsSql);
+  assert.equal(counts[0]?.initialized, 1, "backup versions not initialized");
+}
 
 async function verifyAgentSlots(read) {
   const expected = readFileSync(new URL("../drizzle/" + slotMigration, import.meta.url), "utf8")
@@ -123,8 +137,8 @@ export async function verifyProductionSchema(read = remoteSchema) {
     "lower(trim(replace(sql,'''upload''','@'))),char(34),''),char(96),'')," +
     "'agent_operations.',''),' ',''),char(10),''),char(13),'')";
   const [ledger, triggers, uploadIndexes, redactIndexes, snapshotIndexes] = await read(
-    `SELECT name FROM d1_migrations WHERE name LIKE '003%' OR name='${coverAliasMigration}'; ` +
-    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%'; " +
+    `SELECT name FROM d1_migrations WHERE name LIKE '003%' OR name IN ('${coverAliasMigration}','${tableVersionMigration}'); ` +
+    `${libraryTriggersSql}; ` +
     "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_user_upload_idx' " +
     "AND " + operationIndexSql + " GLOB '*whereupload_confirmed_atisnotnull'; " +
     "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_redact_idx' " +
@@ -138,7 +152,7 @@ export async function verifyProductionSchema(read = remoteSchema) {
   for (const file of [
     "0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql",
     "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql",
-    lookupMigration, slotMigration, snapshotMigration, coverAliasMigration,
+    lookupMigration, slotMigration, snapshotMigration, coverAliasMigration, tableVersionMigration,
   ]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
@@ -152,9 +166,10 @@ export async function verifyProductionSchema(read = remoteSchema) {
       assert.ok(triggers.some(row => row.name === "library_version_" + table + "_" + op), table + " missing " + op + " cache trigger");
     }
   }
+  await verifyBackupVersions(read, results[tables.indexOf("library_versions")], triggers);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await verifyProductionSchema();
-  console.log("Verified D1 recovery, receipt expiry, import, upload and backup cover indexes, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
+  console.log("Verified D1 recovery, receipt expiry, import, upload and backup cover indexes, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, backup versions, cache columns, indexes and triggers before deployment.");
 }

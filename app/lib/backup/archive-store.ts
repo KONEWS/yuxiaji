@@ -1,4 +1,5 @@
 import type { CoverHash } from "../backup-cover-hashes";
+import type { SnapshotStamp } from "./snapshot-versions";
 import { SiteBackupError, type SiteBackup } from "../site-backup-data.ts";
 import { backupSha256 } from "./asset-integrity.ts";
 export { backupSha256 };
@@ -19,6 +20,8 @@ export type ArchiveRecord = ArchiveSummary & {
   manifest: ArchiveManifest; sources: AssetSource[]; _etag?: string; failureCount?: number;
   // Private to the safety record. Never copied to a portable manifest.
   restoreArchiveId?: string;
+  // Optional local reuse hint. Never included in summaries, ZIPs, or uploads.
+  snapshotStamp?: SnapshotStamp;
 };
 
 export type BackupEnv = { DB: D1Database; BUCKET: R2Bucket; DEFAULT_USER_ID?: string; BACKUP_COMPONENT_ENABLED?: string; assertBackupLease?: () => Promise<void> };
@@ -53,8 +56,14 @@ export function summary(record: ArchiveRecord): ArchiveSummary {
   return { id, createdAt, kind, status, counts, assetCount, assetBytes, processedAssets, totalAssets, downloadParts: Math.max(1, Math.ceil(new Set(record.manifest.assets.map((asset) => asset.sha256)).size / ZIP_PART_ASSETS)), ...(error ? { error } : {}) };
 }
 export async function saveRecord(bucket: R2Bucket, user: string, record: ArchiveRecord) {
-  const text = JSON.stringify(record);
-  if (encoder.encode(text).length > MAX_MANIFEST_BYTES) throw new SiteBackupError("备份数据清单超过 20 MiB，请先精简过大的备注或图片清单");
+  let text = JSON.stringify(record);
+  let bytes = encoder.encode(text).length;
+  if (bytes > MAX_MANIFEST_BYTES && record.snapshotStamp) {
+    delete record.snapshotStamp;
+    text = JSON.stringify(record);
+    bytes = encoder.encode(text).length;
+  }
+  if (bytes > MAX_MANIFEST_BYTES) throw new SiteBackupError("备份数据清单超过 20 MiB，请先精简过大的备注或图片清单");
   const saved = await bucket.put(await recordKey(user, record.id), text, { httpMetadata: JSON_HEADERS, customMetadata: { summary: JSON.stringify(summary(record)) }, onlyIf: record._etag ? { etagMatches: record._etag } : { etagDoesNotMatch: "*" } });
   if (!saved) throw new SiteBackupError("备份进度已由另一项操作更新，请刷新后继续", "backup_conflict", 409);
   Object.defineProperty(record, "_etag", { value: saved.etag, writable: true, enumerable: false });

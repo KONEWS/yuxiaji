@@ -19,6 +19,12 @@ export const libraryVersions = sqliteTable("library_versions", {
   devices: text("devices").notNull(),
   preferences: text("preferences").notNull(),
   airing: text("airing").notNull(),
+  // The browser's media and airing tokens span multiple tables. Scheduled
+  // snapshots can reuse a table only when that table itself is unchanged.
+  backupSubjects: text("backup_subjects").notNull().default(""),
+  backupImages: text("backup_images").notNull().default(""),
+  backupLinks: text("backup_links").notNull().default(""),
+  backupAiring: text("backup_airing").notNull().default(""),
 });
 
 export const userState = sqliteTable("user_state", {

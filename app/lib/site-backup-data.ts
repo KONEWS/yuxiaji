@@ -355,10 +355,18 @@ export function parseSiteBackup(value: unknown, forRestore = false, previous?: S
   return backup;
 }
 
-function selectSql(table: SiteBackupTable) {
+export function snapshotTableSql(table: SiteBackupTable, userKey: string) {
   // parseSiteBackup sorts every table by ID before hashing or exporting.
   // Avoid building another temporary ordering in D1 for this same snapshot.
-  return `SELECT ${columns(table).map(quote).join(",")} FROM ${quote(table)}${owned(table) ? " WHERE user_key = ?" : ""}`;
+  const sql = `SELECT ${columns(table).map(quote).join(",")} FROM ${quote(table)}${owned(table) ? " WHERE user_key = ?" : ""}`;
+  return { sql, params: owned(table) ? [userKey] : [] };
+}
+
+export function snapshotSequences(db: D1Database) {
+  // sqlite_sequence has no index on name and may contain duplicate entries.
+  // Preserve the maximum per table (zero if absent) in one pass.
+  const fields = SEQUENCE_TABLES.map(table => `coalesce(max(seq) FILTER (WHERE name=?),0) AS ${quote(table)}`);
+  return db.prepare(`SELECT ${fields.join(",")} FROM sqlite_sequence`).bind(...SEQUENCE_TABLES);
 }
 
 /** D1 batch runs all SELECTs in one transaction, so related tables agree. */
@@ -372,15 +380,16 @@ export async function exportCollectionSnapshot(db: D1Database, userKey: string):
 }
 
 async function exportSnapshotTables(db: D1Database, userKey: string, names: SiteBackupTable[], includeSequences = false): Promise<SiteBackup> {
-  const statements = names.map((table) => {
-    const statement = db.prepare(selectSql(table));
-    return owned(table) ? statement.bind(userKey) : statement;
+  const statements = names.map(table => {
+    const { sql, params } = snapshotTableSql(table, userKey);
+    return db.prepare(sql).bind(...params);
   });
-  if (includeSequences) {
-    const fields = SEQUENCE_TABLES.map(table => `coalesce((SELECT max(seq) FROM sqlite_sequence WHERE name=?),0) AS ${quote(table)}`);
-    statements.push(db.prepare(`SELECT ${fields.join(",")}`).bind(...SEQUENCE_TABLES));
-  }
+  if (includeSequences) statements.push(snapshotSequences(db));
   const results = await db.batch<SiteBackupRow>(statements);
+  return readSnapshotTables(names, results, includeSequences);
+}
+
+export function readSnapshotTables(names: SiteBackupTable[], results: D1Result<SiteBackupRow>[], includeSequences: boolean): SiteBackup {
   const tables = {} as SiteBackup["tables"];
   for (const table of SITE_BACKUP_TABLE_NAMES) tables[table] = [];
   names.forEach((table, index) => {
@@ -397,7 +406,17 @@ async function exportSnapshotTables(db: D1Database, userKey: string, names: Site
 }
 
 export async function siteBackupFingerprint(backup: SiteBackup): Promise<string> {
-  const parsed = parseSiteBackup(backup);
+  return snapshotDigest(parseSiteBackup(backup));
+}
+
+// Private R2 records already use the canonical field and row order. Check
+// those bytes directly before reuse. The assembled snapshot still goes
+// through parseSiteBackup; uploaded archives always use siteBackupFingerprint.
+export async function matchesStoredSnapshot(backup: SiteBackup, expected: string) {
+  return await snapshotDigest(backup) === expected;
+}
+
+async function snapshotDigest(parsed: SiteBackup): Promise<string> {
   const data = JSON.stringify({ format: parsed.format, version: parsed.version, tables: parsed.tables, counts: parsed.counts, sequences: parsed.sequences });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
