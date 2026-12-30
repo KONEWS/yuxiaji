@@ -281,6 +281,13 @@
       "when": 1798599977407,
       "tag": "0039_deletion_snapshot_lookup",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1798626855384,
+      "tag": "0040_backup_cover_aliases",
+      "breakpoints": true
     }
   ]
 }

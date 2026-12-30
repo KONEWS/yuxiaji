@@ -505,7 +505,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0039 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0040 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -522,8 +522,9 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   const lookups = "0037_import_upload_lookups.sql";
   const slots = "0038_agent_request_slots.sql";
   const snapshots = "0039_deletion_snapshot_lookup.sql";
+  const coverAliases = "0040_backup_cover_aliases.sql";
   // Exercise these migrations in stages. 0036 needs the column added by 0031.
-  const staged = [retention, security, aliases, usage, storage, redact, lookups, slots, snapshots];
+  const staged = [retention, security, aliases, usage, storage, redact, lookups, slots, snapshots, coverAliases];
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
     if (name < retention) db.exec(migration(name));
@@ -631,6 +632,24 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
     db.exec(statement);
   }
   db.exec(lookupSql);
+  const coverSql = migration(coverAliases);
+  await blocked(/agent_operations_cover_alias_idx/);
+  for (const bad of [
+    coverSql.replace("$.thumbnailUrl", "$.thumbnailurl"),
+    coverSql.replace("`user_key`,", ""),
+    coverSql.replace("<> '/api/media-assets?v='", "= '/api/media-assets?v='"),
+    coverSql.replace("BETWEEN 200 AND 299", "BETWEEN 200 AND 399"),
+    coverSql.replace(/ WHERE .+;/, ";"),
+  ]) {
+    assert.notEqual(bad, coverSql);
+    db.exec("SAVEPOINT bad_cover_alias");
+    db.exec(bad);
+    db.exec(coverSql);
+    await blocked(/agent_operations_cover_alias_idx/);
+    db.exec("ROLLBACK TO bad_cover_alias; RELEASE bad_cover_alias");
+  }
+  db.exec(coverSql);
+  db.exec(coverSql);
   for (const suffix of ["", "(source_hash,user_key)", "(user_key,source_hash) WHERE source_hash <> ''"]) {
     db.exec("SAVEPOINT bad_restore; DROP INDEX restored_cover_hash_lookup");
     if (suffix) db.exec("CREATE INDEX restored_cover_hash_lookup ON restored_cover_hashes " + suffix);
@@ -661,7 +680,7 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   }
   db.exec(snapshotSql);
   db.exec(snapshotSql);
-  for (const name of files) if (name > snapshots) db.exec(migration(name));
+  for (const name of files) if (name > coverAliases) db.exec(migration(name));
   await simulate();
   assert.deepEqual(trace, steps);
   for (const file of staged) {

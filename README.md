@@ -200,6 +200,7 @@ npm run dev
 - 迁移 `0036_receipt_redact_index.sql` 为定时清理过期回执增加[部分覆盖索引](docs/GITHUB_CLOUDFLARE.md#0036-回执清理索引)，保留原有清理周期和保留期限。
 - 迁移 `0037_import_upload_lookups.sql` 增加[批量导入和上传查重索引](docs/GITHUB_CLOUDFLARE.md#0037-批量导入和上传查重)。原图查重仍限定在当前用户，命中后继续核对作品的当前引用和 R2 对象。
 - 迁移 0038、0039 增加 [Agent 临时限流表和删除快照索引](docs/GITHUB_CLOUDFLARE.md#0038-和-0039-限流与删除快照)。列表读取、画廊保存、资产清理及备份的读写回归见 [D1 用量验证](docs/D1_PERFORMANCE.md)。
+- 迁移 [0040](docs/GITHUB_CLOUDFLARE.md#0040-备份封面地址索引) 仅为复用地址和旧格式的本地上传回执增加索引。备份按操作编号与完整地址查找封面原图哈希，继续合并从旧备份恢复的记录。
 - 浏览器通过同源 `/api` 调用服务；管理端点受管理员会话保护，Agent 端点按 Bearer Token 身份和权限隔离。
 
 ## 数据库迁移

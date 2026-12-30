@@ -245,6 +245,18 @@ export function successfulImageUpload(row: { action: SQLWrapper; resource: SQLWr
   return sql`${row.action} = 'upload' AND ${row.resource} IN ('music_cover', 'gallery_asset') AND ${row.statusCode} >= 200 AND ${row.statusCode} < 300`;
 }
 
+// Static SQL shared by the backup lookup and its partial expression index.
+// Preserve the legacy inclusive status range and image-before-thumbnail precedence.
+export const coverReceiptFilter = "action = 'upload' AND resource IN ('music_cover', 'gallery_asset') AND status_code BETWEEN 200 AND 299";
+// Drizzle Kit splits expression keys on commas. CASE keeps this a single key.
+export const coverReceiptUrl = "CASE WHEN NOT json_valid(response_json) THEN NULL " +
+  "WHEN response_json ->> '$.image' IS NULL THEN response_json ->> '$.thumbnailUrl' ELSE response_json ->> '$.image' END";
+export const coverVersionPrefix = "/api/media-assets?v=";
+// New uploads already have a unique lookup key (their operation ID). Only
+// reused and legacy local URLs need a second path. A GLOB prefix here can
+// make SQLite choose a range scan over the exact URL when data is skewed.
+export const coverAliasFilter = `${coverReceiptFilter} AND ${coverReceiptUrl} <> '${coverVersionPrefix}' || id AND instr(${coverReceiptUrl}, '/api/media-assets?') = 1`;
+
 /**
  * OpenClaw Agent 操作审计与幂等记录。
  * 所有 Agent 写入都保留 source=openclaw、Agent 名称和请求幂等键。
@@ -281,6 +293,9 @@ export const agentOperations = sqliteTable(
     index("agent_operations_image_hash_idx")
       .on(uploadReceiptHash(sql.identifier(table.responseJson.name)), table.userKey, table.resource)
       .where(successfulImageUpload(table)),
+    index("agent_operations_cover_alias_idx")
+      .on(table.userKey, sql.raw(coverReceiptUrl))
+      .where(sql.raw(coverAliasFilter)),
     index("agent_operations_user_upload_idx").on(table.userKey, table.uploadConfirmedAt)
       .where(sql`${table.uploadConfirmedAt} IS NOT NULL`),
     // Match the expiry batch's ORDER BY even when many deadlines coincide.

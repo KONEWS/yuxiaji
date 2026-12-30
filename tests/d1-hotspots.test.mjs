@@ -83,7 +83,7 @@ test("real list, gallery write, asset cleanup and backup queries stay within loc
     assert.ok(search.subjects.every(x => !("images" in x || "storageLinks" in x || "userKey" in x)));
     const backup = await within("/backup", 1250);
     assert.deepEqual(backup.tables.user_subjects.map(x => x.id), Array.from({ length: 470 }, (_, i) => i+1));
-    const hashes = await within("/hashes", 1350, backup);
+    const hashes = await within("/hashes", 800, backup);
     assert.equal(hashes.length, 250);
     assert.ok(hashes.every(x => x.sourceHash === Number(x.image.split("=")[1]).toString(16).padStart(64, "0")));
     const cleanup = await call("/cleanup", ["/api/media-assets?v=unreferenced_000001"]);
