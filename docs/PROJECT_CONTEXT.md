@@ -119,7 +119,9 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 来源：动画/音乐用 Bangumi；游戏用 Bangumi/VNDB；漫画用 Bangumi/AniList/MangaDex；书籍用 Bangumi/AniList/NDL/Google Books/Open Library；电影/电视剧用 TMDB。放送日历有 Bangumi、AniList、AnimeSchedule 和自定义数据，与媒体目录搜索分开。Tokyo 是放送时间计算的主要时区，主界面时钟显示北京时间。
 
-浏览器读取完整收藏库或指定 ID 时，媒体快照与同用户的存储关联在一个 D1 批次内读取。其他筛选查询按匹配的媒体 ID 分批读取关联，每批最多 90 个 ID。分批逻辑见 `media-storage-link-batches.ts` 和 `gallery-image-batches.ts`，测试覆盖顺序执行和异常传播。
+浏览器和 Agent 全量媒体读取在同一 D1 批次内分别取当前用户的媒体、图片和存储关联。Agent 全量画廊在同一批次取画廊和图片，再按匹配的媒体 ID 取关联。`media-revisions.ts` 按排序字段和 ID 拼接 SQLite 生成的 JSON 片段，保持与单条读取、写入冲突检查相同的快照字节。MCP 搜索跳过图片和存储关联，详情仍走完整的按 ID 查询。筛选结果按需分批取关联，每批最多 90 个 ID。仅连续编号的存储关联使用范围查询。有缺口时用参数化的 `VALUES` 逐个查询。分批逻辑见 `media-storage-link-batches.ts` 和 `gallery-image-batches.ts`。
+
+画廊编辑只写入新增或已变化的图片字段，保留未改图片的更新时间。父记录和封面合并更新，完整快照校验、权限与事务仍生效。迁移 `0039_deletion_snapshot_lookup.sql` 为有删除快照的操作增加索引。释放展示图前，先查恢复快照，逐表核对图片、媒体、设备和存储引用，再次检查快照。任何读取或解析失败都保留对象。备份按实际字节数打包封面地址，用 0037 的上传索引检索，并由 `parseSiteBackup` 统一按 ID 排序。详见 [D1 用量验证](D1_PERFORMANCE.md)。
 
 ## 6. Hermes 契约
 
@@ -128,6 +130,8 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 认证实现：`app/lib/agent-auth.ts`。标准头 `Authorization: Bearer <token>`；当前还兼容 `X-Agent-Token`。Worker 对 `/api/agent` 与 `/api/agent/*` 绕过浏览器 Session 分支，再由各 Agent 路由检查 Token。
 
 Token 变量：`YUEXIAJI_NOVA_TOKEN`、`YUEXIAJI_HIKARI_TOKEN`、`YUEXIAJI_CODEX_TOKEN`，实际读取 Worker 运行时 env。缺少或错误 Token 返回 401，权限不足返回 403。Worker 在 Agent 路由执行前按边缘 IP 原子预留验证次数。每个 IP 在 15 分钟内最多同时占用 10 次，401 保留计数，其他结果只释放本次预留。达到上限返回 429 和 Retry-After，预留服务异常返回 503。MCP、浏览器和 OpenList 独立鉴权。
+
+迁移 `0038_agent_request_slots.sql` 和 `app/lib/agent-request-slots.ts` 将短期占位与失败审计分开。限流窗口同时统计进行中的预留和 `admin_auth_logs` 的旧、新失败。401 在同一批次内写入审计并释放自己的预留，转移失败会继续占用名额直到过期。
 
 - Nova：媒体/画廊/视频/存储的读、创建、更新、删除；设备完整权限；标签管理；Bangumi 同步。
 - Hikari：媒体/画廊/视频/存储的读、创建、更新；标签只读；Bangumi 同步。没有删除权限、设备权限或标签管理权限。
@@ -227,7 +231,7 @@ npm run test:browser
 
 本地 Worker 配置放在忽略的 `.dev.vars`，不得提交。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、三个独立 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
 
-更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0037 的迁移记录、列定义与索引须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
+更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0039 的迁移记录、列定义与索引须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
 
 下列命令用于核对已授权发布的底层步骤。实际使用上面的发布入口，保留表名查询后的结构核验和发布后的只读验证。
 

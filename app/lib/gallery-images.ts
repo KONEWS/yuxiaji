@@ -1,4 +1,5 @@
-import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, gt, inArray, isNotNull, or, sql, type SQLWrapper } from "drizzle-orm";
+import { requestedMediaIds } from "./media-id-query";
 import { getDb } from "../../db";
 import { agentOperations, mediaStorageLinks, userDevices, userSubjectImages, userSubjects } from "../../db/schema";
 import { deletedAssets, protectMentions } from "./deletion-assets";
@@ -119,10 +120,10 @@ export async function galleryImagesBySubjectIds(db: Database, userKey: string, s
   const ids = normalizeGallerySubjectIds(subjectIds);
   const grouped = new Map<number, GalleryImageRow[]>();
   if (!ids.length) return grouped;
-  const rows = await queryGalleryImageBatches(ids, (batchIds) => db.select().from(userSubjectImages).where(and(
-    eq(userSubjectImages.userKey, userKey),
-    inArray(userSubjectImages.subjectId, batchIds),
-  )).orderBy(asc(userSubjectImages.subjectId), asc(userSubjectImages.sortOrder), asc(userSubjectImages.id)));
+  const rows = await queryGalleryImageBatches(ids, (batchIds) => batchIds.length === 1
+    ? galleryImagesForSubject(db, userKey, batchIds[0])
+    : db.select(getTableColumns(userSubjectImages)).from(requestedMediaIds(batchIds)).crossJoin(userSubjectImages)
+      .where(and(eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, sql`requested.column1`))));
   return groupGalleryImageRows(rows);
 }
 
@@ -163,33 +164,45 @@ async function removeUnusedAssets(db: Database, userKey: string, candidates: str
     };
     await protectSnapshots();
     if (!remaining.size) return;
-    const referenceColumns = [
-      [userSubjectImages, userSubjectImages.userKey, userSubjectImages.thumbnail],
-      [userSubjects, userSubjects.userKey, userSubjects.thumbnail],
-      [userSubjects, userSubjects.userKey, userSubjects.image],
-      [userSubjects, userSubjects.userKey, sql<string>`json_extract(CASE WHEN json_valid(${userSubjects.metadata}) THEN ${userSubjects.metadata} ELSE '{}' END, '$.backdropImage')`],
-      [userDevices, userDevices.userKey, userDevices.coverImage],
-      [userDevices, userDevices.userKey, userDevices.receiptImage],
-    ] as const;
-    for (const [table, owner, image] of referenceColumns) {
-      const refs = await db.select({ url: image }).from(table)
-        .where(and(eq(owner, userKey), sql`trim(${image}) LIKE '/api/%'`));
-      for (const { url } of refs) remaining.delete(assetIdentity(url) ?? "");
-      if (!remaining.size) return;
+    // Check each live table once. Keep direct URL identity and links in
+    // prose separate, and don't return unrelated notes or storage paths.
+    const local = (field: SQLWrapper) => sql`trim(${field}) LIKE '/api/%'`;
+    const mentions = (field: SQLWrapper) => sql<string | null>`CASE WHEN instr(${field}, '/api/') > 0 THEN ${field} END`;
+    const protect = (url: unknown) => remaining.delete(assetIdentity(url) ?? "");
+    const images = await db.select({ url: userSubjectImages.thumbnail }).from(userSubjectImages)
+      .where(and(eq(userSubjectImages.userKey, userKey), local(userSubjectImages.thumbnail)));
+    for (const { url } of images) protect(url);
+    if (!remaining.size) return;
+
+    const backdrop = sql<string>`json_extract(CASE WHEN json_valid(${userSubjects.metadata}) THEN ${userSubjects.metadata} ELSE '{}' END, '$.backdropImage')`;
+    const note = mentions(userSubjects.note);
+    const subjects = await db.select({ thumbnail: userSubjects.thumbnail, image: userSubjects.image, backdrop, note })
+      .from(userSubjects).where(and(eq(userSubjects.userKey, userKey),
+        or(local(userSubjects.thumbnail), local(userSubjects.image), local(backdrop), isNotNull(note))));
+    for (const row of subjects) {
+      protect(row.thumbnail);
+      protect(row.image);
+      protect(row.backdrop);
+      protectMentions(remaining, row.note);
     }
-    const mentions = [
-      [userSubjects, userSubjects.userKey, userSubjects.note],
-      [userDevices, userDevices.userKey, userDevices.review],
-      [mediaStorageLinks, mediaStorageLinks.userKey, mediaStorageLinks.note],
-      [mediaStorageLinks, mediaStorageLinks.userKey, mediaStorageLinks.url],
-      [mediaStorageLinks, mediaStorageLinks.userKey, mediaStorageLinks.path],
-    ] as const;
-    for (const [table, owner, field] of mentions) {
-      const refs = await db.select({ value: field }).from(table)
-        .where(and(eq(owner, userKey), sql`instr(${field}, '/api/') > 0`));
-      for (const { value } of refs) protectMentions(remaining, value);
-      if (!remaining.size) return;
+    if (!remaining.size) return;
+
+    const review = mentions(userDevices.review);
+    const devices = await db.select({ cover: userDevices.coverImage, receipt: userDevices.receiptImage, review })
+      .from(userDevices).where(and(eq(userDevices.userKey, userKey),
+        or(local(userDevices.coverImage), local(userDevices.receiptImage), isNotNull(review))));
+    for (const row of devices) {
+      protect(row.cover);
+      protect(row.receipt);
+      protectMentions(remaining, row.review);
     }
+    if (!remaining.size) return;
+
+    const fields = { note: mentions(mediaStorageLinks.note), url: mentions(mediaStorageLinks.url), path: mentions(mediaStorageLinks.path) };
+    const links = await db.select(fields).from(mediaStorageLinks).where(and(eq(mediaStorageLinks.userKey, userKey),
+      or(isNotNull(fields.note), isNotNull(fields.url), isNotNull(fields.path))));
+    for (const row of links) for (const value of Object.values(row)) protectMentions(remaining, value);
+    if (!remaining.size) return;
     // A deletion can move a live reference into a reserved receipt
     // while the live tables are being examined.
     await protectSnapshots();
@@ -233,6 +246,9 @@ async function applyImages(db: Database, userKey: string, subjectId: number,
   current: Awaited<ReturnType<typeof gallerySnapshot>>, value: unknown) {
   const original = storedImages(current.rows, current.legacy?.thumbnail);
   const plan = planGalleryImageSync(db, userKey, subjectId, value, current.rows, original);
+  plan.writes.push(db.update(userSubjects).set({ thumbnail: plan.thumbnail, updatedAt: new Date() }).where(and(
+    eq(userSubjects.id, subjectId), eq(userSubjects.userKey, userKey), eq(userSubjects.type, "visual"),
+  )));
   await writeMediaSnapshot(db, userKey, subjectId, current.snapshot, plan.writes);
   await removeUnusedAssets(db, userKey, plan.removedUrls);
   return galleryImagesForSubject(db, userKey, subjectId);
@@ -284,21 +300,28 @@ export function planSubjectGalleryUpdate(db: Database, existing: typeof userSubj
 function planGalleryImageSync(db: Database, userKey: string, subjectId: number, value: unknown,
   existing: GalleryImageRow[], original: GalleryImageInput[]) {
   const images = sanitizeGalleryImages(value, original);
+  const byId = new Map(existing.map(row => [row.id, row]));
   const retainedIds = new Set<number>();
   const writes: MediaWriteQuery[] = [];
   const now = new Date();
   for (const image of images) {
     const values = {
       sourceUrl: image.sourceUrl, imageHash: image.imageHash, sortOrder: image.sortOrder,
-      isCover: image.isCover, width: image.width, height: image.height, mime: image.mime, updatedAt: now,
+      isCover: image.isCover, width: image.width, height: image.height, mime: image.mime,
     };
     if (image.id) {
       retainedIds.add(image.id);
-      writes.push(db.update(userSubjectImages).set(values).where(and(
+      // Compare against the actual stored row (including historical sort
+      // gaps). A retained image must not churn its indexes or cache version.
+      const stored = byId.get(image.id);
+      const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) =>
+        stored?.[key as keyof typeof values] !== value));
+      if (!Object.keys(changed).length) continue;
+      writes.push(db.update(userSubjectImages).set({ ...changed, updatedAt: now }).where(and(
         eq(userSubjectImages.id, image.id), eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, subjectId),
       )));
     } else {
-      writes.push(db.insert(userSubjectImages).values({ ...values, userKey, subjectId, thumbnail: image.thumbnail, createdAt: now }));
+      writes.push(db.insert(userSubjectImages).values({ ...values, userKey, subjectId, thumbnail: image.thumbnail, createdAt: now, updatedAt: now }));
     }
   }
   const removed = existing.filter((row) => !retainedIds.has(row.id));
@@ -306,10 +329,8 @@ function planGalleryImageSync(db: Database, userKey: string, subjectId: number, 
     eq(userSubjectImages.userKey, userKey), eq(userSubjectImages.subjectId, subjectId),
     inArray(userSubjectImages.id, removed.map((row) => row.id)),
   )));
-  writes.push(db.update(userSubjects).set({
-    thumbnail: images.find((image) => image.isCover)?.thumbnail || images[0]?.thumbnail || "", updatedAt: now,
-  }).where(and(eq(userSubjects.id, subjectId), eq(userSubjects.userKey, userKey), eq(userSubjects.type, "visual"))));
-  return { original, images, writes, removedUrls: removed.map((row) => row.thumbnail) };
+  const thumbnail = images.find(image => image.isCover)?.thumbnail || images[0]?.thumbnail || "";
+  return { original, images, writes, thumbnail, removedUrls: removed.map(row => row.thumbnail) };
 }
 
 export async function appendGalleryImages(db: Database, userKey: string, subjectId: number, values: unknown[]) {

@@ -1,6 +1,6 @@
 import { captureDeletion } from "./deletion-snapshot";
 import { updateAgentSubject, agentWriteStatus } from "./agent-gallery-write";
-import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "./media-revisions";
+import { decodeMediaSnapshot, MediaConflictError, mediaRevision, mediaSnapshot, mediaSnapshotSelection, readCollectionSnapshots, snapshotGalleryImages } from "./media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../db";
 import { userSubjects } from "../../db/schema";
@@ -252,10 +252,13 @@ async function listAssets(request: Request, identity: AgentIdentity, type: Agent
       )!);
     }
     const db = getDb();
-    const rows = await db.select(mediaSnapshotSelection).from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt));
-    const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, rows.map((row) => row.id));
-    const assets = await Promise.all(rows.map(async ({ snapshot, ...row }) => ({
-      ...assetWithAgent(row, type, identity.agent, snapshotGalleryImages(snapshot), storageMap.get(row.id)),
+    const rows = type === "visual" && conditions.length === 2
+      ? (await readCollectionSnapshots(db, identity.userKey, "gallery")).records
+      : (await db.select({ snapshot: mediaSnapshot }).from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt)))
+        .map(({ snapshot }) => decodeMediaSnapshot(snapshot));
+    const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, rows.map(row => row.subject.id));
+    const assets = await Promise.all(rows.map(async ({ snapshot, subject, images }) => ({
+      ...assetWithAgent(subject, type, identity.agent, images, storageMap.get(subject.id)),
       revision: await mediaRevision(snapshot),
     })));
     return agentJson({

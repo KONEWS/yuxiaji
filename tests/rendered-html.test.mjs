@@ -71,13 +71,14 @@ async function uploadRequest(form) {
 
 before(async () => {
   // Agent authentication reserves an attempt even for anonymous requests.
-  // Seed the real log schema in an isolated local D1 shared with this HTTP server.
+  // Seed both the failure log and temporary slots in the server's isolated D1.
   localState = mkdtempSync(join(tmpdir(), "yuexiaji-http-"));
   const proxy = await getPlatformProxy({
     configPath: "wrangler.jsonc", remoteBindings: false, persist: { path: join(localState, "v3") },
   });
   try {
-    const statements = unstable_splitSqlQuery(readFileSync("drizzle/0014_admin_auth.sql", "utf8"));
+    const statements = ["0014_admin_auth", "0038_agent_request_slots"].flatMap(name =>
+      unstable_splitSqlQuery(readFileSync("drizzle/" + name + ".sql", "utf8")));
     await proxy.env.DB.batch(statements.map(query => proxy.env.DB.prepare(query)));
   } finally { await proxy.dispose(); }
   worker = await unstable_dev("dist/server/index.js", {

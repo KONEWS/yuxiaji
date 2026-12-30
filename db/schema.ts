@@ -276,6 +276,8 @@ export const agentOperations = sqliteTable(
   (table) => [
     uniqueIndex("agent_operations_idempotency_idx").on(table.userKey, table.agent, table.idempotencyKey),
     index("agent_operations_user_created_idx").on(table.userKey, table.createdAt),
+    index("agent_operations_snapshot_idx").on(table.userKey, table.id)
+      .where(sql`${table.deletionSnapshot} IS NOT NULL`),
     index("agent_operations_image_hash_idx")
       .on(uploadReceiptHash(sql.identifier(table.responseJson.name)), table.userKey, table.resource)
       .where(successfulImageUpload(table)),
@@ -330,6 +332,15 @@ export const adminAuthLogs = sqliteTable("admin_auth_logs", {
   metadata: text("metadata").notNull().default("{}"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 }, (table) => [index("admin_auth_logs_event_created_idx").on(table.event, table.createdAt)]);
+
+// Short-lived pre-dispatch reservations only. Migration 0038 uses WITHOUT
+// ROWID so the time-ordered primary key is also the only storage tree.
+export const agentRequestSlots = sqliteTable("agent_request_slots", {
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  requestId: text("request_id").notNull(),
+  ip: text("ip").notNull(),
+  username: text("username").notNull(),
+}, table => [primaryKey({ columns: [table.createdAt, table.requestId] })]);
 
 /** Public OAuth clients can request consent, but registration grants no access. */
 export const mcpOAuthClients = sqliteTable("mcp_oauth_clients", {

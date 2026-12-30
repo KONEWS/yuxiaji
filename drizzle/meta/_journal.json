@@ -267,6 +267,20 @@
       "when": 1798548785228,
       "tag": "0037_import_upload_lookups",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1798599797684,
+      "tag": "0038_agent_request_slots",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1798599977407,
+      "tag": "0039_deletion_snapshot_lookup",
+      "breakpoints": true
     }
   ]
 }

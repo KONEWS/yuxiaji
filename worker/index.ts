@@ -4,7 +4,8 @@ import handler from "vinext/server/app-router-entry";
 import { getDb } from "../db";
 import { libraryVersions } from "../db/schema";
 import { getCurrentUser } from "../app/lib/current-user";
-import { reserveAuthAttempt, throttled, csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
+import { throttled, csrfFailure, getAdminSession, libraryCacheScope } from "../app/lib/admin-auth";
+import { reserveAgentRequest } from "../app/lib/agent-request-slots";
 import { handleMcpOAuth } from "../app/lib/mcp-oauth";
 import { handleMcpRequest } from "../app/lib/mcp-server";
 import { handleOpenListBackup, type OpenListBackupEnv } from "../app/lib/openlist-backup";
@@ -138,12 +139,12 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     if (isAgentEndpoint) {
       // Reserve atomically before the router can authenticate or write. Only
       // failed authentication consumes the slot after the request finishes.
-      const release = await reserveAuthAttempt(request, "agent", request.headers.get("cf-connecting-ip") || "local")
+      const finish = await reserveAgentRequest(env.DB, request)
         .catch(() => undefined);
-      if (release === undefined) return Response.json({ error: "认证服务不可用" }, {
+      if (finish === undefined) return Response.json({ error: "认证服务不可用" }, {
         status: 503, headers: { "cache-control": "no-store" },
       });
-      if (!release) return throttled();
+      if (!finish) return throttled();
       let response: Response | undefined;
       try {
         response = await handler.fetch(request, env, ctx);
@@ -151,7 +152,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       } finally {
         // A failed cleanup may temporarily cost a slot. Never turn a completed
         // write into a retryable error or clear a concurrent failed attempt.
-        if (response?.status !== 401) await release().catch(() => {});
+        await finish(response?.status === 401).catch(() => {});
       }
     }
     const page = await handler.fetch(request, env, ctx);

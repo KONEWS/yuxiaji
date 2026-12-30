@@ -1,4 +1,4 @@
-import { SiteBackupError, type SiteBackup } from "./site-backup-data.ts";
+import { backupJsonChunks, SiteBackupError, type SiteBackup } from "./site-backup-data.ts";
 
 export type CoverHash = { image: string; sourceHash: string };
 
@@ -22,17 +22,24 @@ export function parseCoverHashes(value: unknown, data: SiteBackup): CoverHash[] 
 export async function backupCoverHashes(db: D1Database, user: string, data: SiteBackup): Promise<CoverHash[]> {
   const urls = [...coverUrls(data)];
   const matches: CoverHash[] = [];
-  for (let i = 0; i < urls.length; i += 200) {
-    const query = db.prepare(BACKUP_HASH_QUERY).bind(JSON.stringify(urls.slice(i, i + 200)), user, user);
+  // The receipt scan is per statement. Bound the actual UTF-8 payload
+  // instead of revisiting all upload receipts for every 200 short URLs.
+  for (const chunk of backupJsonChunks(urls)) {
+    const query = db.prepare(BACKUP_HASH_QUERY).bind(chunk, user, user);
     const rows = await query.all<D1Result<CoverHash>>();
-    matches.push(...rows.results.filter(row => typeof row.sourceHash === "string" && /^[a-f0-9]{64}$/.test(row.sourceHash)));
+    for (const row of rows.results) {
+      if (typeof row.sourceHash === "string" && /^[a-f0-9]{64}$/.test(row.sourceHash)) matches.push(row);
+    }
   }
   return matches;
 }
+// Scan only successful image uploads. The explicit < 300 matches the 0037
+// partial index while BETWEEN retains the original bounds for legacy data.
 const BACKUP_HASH_QUERY = `WITH urls AS (SELECT value FROM json_each(?)),
   receipts AS (SELECT CASE WHEN json_valid(response_json) THEN response_json ELSE '{}' END AS payload
-    FROM agent_operations WHERE user_key=? AND resource IN ('music_cover','gallery_asset')
-    AND action='upload' AND status_code BETWEEN 200 AND 299)
+    FROM agent_operations INDEXED BY agent_operations_image_hash_idx
+    WHERE user_key=? AND resource IN ('music_cover','gallery_asset')
+    AND action='upload' AND status_code BETWEEN 200 AND 299 AND status_code < 300)
   SELECT coalesce(json_extract(payload,'$.image'),json_extract(payload,'$.thumbnailUrl')) AS image,
     json_extract(payload,'$.imageHash') AS sourceHash FROM receipts WHERE image IN (SELECT value FROM urls)
   UNION SELECT image, source_hash FROM restored_cover_hashes WHERE user_key=? AND image IN (SELECT value FROM urls)

@@ -36,7 +36,8 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
   const { id } = existing;
   const canRemove = hasAgentPermission(identity, "gallery:delete");
   const rows = snapshotGalleryImages(existing.snapshot);
-  const writes: MediaWriteQuery[] = [db.update(userSubjects).set(mediaPatch(next, existing.type, body)).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, userKey)))];
+  const patch = mediaPatch(next, existing, body);
+  const writes: MediaWriteQuery[] = [];
   let appendOnly = false;
   const unused: string[] = [];
   if (canRemove && existing.image && existing.image !== next.image) unused.push(existing.image);
@@ -57,6 +58,7 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
         Object.keys(body).every(key => ["id", "galleryId", "images", "idempotencyKey"].includes(key)) &&
         isGalleryAppend(plan.original, plan.images);
       writes.push(...plan.writes);
+      patch.thumbnail = plan.thumbnail;
       unused.push(...plan.removedUrls);
     }
   } else if (existing.type === "visual") {
@@ -66,6 +68,7 @@ export async function updateAgentSubject(db: ReturnType<typeof getDb>, identity:
     unused.push(existing.thumbnail, ...rows.map(row => row.thumbnail));
   }
   if (body.expectedRevision === undefined && !appendOnly) throw new MediaConflictError();
+  writes.unshift(db.update(userSubjects).set(patch).where(and(eq(userSubjects.id, id), eq(userSubjects.userKey, userKey))));
   await writeMediaSnapshot(db, userKey, id, existing.snapshot, writes);
   await cleanupDeletedGalleryAssets(db, userKey, unused);
 }

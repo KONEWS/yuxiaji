@@ -30,6 +30,10 @@ export function groupGalleryImageRows<Row extends GalleryImageOrderRow>(rows: Ro
     || left.sortOrder - right.sortOrder
     || left.id - right.id
   ));
-  for (const row of sorted) grouped.set(row.subjectId, [...(grouped.get(row.subjectId) || []), row]);
+  for (const row of sorted) {
+    const group = grouped.get(row.subjectId);
+    if (group) group.push(row);
+    else grouped.set(row.subjectId, [row]);
+  }
   return grouped;
 }
