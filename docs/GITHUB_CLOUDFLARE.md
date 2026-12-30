@@ -101,6 +101,18 @@ Schema 变更必须提交经过审阅的 `drizzle/*.sql` 和对应元数据。�
 
 本地运行 `node --test tests/receipt-redact-index.test.mjs` 检查实际两条语句的查询计划、分批顺序和模拟 D1 读行数。上线后在 D1 Insights 中分别查看快照读取和回执更新的每次读取行数，对比相似负载下的低峰小时。批量导入、上传查重和资产清理会影响全库总量，应单独核对。
 
+### 0037 批量导入和上传查重
+
+`0037_import_upload_lookups.sql` 创建 8 个非唯一索引，不改写现有业务行。索引占用额外空间，相关字段变更时会产生索引写入。建索引当次的读写量应与日常操作分开计量。
+
+- `media_storage_links_parent_idx` 支持按 `media_id` 关联和外键级联。批量核对存储关联时应在 `LEFT JOIN` 的 `ON` 中同时匹配 `l.media_id = s.id AND l.user_key = s.user_key`，并在主表限制用户，保留没有关联的媒体。已有按用户和媒体查询的索引仍保留。
+- 回执索引只收录成功的画廊与音乐封面上传。原图哈希通过受 JSON 有效性检查保护的表达式提取。画廊图片和封面地址另有索引。恢复后的封面先按 0028 的用户和哈希索引找地址，再与当前封面匹配。
+- 画廊新建按 Pixiv 编号、来源地址、Twitter 来源和元数据原图哈希依次检查。非空来源字段分别建索引。旧元数据出现转义键、重复键或需要裁剪的值时，保留候选并交给原来的 JavaScript 解析规则判断。
+
+切换 Worker 前，`verify:production-schema` 对照 0037 迁移记录和全部建索引语句，保留 JSON 路径大小写及筛选字面量，并单独核对 `restored_cover_hash_lookup`。遇到同名错列、错误表达式或部分应用时先核实结构与迁移历史。旧 Worker 可以保留新增索引运行。
+
+本地运行 `node --test tests/import-upload-reads.test.mjs` 和 `npm run test:storage` 检查分块冲突、外键关联、实际查重 SQL 及旧数据兼容性。发布后用 D1 Insights 对比相同规模的自然导入和上传，分别查看每次读取行数、调用次数和写入量。按命中、未命中及是否需要回查独立上传分开比较，避免重复发起生产导入来测量。
+
 ### 发布后验证
 
 发布后，`verify:content-connector` 再次确认四个 OAuth 表的实际列，核对匿名版本请求返回 401。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `uploadModes: ["prepared-v1"]`。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。

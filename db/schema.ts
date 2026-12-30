@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /** Original upload hashes for restored display images, scoped by owner and immutable URL. */
@@ -46,6 +46,14 @@ export const userState = sqliteTable("user_state", {
   titleMode: text("title_mode").notNull().default("cn"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+// A normalized image hash can be sought directly. Keep unusual legacy JSON
+// (escaped/duplicate keys or values requiring JS trim/slice) in the empty-key
+// bucket for an exact parse. Missing hashes yield NULL and are not candidates.
+export function galleryHashKey(metadata: SQLWrapper) {
+  const hash = sql`(${metadata} ->> '$.imageHash')`;
+  return sql<string>`CASE WHEN NOT json_valid(${metadata}) OR ${metadata} GLOB '*\\u*' OR ${metadata} GLOB '*"imageHash"*"imageHash"*' THEN '' WHEN length(${hash}) > 128 OR ${hash} GLOB '*[^a-zA-Z0-9_-]*' THEN '' ELSE ${hash} END`;
+}
 
 /**
  * 媒体收藏条目（user_subjects）。
@@ -102,6 +110,16 @@ export const userSubjects = sqliteTable(
   (table) => [
     index("user_subjects_user_updated_idx").on(table.userKey, table.updatedAt),
     index("user_subjects_user_type_idx").on(table.userKey, table.type),
+    index("user_subjects_image_owner_idx").on(table.image, table.userKey)
+      .where(sql`${table.image} IS NOT NULL`),
+    index("user_subjects_visual_source_idx").on(table.sourceUrl, table.userKey)
+      .where(sql`${table.type} = 'visual' AND ${table.sourceUrl} <> ''`),
+    index("user_subjects_visual_twitter_idx").on(table.twitterSource, table.userKey)
+      .where(sql`${table.type} = 'visual' AND ${table.twitterSource} <> ''`),
+    index("user_subjects_visual_pixiv_idx").on(table.pixivPid, table.userKey)
+      .where(sql`${table.type} = 'visual' AND ${table.pixivPid} <> ''`),
+    index("user_subjects_visual_hash_idx").on(galleryHashKey(sql.identifier(table.metadata.name)), table.userKey)
+      .where(sql`${table.type} = 'visual'`),
   ],
 );
 
@@ -129,6 +147,7 @@ export const userSubjectImages = sqliteTable(
   },
   (table) => [
     index("user_subject_images_user_idx").on(table.userKey),
+    index("user_subject_images_hash_owner_idx").on(table.imageHash, table.userKey),
     index("user_subject_images_subject_order_idx").on(table.subjectId, table.sortOrder),
     uniqueIndex("user_subject_images_subject_thumbnail_idx").on(table.subjectId, table.thumbnail),
   ],
@@ -159,6 +178,8 @@ export const mediaStorageLinks = sqliteTable(
   (table) => [
     index("media_storage_links_user_idx").on(table.userKey),
     index("media_storage_links_media_idx").on(table.userKey, table.mediaId),
+    // Foreign-key cascades and bulk reconciliation also look up the parent ID alone.
+    index("media_storage_links_parent_idx").on(table.mediaId),
     index("media_storage_links_provider_path_lookup_idx").on(table.userKey, table.mediaId, table.provider, table.path),
     uniqueIndex("media_storage_links_archive_key_idx")
       .on(table.userKey, table.mediaId, table.provider, table.operationKey)
@@ -214,6 +235,16 @@ export const userDevices = sqliteTable(
   ],
 );
 
+// SQLite matches expression indexes structurally. Use the same expression and
+// fixed eligibility predicate in the index and in both upload lookups.
+export function uploadReceiptHash(response: SQLWrapper) {
+  return sql<string>`CASE WHEN json_valid(${response}) THEN ${response} ->> '$.imageHash' END`;
+}
+
+export function successfulImageUpload(row: { action: SQLWrapper; resource: SQLWrapper; statusCode: SQLWrapper }) {
+  return sql`${row.action} = 'upload' AND ${row.resource} IN ('music_cover', 'gallery_asset') AND ${row.statusCode} >= 200 AND ${row.statusCode} < 300`;
+}
+
 /**
  * OpenClaw Agent 操作审计与幂等记录。
  * 所有 Agent 写入都保留 source=openclaw、Agent 名称和请求幂等键。
@@ -245,6 +276,9 @@ export const agentOperations = sqliteTable(
   (table) => [
     uniqueIndex("agent_operations_idempotency_idx").on(table.userKey, table.agent, table.idempotencyKey),
     index("agent_operations_user_created_idx").on(table.userKey, table.createdAt),
+    index("agent_operations_image_hash_idx")
+      .on(uploadReceiptHash(sql.identifier(table.responseJson.name)), table.userKey, table.resource)
+      .where(successfulImageUpload(table)),
     index("agent_operations_user_upload_idx").on(table.userKey, table.uploadConfirmedAt)
       .where(sql`${table.uploadConfirmedAt} IS NOT NULL`),
     // Match the expiry batch's ORDER BY even when many deadlines coincide.

@@ -71,7 +71,7 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 ## 4. 数据模型
 
-数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0036`。
+数据库定义在 `db/schema.ts`。SQL 迁移位于 `drizzle/`，当前从 `0000` 至 `0037`。
 
 | 表 | 用途 |
 | --- | --- |
@@ -96,6 +96,8 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 迁移 `0035_storage_archive_uniqueness.sql` 为同一用户、媒体和提供方添加两条局部唯一索引。非空归档操作键唯一，路径和分享链接均非空时二者组合唯一。`storage-link-conflicts.ts` 共用检查条件与冲突码。ZIP 与旧 JSON 预检统一比较规范化后的网盘名、路径和网址，保留原始备份字段和校验指纹。旧包非字符串背景图及非图片字段缺图在上传和预览时提示，实际图片字段缺图仍会中止导入。详见[旧备份兼容](BACKUPS.md#旧备份中的重复存储关联)。
 
 迁移 `0036_receipt_redact_index.sql` 为 `agent_operations` 增加部分覆盖索引。每五分钟，`app/lib/deletion-snapshot.ts` 的 `expireReceipts` 在同一 D1 批次内读取删除快照并缩减过期回执。两条语句共用 `app/lib/receipt-expiry.ts` 中的查询，按到期时间、ID 顺序选取最多 100 条。修改清理条件时需同步核对索引、[发布检查](GITHUB_CLOUDFLARE.md#0036-回执清理索引)和 `tests/receipt-redact-index.test.mjs`。
+
+迁移 `0037_import_upload_lookups.sql` 为存储关联的媒体编号、上传回执中的原图哈希、当前封面和画廊查重字段增加索引。`app/lib/duplicate-lookups.ts` 为上传和画廊新建提供查询，`app/lib/upload-duplicates.ts` 保留目标优先与 R2 存在性验证，`app/lib/agent-media-assets.ts` 保留来源检查顺序与旧元数据的精确解析。恢复封面查询依赖 0028 的 `restored_cover_hash_lookup`。更改筛选条件或 JSON 表达式时，同时检查 [0037 发布说明](GITHUB_CLOUDFLARE.md#0037-批量导入和上传查重)和 `tests/import-upload-reads.test.mjs`。
 
 `getCurrentUser()` 当前忽略 Request，只返回 Worker 的 `DEFAULT_USER_ID` 或默认 `owner`。浏览器和三个 Agent 都通过此规则使用同一单用户数据域；管理员用户名、Nova/Hikari/Codex 名字和媒体外部 ID 都不是 user key。
 
@@ -225,7 +227,7 @@ npm run test:browser
 
 本地 Worker 配置放在忽略的 `.dev.vars`，不得提交。集成变量包括 `TMDB_API_KEY`、可选 `GOOGLE_BOOKS_API_KEY`、三个独立 Agent Token、凭据加密密钥 `YUEXIAJI_CREDENTIALS_ENCRYPTION_KEY`（兼容 `BANGUMI_TOKEN_ENCRYPTION_KEY`）、可选 `ANIMESCHEDULE_TOKEN` 与 `DEFAULT_USER_ID`。
 
-更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0036 的迁移记录、列定义与索引须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
+更新 schema 后使用 `npm run db:generate`，审阅迁移再按目标执行。生产 Wrangler 命令使用根 `wrangler.jsonc`，其中 `no_bundle` 与 `rules` 让独立部署任务按模块发布已测试的产物。单独运行 Wrangler 部署命令不会应用 D1 迁移。`npm run deploy:built` 先核验来源、产物与迁移历史，再应用迁移、核对表名、检查实际字段与索引及触发器、发布和回读。0031 至 0037 的迁移记录、列定义与索引须在 Worker 切换前通过检查。`master` 的文档跳过判断以最近一次明确成功的 production 部署为基准，记录不确定时仍走完整发布检查。
 
 下列命令用于核对已授权发布的底层步骤。实际使用上面的发布入口，保留表名查询后的结构核验和发布后的只读验证。
 

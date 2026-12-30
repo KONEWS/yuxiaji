@@ -505,7 +505,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0036 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0037 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -519,8 +519,9 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   const usage = "0034_agent_upload_usage.sql";
   const storage = "0035_storage_archive_uniqueness.sql";
   const redact = "0036_receipt_redact_index.sql";
+  const lookups = "0037_import_upload_lookups.sql";
   // Exercise these migrations in stages. 0036 needs the column added by 0031.
-  const staged = [retention, security, aliases, usage, storage, redact];
+  const staged = [retention, security, aliases, usage, storage, redact, lookups];
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
     if (name < retention) db.exec(migration(name));
@@ -612,7 +613,29 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   }
   db.exec(redactSql);
   db.exec(redactSql);
-  for (const name of files) if (name > redact) db.exec(migration(name));
+  const lookupSql = migration(lookups);
+  for (const statement of lookupSql.split("--> statement-breakpoint")) {
+    const name = /CREATE INDEX IF NOT EXISTS `(\w+)`/.exec(statement)[1];
+    await blocked(new RegExp(name));
+    const invalid = statement.includes("$.imageHash") ? statement.replace("$.imageHash", "$.imagehash")
+      : statement.includes(" WHERE ") ? statement.replace(/ WHERE .+;/, ";")
+      : statement.replace("CREATE INDEX", "CREATE UNIQUE INDEX");
+    assert.notEqual(invalid, statement);
+    db.exec("SAVEPOINT bad_lookup");
+    db.exec(invalid);
+    db.exec(lookupSql);
+    await blocked(new RegExp(name));
+    db.exec("ROLLBACK TO bad_lookup; RELEASE bad_lookup");
+    db.exec(statement);
+  }
+  db.exec(lookupSql);
+  for (const suffix of ["", "(source_hash,user_key)", "(user_key,source_hash) WHERE source_hash <> ''"]) {
+    db.exec("SAVEPOINT bad_restore; DROP INDEX restored_cover_hash_lookup");
+    if (suffix) db.exec("CREATE INDEX restored_cover_hash_lookup ON restored_cover_hashes " + suffix);
+    await blocked(/restored_cover_hash_lookup/);
+    db.exec("ROLLBACK TO bad_restore; RELEASE bad_restore");
+  }
+  for (const name of files) if (name > lookups) db.exec(migration(name));
   await simulate();
   assert.deepEqual(trace, steps);
   for (const file of staged) {
