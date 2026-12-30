@@ -356,7 +356,9 @@ export function parseSiteBackup(value: unknown, forRestore = false, previous?: S
 }
 
 function selectSql(table: SiteBackupTable) {
-  return `SELECT ${columns(table).map(quote).join(",")} FROM ${quote(table)}${owned(table) ? " WHERE user_key = ?" : ""}${table === "user_state" ? "" : " ORDER BY id"}`;
+  // parseSiteBackup sorts every table by ID before hashing or exporting.
+  // Avoid building another temporary ordering in D1 for this same snapshot.
+  return `SELECT ${columns(table).map(quote).join(",")} FROM ${quote(table)}${owned(table) ? " WHERE user_key = ?" : ""}`;
 }
 
 /** D1 batch runs all SELECTs in one transaction, so related tables agree. */
@@ -403,7 +405,7 @@ export async function siteBackupFingerprint(backup: SiteBackup): Promise<string>
 
 // One JSON parameter carries many rows without exceeding D1's 100-variable
 // statement limit. Bounded chunks also stay below D1's per-value size limit.
-function chunks(rows: SiteBackupRow[]): string[] {
+export function backupJsonChunks(rows: SiteBackupRow[] | string[]): string[] {
   const result: string[] = [];
   let group: string[] = [];
   let bytes = 2;
@@ -411,7 +413,7 @@ function chunks(rows: SiteBackupRow[]): string[] {
   for (const row of rows) {
     const serialized = JSON.stringify(row);
     const size = encoder.encode(serialized).byteLength + 1;
-    if (size > 1_000_000) throw new SiteBackupError("单条备份记录超过数据库恢复上限");
+    if (size + 1 > 1_000_000) throw new SiteBackupError("单条备份记录超过数据库恢复上限");
     if (bytes + size > 1_000_000 && group.length) { result.push(`[${group.join(",")}]`); group = []; bytes = 2; }
     group.push(serialized); bytes += size;
   }
@@ -441,7 +443,7 @@ export function siteBackupGuardStatements(db: D1Database, userKey: string, expec
         SELECT 1 FROM expected e LEFT JOIN ${quote(table)} AS live ON ${match}
         WHERE (${actual}) IS NOT (${wanted})
       ) THEN 1 ELSE json('site_backup_conflict') END`;
-    for (const chunk of chunks(expected.tables[table])) {
+    for (const chunk of backupJsonChunks(expected.tables[table])) {
       const statement = db.prepare(compare);
       statements.push(owned(table) ? statement.bind(chunk, userKey) : statement.bind(chunk));
     }
@@ -483,7 +485,7 @@ export async function restoreSiteBackup(db: D1Database, userKey: string, value: 
     const fields = columns(table);
     const insertFields = [...(owned(table) ? ["user_key"] : []), ...(table === "user_state" ? ["anime_json"] : []), ...fields];
     const values = [...(owned(table) ? ["?"] : []), ...(table === "user_state" ? ["'[]'"] : []), ...fields.map((field) => `json_extract(value, '$.${field}')`)];
-    for (const chunk of chunks(backup.tables[table])) {
+    for (const chunk of backupJsonChunks(backup.tables[table])) {
       const statement = db.prepare(`INSERT INTO ${quote(table)} (${insertFields.map(quote).join(",")}) SELECT ${values.join(",")} FROM json_each(?)`);
       statements.push(owned(table) ? statement.bind(userKey, chunk) : statement.bind(chunk));
     }
@@ -500,7 +502,7 @@ export async function restoreSiteBackup(db: D1Database, userKey: string, value: 
   }
   if (coverHashes) {
     statements.push(db.prepare("DELETE FROM restored_cover_hashes WHERE user_key=?").bind(userKey));
-    for (const chunk of chunks(coverHashes)) {
+    for (const chunk of backupJsonChunks(coverHashes)) {
       statements.push(db.prepare("INSERT OR IGNORE INTO restored_cover_hashes(user_key,image,source_hash) SELECT ?,json_extract(value,'$.image'),json_extract(value,'$.sourceHash') FROM json_each(?)").bind(userKey, chunk));
     }
   }

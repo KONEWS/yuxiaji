@@ -65,6 +65,17 @@ async function verifyStorageIndexes(read) {
 }
 
 const lookupMigration = "0037_import_upload_lookups.sql";
+const slotMigration = "0038_agent_request_slots.sql";
+const snapshotMigration = "0039_deletion_snapshot_lookup.sql";
+
+async function verifyAgentSlots(read) {
+  const expected = readFileSync(new URL("../drizzle/" + slotMigration, import.meta.url), "utf8")
+    .trim().replace("IF NOT EXISTS ", "").replace(/;$/, "").replace(/[\r\n\t ]/g, "");
+  assert.ok(expected.endsWith("WITHOUTROWID"), "agent_request_slots must use its primary key for storage");
+  const [rows] = await read("SELECT name FROM sqlite_master WHERE type='table' AND name='agent_request_slots' " +
+    "AND replace(replace(replace(replace(sql,char(13),''),char(10),''),char(9),''),' ','')='" + expected + "';");
+  assert.equal(rows.length, 1, "agent_request_slots missing or mismatched definition");
+}
 
 async function verifyLookupIndexes(read) {
   // PRAGMA index_info cannot distinguish expression keys or partial predicates.
@@ -105,7 +116,7 @@ export async function verifyProductionSchema(read = remoteSchema) {
   const operationIndexSql = "replace(replace(replace(replace(replace(replace(" +
     "lower(trim(replace(sql,'''upload''','@'))),char(34),''),char(96),'')," +
     "'agent_operations.',''),' ',''),char(10),''),char(13),'')";
-  const [ledger, triggers, uploadIndexes, redactIndexes] = await read(
+  const [ledger, triggers, uploadIndexes, redactIndexes, snapshotIndexes] = await read(
     "SELECT name FROM d1_migrations WHERE name LIKE '003%'; " +
     "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%'; " +
     "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_user_upload_idx' " +
@@ -113,18 +124,22 @@ export async function verifyProductionSchema(read = remoteSchema) {
     "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_redact_idx' " +
     "AND " + operationIndexSql + "='createindexagent_operations_redact_idxonagent_operations" +
     "(redact_after,id,status_code,action,retry_safe)whereredact_afterisnotnull" +
-    "andstatus_codebetween200and499andaction<>@andretry_safe=0';",
+    "andstatus_codebetween200and499andaction<>@andretry_safe=0'; " +
+    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_snapshot_idx' " +
+    "AND " + operationIndexSql + "='createindexagent_operations_snapshot_idxonagent_operations(user_key,id)wheredeletion_snapshotisnotnull';",
   );
   assert.equal(uploadIndexes.length, 1, "agent_operations_user_upload_idx filter mismatch");
   for (const file of [
     "0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql",
-    "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql", lookupMigration,
+    "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql", lookupMigration, slotMigration, snapshotMigration,
   ]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
   await verifyStorageIndexes(read);
   assert.equal(redactIndexes.length, 1, "agent_operations_redact_idx missing or mismatched partial index definition");
   await verifyLookupIndexes(read);
+  await verifyAgentSlots(read);
+  assert.equal(snapshotIndexes.length, 1, "agent_operations_snapshot_idx missing or mismatched partial index definition");
   for (const table of ["user_subjects", "user_subject_images", "media_storage_links", "user_devices", "user_state", "anime_airing_schedule"]) {
     for (const op of ["insert", "update", "delete"]) {
       assert.ok(triggers.some(row => row.name === "library_version_" + table + "_" + op), table + " missing " + op + " cache trigger");

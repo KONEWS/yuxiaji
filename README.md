@@ -199,6 +199,7 @@ npm run dev
 - `media_storage_links` 为所有媒体类型提供一对多的网盘/归档关联，只存储地址和元数据，不存原图或网盘登录凭据。迁移 `0035_storage_archive_uniqueness.sql` 约束同一用户、媒体和网盘下的归档操作键和完整位置。升级前先[检查存量重复关联](docs/GITHUB_CLOUDFLARE.md#0035-归档唯一性检查)。
 - 迁移 `0036_receipt_redact_index.sql` 为定时清理过期回执增加[部分覆盖索引](docs/GITHUB_CLOUDFLARE.md#0036-回执清理索引)，保留原有清理周期和保留期限。
 - 迁移 `0037_import_upload_lookups.sql` 增加[批量导入和上传查重索引](docs/GITHUB_CLOUDFLARE.md#0037-批量导入和上传查重)。原图查重仍限定在当前用户，命中后继续核对作品的当前引用和 R2 对象。
+- 迁移 0038、0039 增加 [Agent 临时限流表和删除快照索引](docs/GITHUB_CLOUDFLARE.md#0038-和-0039-限流与删除快照)。列表读取、画廊保存、资产清理及备份的读写回归见 [D1 用量验证](docs/D1_PERFORMANCE.md)。
 - 浏览器通过同源 `/api` 调用服务；管理端点受管理员会话保护，Agent 端点按 Bearer Token 身份和权限隔离。
 
 ## 数据库迁移

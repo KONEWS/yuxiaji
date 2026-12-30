@@ -505,7 +505,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0037 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0039 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -520,8 +520,10 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
   const storage = "0035_storage_archive_uniqueness.sql";
   const redact = "0036_receipt_redact_index.sql";
   const lookups = "0037_import_upload_lookups.sql";
+  const slots = "0038_agent_request_slots.sql";
+  const snapshots = "0039_deletion_snapshot_lookup.sql";
   // Exercise these migrations in stages. 0036 needs the column added by 0031.
-  const staged = [retention, security, aliases, usage, storage, redact, lookups];
+  const staged = [retention, security, aliases, usage, storage, redact, lookups, slots, snapshots];
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
     if (name < retention) db.exec(migration(name));
@@ -635,7 +637,31 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–003
     await blocked(/restored_cover_hash_lookup/);
     db.exec("ROLLBACK TO bad_restore; RELEASE bad_restore");
   }
-  for (const name of files) if (name > lookups) db.exec(migration(name));
+  const slotSql = migration(slots);
+  await blocked(/agent_request_slots/);
+  for (const bad of [slotSql.replace(" WITHOUT ROWID", ""), slotSql.replace("`created_at`, `request_id`", "`request_id`, `created_at`"), slotSql.replace("`ip`", "`wrong`")]) {
+    assert.notEqual(bad, slotSql);
+    db.exec("SAVEPOINT bad_slots");
+    db.exec(bad);
+    db.exec(slotSql);
+    await blocked(/agent_request_slots/);
+    db.exec("ROLLBACK TO bad_slots; RELEASE bad_slots");
+  }
+  db.exec(slotSql);
+  db.exec(slotSql);
+  const snapshotSql = migration(snapshots);
+  await blocked(/agent_operations_snapshot_idx/);
+  for (const bad of [snapshotSql.replace("IS NOT NULL", "IS NULL"), snapshotSql.replace("`user_key`,`id`", "`id`,`user_key`")]) {
+    assert.notEqual(bad, snapshotSql);
+    db.exec("SAVEPOINT bad_snapshot");
+    db.exec(bad);
+    db.exec(snapshotSql);
+    await blocked(/agent_operations_snapshot_idx/);
+    db.exec("ROLLBACK TO bad_snapshot; RELEASE bad_snapshot");
+  }
+  db.exec(snapshotSql);
+  db.exec(snapshotSql);
+  for (const name of files) if (name > snapshots) db.exec(migration(name));
   await simulate();
   assert.deepEqual(trace, steps);
   for (const file of staged) {

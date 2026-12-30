@@ -113,6 +113,7 @@ const FORBIDDEN_TABLES = [
   "admin_account",
   "admin_sessions",
   "admin_auth_logs",
+  "agent_request_slots",
   "bangumi_account",
   "external_service_credentials",
   "mcp_oauth_clients",

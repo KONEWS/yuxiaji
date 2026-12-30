@@ -1,5 +1,6 @@
 import { captureDeletion } from "./deletion-snapshot";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, between, desc, eq, getTableColumns, sql } from "drizzle-orm";
+import { requestedMediaIds } from "./media-id-query";
 import { getDb } from "../../db";
 import { mediaStorageLinks, userSubjects } from "../../db/schema";
 import {
@@ -156,12 +157,20 @@ export async function registerVerifiedArchive(db: Database, userKey: string, med
 }
 
 export async function mediaStorageLinksByMediaIds(db: Database, userKey: string, mediaIds: number[]) {
-  const ids = normalizeStorageMediaIds(mediaIds);
+  const ids = normalizeStorageMediaIds(mediaIds).sort((a, b) => a - b);
   if (!ids.length) return new Map<number, PresentedMediaStorageLink[]>();
-  const rows = await queryStorageLinkBatches(ids, (batchIds) => db.select().from(mediaStorageLinks).where(and(
-    eq(mediaStorageLinks.userKey, userKey),
-    inArray(mediaStorageLinks.mediaId, batchIds),
-  )));
+  const owner = eq(mediaStorageLinks.userKey, userKey);
+  const rows = await queryStorageLinkBatches(ids, batchIds => {
+    const first = batchIds[0], last = batchIds[batchIds.length - 1];
+    if (first === last) return db.select().from(mediaStorageLinks).where(and(owner, eq(mediaStorageLinks.mediaId, first)));
+    // A dense batch can use one range of the (user_key, media_id) index.
+    // Never broaden a sparse filter to include media the caller did not ask for.
+    if (Number.isSafeInteger(last) && last - first === batchIds.length - 1) {
+      return db.select().from(mediaStorageLinks).where(and(owner, between(mediaStorageLinks.mediaId, first, last)));
+    }
+    return db.select(getTableColumns(mediaStorageLinks)).from(requestedMediaIds(batchIds)).crossJoin(mediaStorageLinks)
+      .where(and(owner, eq(mediaStorageLinks.mediaId, sql`requested.column1`)));
+  });
   return groupStorageLinkRows(rows, presentMediaStorageLink);
 }
 

@@ -12,29 +12,31 @@ import {
   MediaConflictError,
   mediaRevision,
   mediaSnapshotSelection,
+  readCollectionSnapshots,
   snapshotGalleryImages,
   writeMediaSnapshot,
   type MediaWriteQuery,
 } from "./media-revisions";
 import { browserSubjectUpdate, presentSubject } from "./media-subject";
 
-export async function readBrowserSubjects(
+async function readRows(
   db: ReturnType<typeof getDb>,
   key: string,
   id?: number,
   filters: SQL[] = [],
 ) {
+  if (id === undefined && !filters.length) return readCollectionSnapshots(db, key, "library");
   const subjectsQuery = db
     .select({ snapshot: mediaSnapshot })
     .from(userSubjects)
     .where(and(eq(userSubjects.userKey, key), id === undefined ? undefined : eq(userSubjects.id, id), ...filters))
     .orderBy(desc(userSubjects.updatedAt));
 
-  // For a full library or one ID, both queries have a known scope up front.
-  // Other filters need the matching IDs before requesting links in bounded batches.
+  // For one ID, the link scope is known up front. Other filters need
+  // the matching IDs before requesting links in bounded batches.
   const start = performance.now();
   const [rows, links] =
-    id !== undefined || !filters.length
+    id !== undefined
       ? await db.batch([
           subjectsQuery,
           db
@@ -43,14 +45,20 @@ export async function readBrowserSubjects(
             .where(
               and(
                 eq(mediaStorageLinks.userKey, key),
-                id === undefined ? undefined : eq(mediaStorageLinks.mediaId, id),
+                eq(mediaStorageLinks.mediaId, id),
               ),
             ),
         ])
       : ([await subjectsQuery, null] as const);
   // Report only complete D1 batches. Filtered reads may fetch more links later.
   const d1Ms = links ? performance.now() - start : null;
-  const records = rows.map(({ snapshot }) => decodeMediaSnapshot(snapshot));
+  return { records: rows.map(({ snapshot }) => decodeMediaSnapshot(snapshot)), links, d1Ms };
+}
+
+export async function readBrowserSubjects(
+  db: ReturnType<typeof getDb>, key: string, id?: number, filters: SQL[] = [],
+) {
+  const { records, links, d1Ms } = await readRows(db, key, id, filters);
   const storageMap = links
     ? groupStorageLinkRows(links, presentMediaStorageLink)
     : await mediaStorageLinksByMediaIds(
@@ -91,16 +99,13 @@ export async function updateBrowserSubject(
   if (body.expectedRevision !== await mediaRevision(existing.snapshot)) throw new MediaConflictError();
   const existingImages = snapshotGalleryImages(existing.snapshot);
   const updated = browserSubjectUpdate(existing, body);
-  const writes: MediaWriteQuery[] = [
-    db
-      .update(userSubjects)
-      .set(mediaPatch(updated, existing.type, body))
-      .where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key))),
-  ];
+  const patch = mediaPatch(updated, existing, body);
+  const writes: MediaWriteQuery[] = [];
   const unusedUrls: string[] = existing.image && updated.image !== existing.image ? [existing.image] : [];
   if (updated.type === "visual") {
     const plan = planSubjectGalleryUpdate(db, existing, existingImages, updated.thumbnail, body);
     if (plan) {
+      patch.thumbnail = plan.thumbnail;
       writes.push(...plan.writes);
       unusedUrls.push(...plan.removedUrls);
     }
@@ -115,6 +120,7 @@ export async function updateBrowserSubject(
   } else if (existing.thumbnail && existing.thumbnail !== updated.thumbnail) {
     unusedUrls.push(existing.thumbnail);
   }
+  writes.unshift(db.update(userSubjects).set(patch).where(and(eq(userSubjects.id, requestedId), eq(userSubjects.userKey, key))));
   await writeMediaSnapshot(db, key, requestedId, existing.snapshot, writes);
   await cleanupDeletedGalleryAssets(db, key, unusedUrls);
   return readSavedSubject(db, key, requestedId);

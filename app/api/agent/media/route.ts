@@ -1,6 +1,6 @@
 import { captureDeletion } from "../../../lib/deletion-snapshot";
 import { updateAgentSubject, agentWriteStatus } from "../../../lib/agent-gallery-write";
-import { MediaConflictError, mediaRevision, mediaSnapshotSelection, snapshotGalleryImages } from "../../../lib/media-revisions";
+import { MediaConflictError, mediaRevision, mediaSnapshotSelection, readCollectionSnapshots, snapshotGalleryImages } from "../../../lib/media-revisions";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { userSubjects } from "../../../../db/schema";
@@ -9,6 +9,8 @@ import { agentJson, finishAgentOperation, reserveAgentOperation } from "../../..
 import { agentSubjectInput, presentSubject, sanitizeSubject } from "../../../lib/media-subject";
 import { createWithGallery, initialGalleryImages, galleryImagesBySubjectIds, type GalleryImageRow } from "../../../lib/gallery-images";
 import { mediaStorageLinksByMediaIds } from "../../../lib/media-storage-link-store";
+import { groupStorageLinkRows } from "../../../lib/media-storage-link-batches";
+import { presentMediaStorageLink } from "../../../lib/media-storage-links";
 
 const MEDIA_TYPES = ["anime", "movie", "tv", "game", "light_novel", "manga", "music", "visual", "video"] as const;
 const STATUSES = ["watching", "wish", "finished", "library", "dropped"] as const;
@@ -166,10 +168,24 @@ export async function GET(request: Request) {
       conditions.push(or(like(userSubjects.title, term), like(userSubjects.jp, term), like(userSubjects.tags, term), like(userSubjects.characterTags, term), like(userSubjects.author, term), like(userSubjects.musicAlbum, term), like(userSubjects.musicArtist, term))!);
     }
     const db = getDb();
-    const rows = await db.select().from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt));
-    const imageMap = await galleryImagesBySubjectIds(db, identity.userKey, rows.filter((row) => row.type === "visual").map((row) => row.id));
-    const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, rows.map((row) => row.id));
-    const subjects = rows.map((row) => agentSubject(row, imageMap.get(row.id), storageMap.get(row.id)));
+    const queryRows = db.select().from(userSubjects).where(and(...conditions)).orderBy(desc(userSubjects.updatedAt));
+    if (identity.agent === "chatgpt") {
+      // The connector's search summaries have no images or storage links.
+      // An ID lookup above still returns the full, versioned detail.
+      const rows = await queryRows;
+      return agentJson({ subjects: rows.map(row => agentSubject(row)) });
+    }
+    let subjects: ReturnType<typeof agentSubject>[];
+    if (conditions.length === 1) {
+      const { records, links } = await readCollectionSnapshots(db, identity.userKey, "library");
+      const storageMap = groupStorageLinkRows(links ?? [], presentMediaStorageLink);
+      subjects = records.map(({ subject, images }) => agentSubject(subject, images, storageMap.get(subject.id)));
+    } else {
+      const rows = await queryRows;
+      const imageMap = await galleryImagesBySubjectIds(db, identity.userKey, rows.filter(row => row.type === "visual").map(row => row.id));
+      const storageMap = await mediaStorageLinksByMediaIds(db, identity.userKey, rows.map(row => row.id));
+      subjects = rows.map(row => agentSubject(row, imageMap.get(row.id), storageMap.get(row.id)));
+    }
     return agentJson({ subjects, stats: { count: subjects.length, active: subjects.filter((item) => item.status === "watching").length }, source: "openclaw", agent: identity.agent });
   } catch (error) {
     return agentJson({ error: "读取媒体记录失败", details: errorDetails(error) }, 500);

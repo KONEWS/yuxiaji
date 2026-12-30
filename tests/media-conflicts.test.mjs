@@ -404,6 +404,37 @@ test("removing a gallery preserves its image when a media or device still refere
   for (const url of urls) assert.equal(await asset(url), true);
 });
 
+test("cleanup retains URL aliases in notes, links, reviews and paginated recovery snapshots", async () => {
+  const urls = Array.from({ length: 9 }, (_, i) => "/api/media-assets?v=shared_legacy_reference_0" + i);
+  for (const url of urls) await asset(url, true);
+  const parent = await create({ title: "Shared notes" });
+  await sql([
+    `UPDATE user_subjects SET metadata='not-json',note='[see](${urls[0]}&ref=alt)',thumbnail='${urls[1]}' WHERE id=${parent.id}`,
+    `INSERT INTO user_devices(user_key,name,category,review,updated_at)
+       VALUES ('${owner}','photo','audio','Review ${urls[2]}.',1)`,
+    `INSERT INTO media_storage_links(user_key,media_id,provider,note,url,path,created_at,updated_at)
+       VALUES ('${owner}',${parent.id},'local','${urls[3]}','${urls[4]}','${urls[5]}',1,1)`,
+    `WITH RECURSIVE s(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM s WHERE i<26)
+       INSERT INTO agent_operations(user_key,agent,idempotency_key,resource,action,status_code,created_at,deletion_snapshot)
+       SELECT '${owner}','nova','cleanup-page-'||i,'media','delete',200,1,
+         json_object('subject',json_object('thumbnail', CASE WHEN i=26 THEN '${urls[6]}' ELSE '/api/other' END)) FROM s`,
+    `INSERT INTO user_subjects(user_key,type,title,note,updated_at) VALUES('other-owner','anime','Private','${urls[7]}',1)`,
+  ]);
+  try {
+    assert.equal((await api("POST", urls, "/__test/cleanup")).status, 200);
+    for (const [i, url] of urls.entries()) assert.equal(await asset(url), i < 7, "reference " + i);
+    await asset(urls[8], true);
+    await sql(["UPDATE agent_operations SET deletion_snapshot='{bad /api/' WHERE idempotency_key='cleanup-page-1'"]);
+    await api("POST", [urls[8]], "/__test/cleanup");
+    assert.equal(await asset(urls[8]), true, "retain files when a recovery snapshot cannot be checked");
+  } finally {
+    await sql([
+      "DELETE FROM agent_operations WHERE idempotency_key LIKE 'cleanup-page-%'",
+      `DELETE FROM user_subjects WHERE id=${parent.id}`,
+    ]);
+  }
+});
+
 test("cleanup batches large asset lists and deletes only assets without current references", async () => {
   const urls = Array.from({ length: 190 }, (_, index) => `/api/media-assets?v=cleanup_batch_image_${String(index).padStart(4, "0")}`);
   await asset(urls[0], true);

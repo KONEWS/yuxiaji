@@ -401,7 +401,7 @@ export { SESSION_COOKIE, CHALLENGE_COOKIE };
 
 // Reserve before validation in one SQLite statement. Only the edge-provided
 // address participates in throttling. Do not trust client forwarding chains.
-export async function reserveAuthAttempt(request: Request, kind: "password" | "two_factor" | "sensitive" | "agent", name: string) {
+export async function reserveAuthAttempt(request: Request, kind: "password" | "two_factor" | "sensitive", name: string) {
   const ip = request.headers.get("cf-connecting-ip")?.slice(0, 64) || "local";
   const event = "attempt_" + kind;
   const username = name.slice(0, 80);
@@ -415,10 +415,6 @@ export async function reserveAuthAttempt(request: Request, kind: "password" | "t
     RETURNING id`);
   if (!result) return null;
   return async () => {
-    if (kind === "agent") {
-      await getDb().delete(adminAuthLogs).where(and(eq(adminAuthLogs.id, result.id), eq(adminAuthLogs.event, event)));
-      return;
-    }
     await getDb().update(adminAuthLogs).set({ event: "attempt_cleared" }).where(and(
       eq(adminAuthLogs.event, event), eq(adminAuthLogs.username, username), eq(adminAuthLogs.ip, ip),
       sql`${adminAuthLogs.id} <= ${result.id}`,
