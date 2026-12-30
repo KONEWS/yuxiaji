@@ -67,6 +67,7 @@ async function verifyStorageIndexes(read) {
 const lookupMigration = "0037_import_upload_lookups.sql";
 const slotMigration = "0038_agent_request_slots.sql";
 const snapshotMigration = "0039_deletion_snapshot_lookup.sql";
+const coverAliasMigration = "0040_backup_cover_aliases.sql";
 
 async function verifyAgentSlots(read) {
   const expected = readFileSync(new URL("../drizzle/" + slotMigration, import.meta.url), "utf8")
@@ -77,17 +78,22 @@ async function verifyAgentSlots(read) {
   assert.equal(rows.length, 1, "agent_request_slots missing or mismatched definition");
 }
 
+function lookupDefinitions(file, count) {
+  const migration = readFileSync(new URL("../drizzle/" + file, import.meta.url), "utf8");
+  const definitions = migration.split("--> statement-breakpoint").map(part => {
+    const match = /^CREATE INDEX IF NOT EXISTS (`(\w+)` ON `\w+` [^;]+);$/.exec(part.trim());
+    assert.ok(match, "Unexpected index definition in " + file);
+    return { name: match[2], sql: "CREATE INDEX " + match[1] };
+  });
+  assert.equal(definitions.length, count, "Incomplete " + file);
+  return definitions;
+}
+
 async function verifyLookupIndexes(read) {
   // PRAGMA index_info cannot distinguish expression keys or partial predicates.
   // SQLite stores these CREATE statements without IF NOT EXISTS or the final ';'.
   // Compare the checked-in definitions, preserving the case of JSON keys and literals.
-  const migration = readFileSync(new URL("../drizzle/" + lookupMigration, import.meta.url), "utf8");
-  const definitions = migration.split("--> statement-breakpoint").map(part => {
-    const match = /^CREATE INDEX IF NOT EXISTS (`(\w+)` ON `\w+` [^;]+);$/.exec(part.trim());
-    assert.ok(match, "Unexpected index definition in " + lookupMigration);
-    return { name: match[2], sql: "CREATE INDEX " + match[1] };
-  });
-  assert.equal(definitions.length, 8, "Incomplete " + lookupMigration);
+  const definitions = [...lookupDefinitions(lookupMigration, 8), ...lookupDefinitions(coverAliasMigration, 1)];
   const expected = definitions.map(item => "'" + item.sql.replaceAll("'", "''") + "'").join(",");
   const [indexes, restored, columns] = await read(
     "SELECT name FROM sqlite_master WHERE type='index' AND sql IN (" + expected + "); " +
@@ -117,7 +123,7 @@ export async function verifyProductionSchema(read = remoteSchema) {
     "lower(trim(replace(sql,'''upload''','@'))),char(34),''),char(96),'')," +
     "'agent_operations.',''),' ',''),char(10),''),char(13),'')";
   const [ledger, triggers, uploadIndexes, redactIndexes, snapshotIndexes] = await read(
-    "SELECT name FROM d1_migrations WHERE name LIKE '003%'; " +
+    `SELECT name FROM d1_migrations WHERE name LIKE '003%' OR name='${coverAliasMigration}'; ` +
     "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'library_version_%'; " +
     "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agent_operations' AND name='agent_operations_user_upload_idx' " +
     "AND " + operationIndexSql + " GLOB '*whereupload_confirmed_atisnotnull'; " +
@@ -131,7 +137,8 @@ export async function verifyProductionSchema(read = remoteSchema) {
   assert.equal(uploadIndexes.length, 1, "agent_operations_user_upload_idx filter mismatch");
   for (const file of [
     "0031_operation_retention.sql", "0032_totp_step.sql", "0033_tag_aliases.sql",
-    "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql", lookupMigration, slotMigration, snapshotMigration,
+    "0034_agent_upload_usage.sql", "0035_storage_archive_uniqueness.sql", "0036_receipt_redact_index.sql",
+    lookupMigration, slotMigration, snapshotMigration, coverAliasMigration,
   ]) {
     assert.ok(ledger.some(row => row.name === file), file + " migration not recorded");
   }
@@ -149,5 +156,5 @@ export async function verifyProductionSchema(read = remoteSchema) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await verifyProductionSchema();
-  console.log("Verified D1 recovery, receipt expiry, import and upload indexes, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
+  console.log("Verified D1 recovery, receipt expiry, import, upload and backup cover indexes, operation retention, upload usage, storage uniqueness, TOTP, OAuth, tag aliases, background, cover, cache columns, indexes and triggers before deployment.");
 }

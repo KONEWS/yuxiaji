@@ -4,8 +4,10 @@ import { test } from "node:test";
 import { drizzle } from "drizzle-orm/d1";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import wrangler from "wrangler";
+import { backupCoverHashes } from "../app/lib/backup-cover-hashes.ts";
 import { galleryDuplicateQueries, uploadDuplicateQueries } from "../app/lib/duplicate-lookups.ts";
 import { exportCollectionSnapshot, exportSiteBackup, siteBackupGuardStatements } from "../app/lib/site-backup-data.ts";
+import { meteredD1 } from "./fixtures/d1-meter.mjs";
 
 const upgrade = "0037_import_upload_lookups.sql";
 const migrations = readdirSync("drizzle").filter(name => name.endsWith(".sql")).sort();
@@ -118,6 +120,98 @@ test("upload hashes keep owner, status, resource, current cover and target bound
   assert.deepEqual(await look().covers, []);
   await db.prepare("UPDATE agent_operations SET status_code=300 WHERE idempotency_key='pending'").run();
   assert.deepEqual(await look().standalone, []);
+});
+
+const aliasMigration = "0040_backup_cover_aliases.sql";
+const coverUrl = n => "/api/media-assets?v=" + n;
+async function coverLookup(db, urls, maxReads, statements = 1) {
+  const { DB, cost } = meteredD1(db);
+  const result = await backupCoverHashes(DB, "one", { tables: { user_subjects: urls.map(image => ({ image })) } });
+  assert.equal(cost.statements, statements);
+  assert.equal(cost.writes, 0);
+  assert.ok(cost.reads <= maxReads, `read ${cost.reads} rows for ${urls.length} URLs`);
+  return result;
+}
+
+test("0040 seeks cover URLs without indexing original uploads or scanning repeated aliases", async t => {
+  const db = await localDatabase(t, "0039_deletion_snapshot_lookup.sql");
+  await db.prepare(series + `INSERT INTO agent_operations
+    (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+    SELECT 'one','nova','receipt-'||i,'music_cover',CASE WHEN i<=1412 THEN 'upload' ELSE 'update' END,201,
+      json_object('image','/api/media-assets?v='||i,'imageHash',printf('%064x',i)),i FROM s`).bind(6217).run();
+  const finish = async (id, version) => {
+    await db.prepare(`INSERT INTO agent_operations
+      (id,user_key,agent,idempotency_key,resource,action,status_code,created_at)
+      VALUES(?,'one','nova',?,'gallery_asset','upload',102,1)`).bind(id, "pending-" + id).run();
+    return (await db.prepare("UPDATE agent_operations SET status_code=200,response_json=? WHERE id=?")
+      .bind(JSON.stringify({ thumbnailUrl: coverUrl(version), imageHash: hash(version) }), id).run()).meta.rows_written;
+  };
+  const originalCost = await finish(7001, 7001);
+  const [built] = await migration(db, aliasMigration);
+  assert.ok(built.meta.rows_written <= 2, "direct uploads must not fill the alias index");
+  assert.equal(await finish(7002, 7002), originalCost);
+  const missing = coverUrl("not-a-version");
+  assert.deepEqual(await coverLookup(db, [missing], 8), []);
+  const urls = Array.from({ length: 612 }, (_, i) => coverUrl(i+1));
+  const matches = await coverLookup(db, urls, 1900);
+  assert.equal(matches.length, urls.length);
+  assert.ok(matches.every(x => hash(Number(x.image.split("=")[1])) === x.sourceHash));
+  assert.equal(await finish(7003, 1), originalCost + 1);
+  // A concentrated distribution can turn a prefix range scan into thousands
+  // of unrelated reads per URL after ANALYZE. Exercise the actual Worker SQL.
+  await db.batch([
+    db.prepare(series + `INSERT INTO agent_operations
+      (user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+      SELECT 'one','nova','alias-'||i,'gallery_asset','upload',200,
+        json_object('thumbnailUrl','/api/media-assets?v=shared','imageHash',printf('%064x',1)),i FROM s`).bind(8200),
+    db.prepare(series + `INSERT INTO restored_cover_hashes
+      SELECT 'one','/api/media-assets?v=restore-'||i,printf('%064x',i) FROM s`).bind(1800),
+  ]);
+  for (const analyzed of [false, true]) {
+    if (analyzed) await db.prepare("ANALYZE").run();
+    assert.deepEqual(await coverLookup(db, [missing], 12), []);
+    assert.deepEqual(await coverLookup(db, [coverUrl(9000000)], 12), []);
+    assert.deepEqual(await coverLookup(db, [coverUrl(1), coverUrl("restore-10")], 24), [
+      { image: coverUrl(1), sourceHash: hash(1) }, { image: coverUrl("restore-10"), sourceHash: hash(10) },
+    ]);
+  }
+});
+
+test("backup cover lookups keep exact URLs, legacy fallbacks, owner and all distinct original hashes", async t => {
+  const db = await localDatabase(t, "0039_deletion_snapshot_lookup.sql");
+  const first = coverUrl(1), second = coverUrl(2), alias = coverUrl("01&ref=月\"星");
+  const receipt = (id, fields, status = 200, user = "one", resource = "music_cover", action = "upload") =>
+    db.prepare(`INSERT INTO agent_operations
+      (id,user_key,agent,idempotency_key,resource,action,status_code,response_json,created_at)
+      VALUES(?,?,'nova',?,?,?,?,?,1)`).bind(id, user, "id-" + id, resource, action, status,
+      fields ? JSON.stringify({ imageHash: hash(id), ...fields }) : "{bad");
+  await db.batch([
+    receipt(1, { image: first, thumbnailUrl: second }),
+    receipt(2, { image: null, thumbnailUrl: second }, 299, "one", "gallery_asset"),
+    receipt(3, { thumbnailUrl: first }), receipt(4, { image: first, imageHash: hash(1) }),
+    receipt(5, { image: alias }), receipt(6, null), receipt(7, { image: "", thumbnailUrl: first }),
+    receipt(8, { image: first }, 300), receipt(9, { image: first }, 102), receipt(10, { image: first }, 299.5),
+    receipt(11, { image: first }, 200, "two"), receipt(12, { image: first }, 200, "one", "media"),
+    receipt(13, { image: first }, 200, "one", "music_cover", "update"),
+    receipt(14, { image: first, imageHash: "BAD" }), receipt(15, { image: coverUrl(15) }, 200, "two"),
+    db.prepare("INSERT INTO restored_cover_hashes VALUES ('one',?,?),('one',?,?),('two',?,?)")
+      .bind(first, hash(3), first, hash(16), first, hash(17)),
+  ]);
+  await migration(db, aliasMigration);
+  await migration(db, aliasMigration);
+  assert.deepEqual(await coverLookup(db, [null, "https://example.invalid/a"], 0, 0), []);
+  assert.deepEqual(await coverLookup(db, ["01", "1&ref=0", "1.0", "1e0", "5", "6", "15"].map(coverUrl), 50), []);
+  assert.deepEqual(await coverLookup(db, [second, first, alias, first], 50), [
+    { image: alias, sourceHash: hash(5) },
+    { image: first, sourceHash: hash(1) }, { image: first, sourceHash: hash(3) },
+    { image: first, sourceHash: hash(16) }, { image: second, sourceHash: hash(2) },
+  ]);
+  const many = Array.from({ length: 2300 }, (_, i) => coverUrl(i + "&ref=" + "月".repeat(140)));
+  assert.deepEqual(await coverLookup(db, [alias, ...many, second, alias], 9500, 2), [
+    { image: alias, sourceHash: hash(5) }, { image: second, sourceHash: hash(2) },
+  ]);
+  await db.prepare("UPDATE agent_operations SET status_code=500 WHERE id=5").run();
+  assert.deepEqual(await coverLookup(db, [alias], 12), []);
 });
 
 test("single-part import and restore guards compare nullable fields, ownership and all backup tables", async t => {
