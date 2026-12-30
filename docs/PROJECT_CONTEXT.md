@@ -127,6 +127,8 @@ Hermes 主机 → `Authorization: Bearer …` → `/api/agent/*` → Agent 认�
 
 自动备份由 `app/lib/backup/scheduled-snapshot.ts` 在同一 D1 批次核对表版本、触发器和当前数据。仅对同一用户已完成且通过校验的定时快照复用未变的表。偏好、自增序列、封面哈希及图片来源每次重新核对。手动备份、恢复前快照和导入校验保留现场读取。版本字段与触发器契约见 [0041](GITHUB_CLOUDFLARE.md#0041-自动备份表版本)，本地验证见 [自动备份业务快照](D1_PERFORMANCE.md#自动备份业务快照)。
 
+同轮定时任务的回执清理独立计费。`app/lib/receipt-expiry.ts` 先按到期索引检查是否有待处理记录。空闲时跳过清理批次，命中后仍在同一事务内重新选择并处理最多 100 条。详见[空闲时的回执清理](D1_PERFORMANCE.md#空闲时的回执清理)。
+
 ## 6. Hermes 契约
 
 ### 认证与权限
