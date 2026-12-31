@@ -288,6 +288,13 @@
       "when": 1798626855384,
       "tag": "0040_backup_cover_aliases",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1798672527294,
+      "tag": "0041_backup_table_versions",
+      "breakpoints": true
     }
   ]
 }

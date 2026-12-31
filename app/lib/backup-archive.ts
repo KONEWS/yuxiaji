@@ -5,6 +5,7 @@ import { putVersionedImage } from "./versioned-image";
 import { type ArchiveKind, type ArchiveSummary, type ArchiveRecord, type BackupEnv, MAX_ASSET_BYTES, JSON_HEADERS, HASH, backupUser, backupSha256, root, recordKey, blobKey, readJson, summary, saveRecord, readRecord, withBackupLock, getBackupSettings, listBackupArchives } from "./backup/archive-store";
 import { clearInvalidBackdrops, collectSources, parseArchiveManifest } from "./backup/archive-assets";
 import { detectImage } from "./backup/asset-integrity";
+import { scheduledSnapshot, sealSnapshot, type ArchiveSnapshot } from "./backup/scheduled-snapshot";
 
 /** Public archive API. Snapshot capture, restore and scheduled work keep the same lease and progress rules. */
 export { type ArchiveKind, type ArchiveSummary, type BackupSettings, type BackupAsset, type ArchiveManifest, type BackupEnv, backupUser, backupSha256, withBackupLock, getBackupSettings, getLastScheduledBackupError, configureBackup, listBackupArchives } from "./backup/archive-store";
@@ -13,14 +14,15 @@ export { prepareNetdiskZip, readNetdiskZipBlock, downloadBackupArchive } from ".
 
 type RestoreProgress = { _etag?: string; archiveId: string; preRestoreBackupId: string; fingerprint: string; processed: number; urls: Record<string, string>; backgroundVersion?: number; restored?: SiteBackup["counts"]; status: "preparing" | "committing" | "complete" };
 
-export async function createBackupArchive(env: BackupEnv, user: string, kind: ArchiveKind = "manual", id?: string): Promise<ArchiveSummary> {
+export async function createBackupArchive(env: BackupEnv, user: string, kind: ArchiveKind = "manual", id?: string, previousId?: string): Promise<ArchiveSummary> {
   const archiveId = id ?? Date.now() + "-" + crypto.randomUUID();
   const existing = await readJson<ArchiveRecord>(env.BUCKET, await recordKey(user, archiveId));
   if (existing) return summary(existing);
-  return captureArchive(env, user, kind, archiveId, await exportSiteBackup(env.DB, user));
+  const snapshot = kind === "scheduled" ? await scheduledSnapshot(env, user, previousId) : { data: await exportSiteBackup(env.DB, user) };
+  return captureArchive(env, user, kind, archiveId, snapshot);
 }
 
-async function captureArchive(env: BackupEnv, user: string, kind: ArchiveKind, archiveId: string, data: SiteBackup, restoreArchiveId?: string) {
+async function captureArchive(env: BackupEnv, user: string, kind: ArchiveKind, archiveId: string, { data, versions }: ArchiveSnapshot, restoreArchiveId?: string) {
   const sources = await collectSources(data, user);
   const coverHashes = await backupCoverHashes(env.DB, user, data);
   const createdAt = new Date().toISOString();
@@ -28,6 +30,7 @@ async function captureArchive(env: BackupEnv, user: string, kind: ArchiveKind, a
     restoreArchiveId,
     assetCount: 0, assetBytes: 0, downloadParts: 1, processedAssets: 0, totalAssets: sources.length, sources,
     manifest: { format: "yuexiaji-archive", version: 1, createdAt, data, dataSha256: await siteBackupFingerprint(data), ...(coverHashes.length ? { coverHashes } : {}), assets: [] } };
+  if (versions) record.snapshotStamp = await sealSnapshot(user, archiveId, record.manifest.dataSha256, versions);
   await saveRecord(env.BUCKET, user, record); return summary(record);
 }
 
@@ -158,7 +161,7 @@ export async function restoreBackupArchive(env: BackupEnv, user: string, input: 
       existing.restoreArchiveId !== id || existing.manifest.dataSha256 !== fingerprint)) {
       throw new SiteBackupError("恢复前备份与本次操作不一致", "backup_conflict", 409);
     }
-    const backup = existing ? summary(existing) : await captureArchive(env, user, "before-restore", safetyId, input.current, id);
+    const backup = existing ? summary(existing) : await captureArchive(env, user, "before-restore", safetyId, { data: input.current }, id);
     return { needsPreparation: true, backup, preRestoreBackupId: backup.id };
   }
   const { safety, preRestoreBackupId, progressKey } = checkpoint;
@@ -293,7 +296,10 @@ async function runScheduledBackupWithLease(env: BackupEnv, user: string, now: Da
     if (failed && ((await readRecord(env.BUCKET, user, failed.id)).failureCount || 0) < 3) pending = failed;
   }
   // Bootstrap a first real backup without waiting until the next day.
-  if (settings.enabled && !pending && !records.some((item) => item.id === id) && (chinaTime.getUTCHours() >= 4 || !records.some((item) => item.kind === "scheduled"))) pending = await createBackupArchive(env, user, "scheduled", id);
+  if (settings.enabled && !pending && !records.some((item) => item.id === id) && (chinaTime.getUTCHours() >= 4 || !records.some((item) => item.kind === "scheduled"))) {
+    const previous = records.find(item => item.kind === "scheduled" && item.status === "complete");
+    pending = await createBackupArchive(env, user, "scheduled", id, previous?.id);
+  }
   if (pending && pending.status !== "complete") {
     const result = await advanceBackupArchive(env, user, pending.id, 60);
     if (result.status === "failed") throw new Error(result.error || "自动备份失败");

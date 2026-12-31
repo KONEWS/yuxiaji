@@ -125,7 +125,15 @@ export function useSecurityPanel({
 
   const { prompt, requestProof: openDialog } = useSensitiveDialog();
   const refreshRemaining = useRef(false);
+  const showRemaining = useCallback((recoveryCodesRemaining?: number) => {
+    setData(previous => previous.account.recoveryCodesRemaining === recoveryCodesRemaining ? previous : {
+      ...previous, account: { ...previous.account, recoveryCodesRemaining },
+    });
+  }, []);
   async function requestProof(title: string) {
+    // The dialog opens in a layout effect, before the status refresh runs.
+    // Clear a previous session count in the same render that opens it.
+    showRemaining();
     const proof = await openDialog(title);
     if (mayUseRecoveryCode(proof?.totpCode)) refreshRemaining.current = true;
     return proof;
@@ -135,11 +143,6 @@ export function useSecurityPanel({
   useEffect(() => {
     if (!ready || !data.account.twoFactorEnabled || (busy && !prompt)) return;
     let pending: AbortController | undefined;
-    function showRemaining(recoveryCodesRemaining?: number) {
-      setData(previous => previous.account.recoveryCodesRemaining === recoveryCodesRemaining ? previous : {
-        ...previous, account: { ...previous.account, recoveryCodesRemaining },
-      });
-    }
     function refresh() {
       if (document.hidden) return;
       pending?.abort();
@@ -167,7 +170,7 @@ export function useSecurityPanel({
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [busy, ready, data.account.twoFactorEnabled, prompt, twoFactorAction, usernameConfirmOpen]);
+  }, [busy, ready, data.account.twoFactorEnabled, prompt, twoFactorAction, usernameConfirmOpen, showRemaining]);
   const integrations = useIntegrations(
     tab === "integrations" && ready && !data.account.mustChangePassword,
     draft,

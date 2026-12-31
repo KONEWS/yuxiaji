@@ -131,6 +131,8 @@ test("D1 schema reads retry only transient failures and reject writes and partia
   assert.deepEqual(pauses, [1000]);
   assert.equal(calls, 2);
   await assert.rejects(remoteSchema(sql + "DROP TABLE fixture", run), /只允许查询/);
+  await assert.rejects(remoteSchema("SELECT * FROM library_versions", run), /只允许查询/);
+  await assert.rejects(remoteSchema("SELECT name, sql FROM sqlite_master", run), /只允许查询/);
   assert.equal(calls, 2);
   await assert.rejects(remoteSchema(sql + sql, run), /不完整/);
   let denied = 0;
@@ -505,7 +507,7 @@ test("deployment verifies migrated fields before switching and keeps post-switch
   }
 });
 
-test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0040 definitions", async t => {
+test("the pre-switch gate stops for incomplete, missing or mismatched 0031–0041 definitions", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const { verifyProductionSchema, verifyOAuthSchema } = await import("../scripts/verify-production-schema.mjs");
   const db = new DatabaseSync(":memory:");
@@ -523,8 +525,9 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–004
   const slots = "0038_agent_request_slots.sql";
   const snapshots = "0039_deletion_snapshot_lookup.sql";
   const coverAliases = "0040_backup_cover_aliases.sql";
+  const tableVersions = "0041_backup_table_versions.sql";
   // Exercise these migrations in stages. 0036 needs the column added by 0031.
-  const staged = [retention, security, aliases, usage, storage, redact, lookups, slots, snapshots, coverAliases];
+  const staged = [retention, security, aliases, usage, storage, redact, lookups, slots, snapshots, coverAliases, tableVersions];
   for (const name of files) {
     db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(name);
     if (name < retention) db.exec(migration(name));
@@ -680,7 +683,21 @@ test("the pre-switch gate stops for incomplete, missing or mismatched 0031–004
   }
   db.exec(snapshotSql);
   db.exec(snapshotSql);
-  for (const name of files) if (name > coverAliases) db.exec(migration(name));
+  await blocked(/backup_subjects/);
+  const versionSql = migration(tableVersions);
+  for (const [broken, error] of [
+    [versionSql.replace("ADD `backup_images` text", "ADD `backup_images` integer"), /backup_images/],
+    [versionSql.replace("WHERE id = 1;", "WHERE id = 2;"), /not initialized/],
+    [versionSql.replace("SET backup_links = hex(randomblob(16)),", "SET backup_links = backup_links,"), /backup cache trigger/],
+    [versionSql.replace("OLD.type = 'anime' OR NEW.type = 'anime'", "NEW.type = 'anime'"), /backup cache trigger/],
+  ]) {
+    assert.notEqual(broken, versionSql);
+    db.exec("SAVEPOINT bad_version");
+    db.exec(broken);
+    await blocked(error);
+    db.exec("ROLLBACK TO bad_version; RELEASE bad_version");
+  }
+  for (const name of files) if (name >= tableVersions) db.exec(migration(name));
   await simulate();
   assert.deepEqual(trace, steps);
   for (const file of staged) {

@@ -485,6 +485,49 @@ test("daily cron completes one snapshot per China date and respects persisted se
   assert.ok(current.backups.every((item) => item.status === "complete"));
 });
 
+test("scheduled backups reuse stable rows but refresh cover hashes and produce independent private snapshots and portable ZIPs", async () => {
+  const first = "daily-2026-11-25";
+  const second = "daily-2026-11-26";
+  const recordKey = id => backupPrefix + "records/" + id + ".json";
+  const read = async id => (await request("/__test/object?key=" + encodeURIComponent(recordKey(id)))).json();
+  const cron = async day => {
+    const result = await api("/__test/cron", { now: `2026-11-${day}T20:05:00.000Z` });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.cost.writes, 0);
+    return result.body.cost;
+  };
+  const image = sources[0].url;
+  const sourceHash = sha256(images[1]);
+  await sql([
+    { sql: "UPDATE user_subjects SET image=? WHERE id=10", params: [image] },
+    { sql: "DELETE FROM restored_cover_hashes WHERE user_key=? AND image=?", params: [owner, image] },
+    { sql: "WITH RECURSIVE s(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM s WHERE i<160) INSERT INTO user_devices(id,user_key,name,category,updated_at) SELECT i,?,'device-'||i,'audio',1 FROM s", params: [owner] },
+  ]);
+  const initial = await cron(24);
+  assert.ok(initial.reads > 160);
+  const original = await read(first);
+  assert.ok(original.snapshotStamp);
+  assert.equal(original.manifest.coverHashes, undefined);
+  await sql([{ sql: "INSERT INTO restored_cover_hashes(user_key,image,source_hash) VALUES(?,?,?)", params: [owner, image, sourceHash] }]);
+  const next = await cron(25);
+  assert.ok(next.reads < 90, `second scheduled capture read ${next.reads}`);
+  const copy = await read(second);
+  assert.deepEqual(copy.manifest.coverHashes, [{ image, sourceHash }]);
+  assert.deepEqual(copy.manifest.data.tables, original.manifest.data.tables);
+  assert.equal(copy.manifest.dataSha256, original.manifest.dataSha256);
+  assert.notEqual(copy.snapshotStamp.checksum, original.snapshotStamp.checksum);
+  assert.equal(JSON.stringify(await list()).includes("snapshotStamp"), false);
+  assert.equal((await read((await createComplete()).id)).snapshotStamp, undefined);
+  await deleteObject(recordKey(first));
+  const { manifest } = await download(second);
+  assert.equal("snapshotStamp" in manifest, false);
+  assert.equal(JSON.stringify(manifest).includes(copy.snapshotStamp.versions.backup_images), false);
+  assert.deepEqual(manifest.data.tables, (await data()).data.tables);
+  await sql(["UPDATE user_subjects SET title='changed after snapshot' WHERE id=10"]);
+  await restore(second);
+  assert.equal((await data()).data.tables.user_subjects[0].title, manifest.data.tables.user_subjects[0].title);
+});
+
 test("cron exposes an original snapshot-read failure before any record exists and clears it after a successful same-day retry", async () => {
   const now = "2026-11-24T20:05:00.000Z";
   const failed = await api("/__test/cron", { now, failBatch: true });

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { versionFields } from "../app/lib/backup/snapshot-versions.ts";
 
 const recovery = "0026_agent_operation_recovery.sql";
 const legacyName = "0026_agent_operation_request_hash.sql";
@@ -42,10 +43,17 @@ export function checkOperations(fields, migrations, beforeMigration = false) {
 
 const run = promisify(execFile);
 
+// Two exact release checks. The version check exposes a single count, never
+// the opaque tokens themselves. No general SELECT from application tables.
+export const libraryTriggersSql = "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'library_version_*'";
+export const initializedVersionsSql = "SELECT count(*) AS initialized FROM library_versions WHERE id=1 AND " +
+  versionFields.map(name => `typeof(${name})='text' AND length(${name})=32 AND ${name} NOT GLOB '*[^0-9A-F]*'`).join(" AND ");
+
 export async function remoteSchema(sql, execute = run, pause = delay) {
   // Never apply this retry policy to a migration, upload or deployment.
   const queries = sql.split(";").map(value => value.trim()).filter(Boolean);
-  if (!queries.length || queries.some(value => !/^(?:SELECT\s+name\s+FROM\s+(?:sqlite_master|d1_migrations)\b|PRAGMA\s+(?:table_info|index_info)\s*\()/i.test(value))) {
+  if (!queries.length || queries.some(value => value !== libraryTriggersSql && value !== initializedVersionsSql &&
+    !/^(?:SELECT\s+name\s+FROM\s+(?:sqlite_master|d1_migrations)\b|PRAGMA\s+(?:table_info|index_info)\s*\()/i.test(value))) {
     throw new Error("只允许查询部署所需的数据库结构");
   }
   const cli = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));

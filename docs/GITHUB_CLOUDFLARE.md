@@ -129,6 +129,14 @@ Schema 变更必须提交经过审阅的 `drizzle/*.sql` 和对应元数据。�
 
 切换前 `verify:production-schema` 校验 0040 迁移记录和完整索引定义，包括 JSON 字段大小写、地址表达式与筛选条件。若发布失败，旧 Worker 可以继续使用 0037 的哈希索引，保留 0040 即可。新 Worker 需要 0040，不能提前移除。发布后分别核对上传回执分支和[完整备份封面反查](D1_PERFORMANCE.md#备份封面地址反查)，按当前地址数量、复用和恢复情况解释用量。
 
+### 0041 自动备份表版本
+
+`0041_backup_table_versions.sql` 在 `library_versions` 增加 `backup_subjects`、`backup_images`、`backup_links` 和 `backup_airing`，一次性初始化编号 1 的版本记录。藏品沿用独立的 `devices`。迁移替换四张表共 12 个增删改触发器，将表版本和现有浏览器缓存版本写在同一条 UPDATE 中。动画收藏变动仍会刷新浏览器日历，但不使放送计划表本身失效。
+
+切换前检查 0041 登记、四列定义、五个版本标记的初始化情况和参与复用的 15 个触发器定义。结构验证只接收版本初始化计数。若迁移成功而 Worker 未切换，旧 Worker 可以继续使用原来的字段和完整导出，保留新增字段及触发器。新 Worker 依赖 0041。以后修改这些触发器时，同步检查 `app/lib/backup/snapshot-versions.ts` 和版本失效范围。
+
+发布后分别核对首次全量快照和后续定时快照，按当日有变化的表解释读量。区分[快照导出](D1_PERFORMANCE.md#自动备份业务快照)、[封面反查](D1_PERFORMANCE.md#备份封面地址反查)和同时运行的过期回执清理、两步验证检查。勿在生产环境人为编辑数据测试失效。
+
 ### 发布后验证
 
 发布后，`verify:content-connector` 再次确认四个 OAuth 表的实际列，核对匿名版本请求返回 401。画廊上传探测须返回 405、`Allow: POST`、禁用缓存及 `uploadModes: ["prepared-v1"]`。随后核对线上 discovery、Muse 的回调和浏览器来源配置、匿名 MCP 拒绝及连接管理登录边界。检查不创建授权、不访问或修改收藏。若仅发布后验证失败，先核对 Worker 版本并单独重跑验证。

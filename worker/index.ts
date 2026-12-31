@@ -94,7 +94,8 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
             (url.pathname === "/" || url.pathname === "/api/library-versions")) {
           const scope = await libraryCacheScope(getCurrentUser(), current.session.sessionTokenHash);
           if (url.pathname === "/api/library-versions") {
-            const [row] = await getDb().select().from(libraryVersions).limit(1);
+            const { media, devices, preferences, airing: schedule } = libraryVersions;
+            const [row] = await getDb().select({ media, devices, preferences, airing: schedule }).from(libraryVersions).limit(1);
             if (!row) throw new Error("Missing library versions");
             // Even with no D1 edits, the computed next broadcast changes over time.
             const airing = row.airing + "-" + Math.floor(Date.now() / 900_000);
