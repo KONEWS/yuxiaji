@@ -1576,6 +1576,15 @@ screens("another session spending recovery codes refreshes the dialog and its la
     assert.equal((await remaining()).length, 2 - index);
   };
   await spend(0);
+  // Check the first render too. A later Playwright read can miss a stale count
+  // if React has already committed the refresh effect.
+  await page.evaluate(() => {
+    document.addEventListener("beforetoggle", event => {
+      if (event.newState === "open" && event.target.matches("dialog.sensitive-dialog")) {
+        window.countAtDialogOpen ??= /剩余 \d+ 枚/.test(event.target.textContent);
+      }
+    }, true);
+  });
   const started = Promise.withResolvers();
   const delayed = Promise.withResolvers();
   control.before = async ({ path }) => {
@@ -1587,6 +1596,7 @@ screens("another session spending recovery codes refreshes the dialog and its la
     await action(backups, "创建完整备份").click();
     await started.promise;
     await prompt.waitFor();
+    assert.equal(await page.evaluate(() => window.countAtDialogOpen), false, "never show a previous count when opening the dialog");
     assert.doesNotMatch(await prompt.innerText(), /剩余 \d+ 枚/);
   } finally {
     control.before = undefined;
